@@ -141,6 +141,7 @@ sealed partial class Divider
                 case Happening.Assume:
                     var assumed = (Expr)divided.Parts[one.Node!.Index];
                     if (one.Number == 0) w.Suppose(assumed);
+                    else if (one.Number == 2) w.Suppose(assumed, new(assumed.Type, [Of(one.A)]));
                     else w.Suppose(assumed, w.ReadAt(new(assumed.Type, [.. layouts.Storage(assumed.Type).Select((_, leaf) => NumberOf(partition, one.Column with { Part = one.Column.Part + leaf }))]), Of(one.A)));
                     break;
                 case Happening.SetBit: w.SetBit(Of(one.A), NumberOf(partition, one.Column), Of(one.B)); break;
@@ -290,6 +291,7 @@ sealed partial class Divider
                 Reckoned.Narrow => w.As(Primitive.I32, Of(one.A)),
                 Reckoned.Rows => w.RowCount(NumberOf(partition, one.Column)),
                 Reckoned.Here => w.Here,
+                Reckoned.Walked => w.Walked,
                 Reckoned.Met => handed[one.Number].Leaves[0],
                 Reckoned.Operation => w.Op((BinaryKind)one.Number, Of(one.A), Of(one.B)),
                 Reckoned.Word => w.As(Primitive.I32, WordsOf(w, WantedBy(StepAt(one), one.Number % 2))[one.Number / 2]),

@@ -6,7 +6,7 @@ namespace Canopy.Cuda;
 /// <summary>A small step between commands. What <c>a</c> to <c>e</c> are is said at <see cref="CudaPreparing.Operands"/>.</summary>
 enum Step
 {
-    End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot, IfMore, Shift, GrowExactly, RenewExactly, Gap, IfAtMost, PlaceIfAllowed, Part, Above, PlaceForNow, Count,
+    End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot, IfMore, Shift, GrowExactly, RenewExactly, Gap, IfAtMost, PlaceIfAllowed, Part, Above, PlaceForNow, Count, Lengthen,
 }
 
 /// <summary>A kernel that follows a preparation.</summary>
@@ -140,7 +140,9 @@ static class CudaPreparing
         // The rest of a round does nothing if a is zero. The end of a round, of which there are at most a, and which b counts.
         Step.Break => "r----",
         Step.EndRound => "-u---",
-        Step.Grow or Step.GrowExactly => "ppr-p",
+        // A column of rows that gets room for exactly b of them, of d bytes each, and keeps what it has: where it is, if what is behind it is free,
+        // or else in another place, which a gets until what is in it is copied. e says for how many rows it has room, and e + 1 how many it had.
+        Step.Grow or Step.GrowExactly or Step.Lengthen => "ppr-p",
         Step.Renew or Step.RenewExactly => "pr-wu",
 
         // How many bytes are free next to each other. All that is free may be in many small places.
@@ -340,6 +342,7 @@ static class CudaPreparing
         shared uint orders[{{MostWords}}];
         shared ulong near[{{MostNumbers}}];
         shared uint found[2];
+        shared uint roomy;
         shared uint dues[8];
         shared ulong few[{{MostInFew}}];
         shared ulong timed;
@@ -374,6 +377,9 @@ static class CudaPreparing
         }
         """)}}
         const uint NUMBERS = {{Beginning}}u;
+
+        // Marks the slot of a column that has grown row by row, and so has as much free behind it left to it as it is long, while anything else fits.
+        const uint GROWS = 0x80000000u;
         ulong taken(ulong size) { return (size + 15ul) & ~15ul; }
         uint slot_of(uint number) { return orders[NUMBERS + number - {{Fixed}}u]; }
         bool is_over() { return (near[0] | near[1]) != 0ul; }
@@ -384,7 +390,7 @@ static class CudaPreparing
             if (tid < 2u) { found[tid] = none; }
             sync();
             for (uint i = tid; i < count; i += 256u) {
-                var slot = place_slot(i);
+                var slot = place_slot(i) & ~GROWS;
                 if (slot == a) { found[0] = i; }
                 if (slot == b) { found[1] = i; }
             }
@@ -445,20 +451,39 @@ static class CudaPreparing
 
         // Every gap between two columns is looked at by one thread, and the first that is large enough is taken.
         // Without room the run ends, but not if others can do without the column and the host allows no more.
-        void place_column(uint column, ulong size, ulong allowed, bool counts) {
+        void place_column(uint column, ulong size, ulong allowed, bool counts, bool grows) {
             var count = (uint)near[5];
             var needs = taken(size);
-            if (tid == 0u) { found[0] = none; }
+            if (tid == 0u) {
+                found[0] = none;
+                found[1] = none;
+                roomy = none;
+            }
             sync();
             for (uint i = tid; i <= count; i += 256u) {
                 var start = near[7];
-                if (i > 0u) { start = place_start(i - 1u) + taken(place_size(i - 1u)); }
+                var left_ = 0ul;
+                if (i > 0u) {
+                    start = place_start(i - 1u) + taken(place_size(i - 1u));
+                    if ((place_slot(i - 1u) & GROWS) != 0u) { left_ = taken(place_size(i - 1u)); }
+                }
                 var end = near[7] + near[4];
                 if (i < count) { end = place_start(i); }
                 if (end - start >= needs) { atomicMin(&found[0], i); }
+
+                // A column that grows goes where it has as much free again behind it, or else where it at least leaves that to the one before.
+                if (grows && end - start >= left_ + needs) { atomicMin(&found[1], i); }
+                if (grows && end - start >= left_ + 2ul * needs) { atomicMin(&roomy, i); }
             }
             sync();
             var at_ = found[0];
+            var keeps = false;
+            var atEnd = false;
+            if (grows && at_ != none) {
+                keeps = roomy != none || found[1] != none;
+                atEnd = !keeps;
+                at_ = roomy != none ? roomy : found[1] != none ? found[1] : at_;
+            }
             var used = near[2];
             var start = near[7];
             if (allowed != 0ul && (used + needs > allowed || (at_ == none && near[4] >= allowed))) { return; }
@@ -470,7 +495,17 @@ static class CudaPreparing
                 sync();
                 return;
             }
-            if (at_ != none && at_ > 0u) { start = place_start(at_ - 1u) + taken(place_size(at_ - 1u)); }
+            if (at_ != none && at_ > 0u) {
+                start = place_start(at_ - 1u) + taken(place_size(at_ - 1u));
+                if (keeps && (place_slot(at_ - 1u) & GROWS) != 0u) { start += taken(place_size(at_ - 1u)); }
+            }
+
+            // Where nothing can be left to the one before, it gets as much as there is: this one goes to the other end.
+            if (atEnd) {
+                var end = near[7] + near[4];
+                if (at_ < count) { end = place_start(at_); }
+                start = near[7] + ((end - near[7] - needs) & ~15ul);
+            }
             sync();
             if (at_ != none) { make_room(at_); }
             if (tid == 0u) {
@@ -481,7 +516,7 @@ static class CudaPreparing
                     near[0] = 1ul;
                     near[6] = used + needs <= near[4] ? near[4] + needs : used + needs;
                 } else {
-                    set_place(at_, slot_of(column), start, size);
+                    set_place(at_, slot_of(column) | (grows ? GROWS : 0u), start, size);
                     near[2] = used + needs;
                 }
             }
@@ -508,7 +543,7 @@ static class CudaPreparing
             if (step == {{(int)Step.PlaceIfAllowed}}u) { return near[b] * c > near[a + 1u]; }
             if (step == {{(int)Step.Adopt}}u) { return near[b + 1u] != 0ul; }
             if (step == {{(int)Step.Exchange}}u) { return near[c] != 0ul; }
-            if (step == {{(int)Step.Grow}}u || step == {{(int)Step.GrowExactly}}u) {
+            if (step == {{(int)Step.Grow}}u || step == {{(int)Step.GrowExactly}}u || step == {{(int)Step.Lengthen}}u) {
                 var old = rows_in(near[b + 1u], d);
                 if (old == 0ul || near[c] > old) { return true; }
                 near[e] = 0ul;
@@ -545,8 +580,8 @@ static class CudaPreparing
             if (step == {{(int)Step.Exchange}}u) {
                 locate(slot_of(a), slot_of(b));
                 if (tid == 0u) {
-                    if (found[0] != none) { set_place_slot(found[0], slot_of(b)); }
-                    if (found[1] != none) { set_place_slot(found[1], slot_of(a)); }
+                    if (found[0] != none) { set_place_slot(found[0], slot_of(b) | (place_slot(found[0]) & GROWS)); }
+                    if (found[1] != none) { set_place_slot(found[1], slot_of(a) | (place_slot(found[1]) & GROWS)); }
                     var start = near[a];
                     var size = near[a + 1u];
                     near[a] = near[b];
@@ -586,11 +621,12 @@ static class CudaPreparing
             var had = near[a + 1u];
             ulong rows = 0ul;
             ulong size = 0ul;
-            var grows = step == {{(int)Step.Grow}}u || step == {{(int)Step.GrowExactly}}u;
+            var lengthens = step == {{(int)Step.Lengthen}}u;
+            var grows = lengthens || step == {{(int)Step.Grow}}u || step == {{(int)Step.GrowExactly}}u;
             var renews = step == {{(int)Step.Renew}}u || step == {{(int)Step.RenewExactly}}u;
             if (grows) {
                 had = rows_in(near[b + 1u], d);
-                rows = rows_for(near[c], had, step == {{(int)Step.GrowExactly}}u);
+                rows = rows_for(near[c], had, step != {{(int)Step.Grow}}u);
                 size = rows * d;
             } else if (renews) {
                 rows = rows_for(first, rows_in(had, c), step == {{(int)Step.RenewExactly}}u);
@@ -610,9 +646,35 @@ static class CudaPreparing
             }
             if (!grows && step != {{(int)Step.Place}}u && step != {{(int)Step.PlaceForNow}}u) { release_column(a); }
             if (step == {{(int)Step.Release}}u || step == {{(int)Step.Trim}}u) { return; }
+
+            // A column that has free behind it what it lacks gets longer where it is. What is in it stays, so the other slot gets the address
+            // with no bytes: the kernel that copies finds nothing to do, and nothing is adopted.
+            if (lengthens && near[b + 1u] != 0ul) {
+                locate(slot_of(b), none);
+                var at_ = found[0];
+                var end = near[7] + near[4];
+                if (at_ + 1u < (uint)near[5]) { end = place_start(at_ + 1u); }
+                var fits = place_start(at_) + taken(size) <= end;
+                sync();
+                if (fits) {
+                    if (tid == 0u) {
+                        near[2] += taken(size) - taken(near[b + 1u]);
+                        near[3] = max(near[3], near[2]);
+                        set_place_slot(at_, slot_of(b) | GROWS);
+                        set_place_size(at_, size);
+                        near[b + 1u] = size;
+                        near[a] = near[b];
+                        near[a + 1u] = 0ul;
+                        near[e] = rows;
+                        near[e + 1u] = had;
+                    }
+                    sync();
+                    return;
+                }
+            }
             if (size != 0ul) {
                 var isWish = step == {{(int)Step.PlaceIfAllowed}}u;
-                place_column(a, size, isWish ? near[e] : 0ul, step != {{(int)Step.PlaceForNow}}u);
+                place_column(a, size, isWish ? near[e] : 0ul, step != {{(int)Step.PlaceForNow}}u, lengthens);
                 if (tid == 0u) {
                     if (grows) {
                         near[e] = rows;
@@ -632,7 +694,7 @@ static class CudaPreparing
             if (tid == 0u) {
                 near[a] = near[b];
                 near[a + 1u] = near[b + 1u];
-                if (found[0] != none) { set_place_slot(found[0], slot_of(a)); }
+                if (found[0] != none) { set_place_slot(found[0], slot_of(a) | (place_slot(found[0]) & GROWS)); }
                 near[b + 1u] = 0ul;
             }
             sync();

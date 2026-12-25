@@ -214,6 +214,9 @@ public enum Act
     /// <summary>The number of the row, and its place among those that wait.</summary>
     Row, Member,
 
+    /// <summary>The row whose list the kernel around this goes through.</summary>
+    Walked,
+
     /// <summary>What an effect gives.</summary>
     Result,
 

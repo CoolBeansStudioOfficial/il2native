@@ -72,7 +72,8 @@ namespace Canopy.Compiler.Rules;
 
 [Fact(Combine.Sum)] public readonly partial record struct ReadsBefore(Ref<ReadsOwn> Read, long Number);
 
-[Fact(Combine.Any)] public readonly partial record struct HasOwnReads(Ref<Owner> Rule);
+/// <summary>That something is laid out for a wait: not all that its rule reads of its own row is the number of the lists.</summary>
+[Fact(Combine.Any)] public readonly partial record struct HasLaid(Ref<WaitsOn> Wait);
 
 /// <summary>For whoever records what kernels do: a column that is laid out for a rule, and its place among them.</summary>
 [Fact(Combine.Any)] public readonly partial record struct LaidColumn(Ref<Owner> Rule, int Place, Ref<Node> Column);
@@ -294,6 +295,13 @@ public static class WaitFinding
     /// <summary>Whether a wait is of the rows that a join is with, and not of those that go over the facts.</summary>
     internal static bool IsJoined(Ref<WaitsOn> wait) => wait.Read.Kind == NodeKind.Scan && wait.Rule.JoinWait == wait.Read;
 
+    /// <summary>
+    /// Whether a column that a rule reads of its own row is the number of the lists in which the row waits: the rule waits for the row that the
+    /// column names, and whoever goes through a list knows that number. So it is not laid out.
+    /// </summary>
+    internal static bool IsListsNumber(Ref<WaitsOn> wait, Ref<Node> column) =>
+        wait.Read.KeyAt is { } key && key.Kind == NodeKind.ColumnOf && key.First == column.First && key.Name == column.Name && !IsSearched(wait.Fact) && !IsSearched(wait.Gives);
+
     static bool WaitsForOwn(Ref<WaitsOn> wait) => wait.Read.Kind != NodeKind.Scan && !IsJoined(wait) ? IsOwnRow(wait.Read) : !IsJoined(wait) || wait.Read.KeyAt == OwnRowOf(wait.Rule.SpreadsFrom);
 
     [Rule]
@@ -313,7 +321,12 @@ public static class WaitFinding
 
     [Rule] static Facts<LaidColumn> Laid(Table<ReadsOwn> all) => from one in all.Rows where one.ReadsBefore < Spread.MostLaid select new LaidColumn(one.Rule, (int)one.ReadsBefore, one.Column);
 
-    [Rule] static Facts<HasOwnReads> Any(Table<ReadsOwn> all) => from one in all select new HasOwnReads(one.Rule);
+    [Rule]
+    static Facts<HasLaid> Any(Table<Awaiting> waits, Table<LaidColumn> laid) =>
+        from wait in waits.Rows
+        join column in laid.Rows on wait.Wait.Rule equals column.Rule
+        where !IsListsNumber(wait.Wait, column.Column)
+        select new HasLaid(wait.Wait);
 }
 
 [Repeat(BoundedBy = "how deep rules are")]
@@ -383,7 +396,7 @@ static class HandingValuesOn
         typeof(SpreadRepeat), typeof(GrownFact), typeof(GrownOf), typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name),
         typeof(byte), typeof(Slot), typeof(TypeColumn), typeof(TableColumn), typeof(Awaiting), typeof(WaitsOn), typeof(WaitsIn), typeof(IsAwaited), typeof(AwaitedIn), typeof(SpreadsValues), typeof(IsGoneOver),
         typeof(HasEarlier), typeof(HasStarts), typeof(MustWait), typeof(AsksForValue), typeof(StaysOpen), typeof(IsHandedOn), typeof(SpreadsFrom), typeof(PlaceInRepeat), typeof(ReadsOwn), typeof(ReadsBefore),
-        typeof(HasOwnReads), typeof(FirstNode), typeof(PrefersLargest), typeof(PrefersSmallest), typeof(HasNoPreference)])]
+        typeof(HasLaid), typeof(FirstNode), typeof(PrefersLargest), typeof(PrefersSmallest), typeof(HasNoPreference), typeof(KeyAt)])]
 public static class SpreadDividing
 {
     internal static int FirstOf(Ref<SpreadRepeat> repeat) => repeat.Grows.At(0) is { } fact ? fact.Number : 0;
@@ -435,7 +448,7 @@ public static class SpreadDividing
     {
         Spread.Keys => wait.IsOwn && !wait.IsLast ? CommandKind.Unsupported : CommandKind.Apply,
         Spread.Lists => wait.IsOwn ? CommandKind.Unsupported : CommandKind.Gather,
-        _ => wait.IsOwn || wait.IsLast || !wait.Wait.Rule.HasOwnReads ? CommandKind.Unsupported : what == Spread.Waiting ? CommandKind.Count : CommandKind.Apply,
+        _ => wait.IsOwn || wait.IsLast || !wait.Wait.HasLaid ? CommandKind.Unsupported : what == Spread.Waiting ? CommandKind.Count : CommandKind.Apply,
     };
 
     [Rule]
@@ -615,7 +628,7 @@ public static class SpreadDividing
         where one.What == Spread.Laid
         from wait in one.Wait
         join read in reads.Rows on wait.Wait.Rule equals read.Rule
-        where read.ReadsBefore < Spread.MostLaid
+        where read.ReadsBefore < Spread.MostLaid && !WaitFinding.IsListsNumber(wait.Wait, read.Column)
         from type in read.Column.Type
         join column in columns.Rows on type equals column.Type
         select new Argument(one.In.In, one.At, Parameter.ApplyWrites, 0, 0, Labels.PartOf((int)read.ReadsBefore, column.Leaf), Hand.NewColumn(column.As), null);

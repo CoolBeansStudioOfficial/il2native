@@ -11,10 +11,8 @@ sealed record CudaBounds
     /// <summary>From how many rows on groups may be found by a hash table rather than a sort.</summary>
     public uint HashRows { get; init; } = 1u << 22;
 
-    /// <summary>From how many links and facts a closure is found as rows of bits.</summary>
-    public int CloseLinks { get; init; } = CudaClosing.FewestLinks;
-
-    public int CloseFacts { get; init; } = CudaClosing.FewestFacts;
+    /// <summary>After how many facts that its flow found a closure is found as rows of bits.</summary>
+    public int CloseAfter { get; init; } = CudaClosing.After;
 
     /// <summary>The fewest number that the places which only commands need have, so that tests number them as a program with very many columns does.</summary>
     public int SlotsFrom { get; init; }
@@ -46,7 +44,7 @@ sealed record CudaBounds
             isLowest ? lowest : random.Next(3) switch { 0 => usual, 1 => lowest, _ => Math.Max(lowest, (int)Math.Pow(2, random.NextDouble() * (Math.Log2(usual) + 1))) };
         return new()
         {
-            HashRows = (uint)One(1 << 22, 0), CloseLinks = One(CudaClosing.FewestLinks, 0), CloseFacts = One(CudaClosing.FewestFacts, 0),
+            HashRows = (uint)One(1 << 22, 0), CloseAfter = !isLowest && random.Next(4) == 0 ? int.MaxValue : One(CudaClosing.After, 0),
             ComponentsFew = One(CudaComponents.Few, 0), SortBlockRows = Math.Min(CudaSorting.RowsInBlock, One(CudaSorting.RowsInBlock, 0)),
             CarriesOutFew = !isLowest && random.Next(2) == 0, SlotsFrom = isLowest || random.Next(3) == 0 ? 70_000 : 0, LongestKernel = !isLowest && random.Next(3) == 0 ? 1_000_000UL : 200_000_000,
         };

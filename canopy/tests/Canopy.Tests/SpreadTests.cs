@@ -1,3 +1,4 @@
+using System.Reflection;
 using Canopy;
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
@@ -174,6 +175,25 @@ public class SpreadTests
     }
 
     public static TheoryData<string> Shapes => [.. from shape in new[] { "line", "ring", "rings", "comb", "ladder", "tree", "random" } from ways in new[] { ",", ", any order", ", both ways", ", both ways, any order" } select shape + ways];
+
+    /// <summary>
+    /// What a rule reads of a link is laid out in the order of the lists, but not the row that it waits for, which is the number of the list:
+    /// of the three columns that a link's distance reads, two are laid out.
+    /// </summary>
+    [Fact]
+    public void The_column_that_lists_are_by_is_not_laid_out()
+    {
+        var program = ((Func<Canopy.Parallel.ParallelProgram>)Program.Value.GetType("FarRun")!.GetProperty("Program", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(null)!)();
+        foreach (var schedule in (Canopy.Parallel.Schedule[])[program.CpuSchedule, program.WebGpuSchedule, program.CudaSchedule])
+        {
+            List<Canopy.Parallel.Command> all = [.. Flat(schedule.Commands)];
+            var lists = all.OfType<Canopy.Parallel.Gather>().Select(g => g.Members).ToHashSet();
+            var laid = all.OfType<Canopy.Parallel.Apply>().Where(a => a.Reads.Any(lists.Contains)).ToList();
+            Assert.Equal(2, laid.Sum(a => a.Writes.Length));
+        }
+
+        static IEnumerable<Canopy.Parallel.Command> Flat(IEnumerable<Canopy.Parallel.Command> commands) => commands.SelectMany(c => c is Canopy.Parallel.Loop loop ? Flat(loop.Body) : [c]);
+    }
 
     /// <summary>Only a value that goes back along every link that it comes along is the same for all rows that are linked.</summary>
     [Fact]

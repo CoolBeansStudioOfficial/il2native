@@ -79,8 +79,8 @@ public class SlotTests
         {
             foreach (var device in Devices.On(library))
             {
-                if (device is GpuDevice gpu) gpu.Bounds = gpu.Bounds with { SlotsFrom = from_, CloseLinks = 0, CloseFacts = 0 };
-                if (device is CudaDevice cuda) cuda.Bounds = cuda.Bounds with { SlotsFrom = from_, CloseLinks = 0, CloseFacts = 0 };
+                if (device is GpuDevice gpu) gpu.Bounds = gpu.Bounds with { SlotsFrom = from_, CloseAfter = 0 };
+                if (device is CudaDevice cuda) cuda.Bounds = cuda.Bounds with { SlotsFrom = from_, CloseAfter = 0 };
                 Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input, device), $"from {from_}, {people} people, {device.Name}");
             }
         });
