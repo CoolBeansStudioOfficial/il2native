@@ -27,7 +27,7 @@ public enum Parameter
     UnsupportedWhat = 32 * (int)CommandKind.Unsupported,
     ApplyKernel = 32 * (int)CommandKind.Apply, ApplyRows, ApplyScale, ApplyReads, ApplyCounts, ApplyWrites, ApplyScales,
     KeepFlags = 32 * (int)CommandKind.Keep, KeepRows, KeepKept, KeepIndex,
-    ExpandStart = 32 * (int)CommandKind.Expand, ExpandCount, ExpandRows, ExpandExpanded, ExpandOwner, ExpandRow,
+    ExpandStart = 32 * (int)CommandKind.Expand, ExpandCount, ExpandRows, ExpandExpanded, ExpandOwner, ExpandRow, ExpandPlaces,
     SortWords = 32 * (int)CommandKind.Sort, SortRows, SortOrder,
     DivideWords = 32 * (int)CommandKind.Divide, DivideOrder, DivideRows, DivideGroups, DivideStart,
     PickOrder = 32 * (int)CommandKind.Pick, PickStart, PickGroups, PickLast, PickRow,
