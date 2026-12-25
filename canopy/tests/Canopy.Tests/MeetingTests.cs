@@ -41,7 +41,7 @@ public class MeetingTests
             var random = new Random(seed);
             var (sides, values) = (random.Next(2, 5), random.Next(4) == 0 ? 3_000_000 : random.Next(1, 80));
             var columns = Enumerable.Range(0, sides).Select(_ => Enumerable.Range(0, random.Next(1, 200)).Select(_ => random.Next(values)).Order().ToArray()).ToArray();
-            var meeting = new Meeting(sides);
+            var (meeting, keeping) = (new Meeting(sides), new Meeting(sides));
             var lists = new (int From, int To)[sides];
             for (var turn = 0; turn < 40; turn++)
             {
@@ -62,6 +62,11 @@ public class MeetingTests
                     .Select(side => columns[side][lists[side].From..lists[side].To].GroupBy(v => v).ToDictionary(g => g.Key, g => (long)g.Count()))
                     .Aggregate((one, other) => one.Where(o => other.ContainsKey(o.Key)).ToDictionary(o => o.Key, o => o.Value * other[o.Key]));
                 Assert.Equal(common.Values.Sum(), meeting.Count());
+
+                // The same where all lists but the last are given once for several of the last one.
+                if (turn == 0 || changing != sides - 1)
+                    for (var side = 0; side < sides - 1; side++) keeping.Keep(side, columns[side], lists[side].From, lists[side].To);
+                Assert.Equal(common.Values.Sum(), keeping.Look(sides - 1, columns[sides - 1], lists[sides - 1].From, lists[sides - 1].To));
             }
         }
     }

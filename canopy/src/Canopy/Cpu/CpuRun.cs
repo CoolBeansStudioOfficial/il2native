@@ -618,10 +618,13 @@ partial class CpuRun
             return;
         }
 
-        var parts = new CpuRows[workers.PartsOf(rows)];
+        // A row that meets long lists is much to do, so fewer rows are worth another core.
+        var longest = produce.Reads.Max(read => (int?)lengths.GetValueOrDefault(read)) ?? 1;
+        var shares = workers with { Grain = Math.Max(1, workers.Grain / Math.Max(1, longest)) };
+        var parts = new CpuRows[shares.PartsOf(rows)];
         var (kernel, kinds) = (program.Cpu[produce.Kernel], Kinds(produce.Writes));
         var room = arrays.RoomFor(kernel, 0, rows) / parts.Length;
-        workers.For(rows, (part, from, to) => Run(kernel, from, to, parts[part] = new(kinds, arrays, room) { IsShared = parts.Length > 1, IsSet = produce.IsSet, LookTwice = workers.Bounds.LookTwiceRows }));
+        shares.For(rows, (part, from, to) => Run(kernel, from, to, parts[part] = new(kinds, arrays, room) { IsShared = parts.Length > 1, IsSet = produce.IsSet, LookTwice = workers.Bounds.LookTwiceRows }));
         var total = 0L;
         foreach (var part in parts) total += part.Count;
         arrays.Learn(kernel, 0, rows, total);
@@ -1204,6 +1207,9 @@ partial class CpuRun
         Lists.Make(new ByColumn(keys, values), rows, places, starts, total => NewNarrow(gather.Members, total), workers, arrays);
     }
 
+    /// <summary>For each column of values of lists that are met: how many rows a list has on average.</summary>
+    readonly Dictionary<int, int> lengths = [];
+
     void Execute(Lookup lookup)
     {
         var rows = counts[lookup.Rows];
@@ -1238,6 +1244,7 @@ partial class CpuRun
         var members = columns.Narrow(lookup.Members);
         var values = NewNarrow(lookup.Values!.Value, starts[places]);
         Arranging.Arrange(starts, places, members, 1 << shift, shift == 0 ? 0 : words.Length, columns.Narrow(order), values, workers);
+        lengths[lookup.Values!.Value] = starts[places] / Math.Max(places, 1);
 
         void Make<T>(T listed) where T : struct, IListed => Lists.Make(listed, rows, places, starts, total => NewNarrow(lookup.Members, Rows((long)total << shift, 4)), workers, arrays);
     }
