@@ -41,13 +41,6 @@ static class FirstSearches
         select new BegunOrder(repeat.In, table, Order(side));
 
     [Rule]
-    static Facts<HasRuns> Runs(Table<AlsoCalled> names, Table<Declared> tables) =>
-        from one in names.Rows
-        where one.Name.As == Parameter.TableFirst
-        join table in tables.Rows on one.Name.Of equals table.Number
-        select new HasRuns(table, one.In);
-
-    [Rule]
     static Facts<BegunAt> Alone(Table<SideRows> sides, Table<DividedRule> rules) =>
         from side in sides.Rows
         where side.IsSearched
@@ -67,7 +60,7 @@ static class FirstSearches
 }
 
 [Stage(
-    Reads = [typeof(AlsoCalled), typeof(SideRows), typeof(DividedRule), typeof(RepeatStep), typeof(Node), typeof(Owner), typeof(Declared), typeof(Partition)],
+    Reads = [typeof(HasRuns), typeof(SideRows), typeof(DividedRule), typeof(RepeatStep), typeof(Node), typeof(Owner), typeof(Declared), typeof(Partition)],
     Rules = [typeof(FirstSearches)])]
 public static class FindingBegun;
 
@@ -126,6 +119,82 @@ static class BeginningRuns
             one.In, BodyOf(one.Order), Of(slot.Number), AsOf(slot.Number), NumberOf(slot.Number), ColumnOf(slot.Number, one.Order, one.Table), Nowhere(), null, FirstOf(slot.Number),
             SecondOf(slot.Number), Marks.Kernel());
 
+    static Label TableRows(int number) => new(Parameter.TableRows, number, 0);
+
+    // The rows of the table that the first key refers to.
+    static Label KeyRows(Ref<Declared> table) => table.Columns.At(0) is { } key && key.Type.Declared is { } other ? TableRows(other.Number) : Labels.One();
+
+    [Rule]
+    static Facts<Command> Commands(Table<BegunOrder> all, Table<BegunAt> steps) =>
+        from one in all
+        join begun in steps on new { one.In, one.Table } equals new { begun.In, begun.Table }
+        from slot in one.In.Slots.Part(0, 4).Rows
+        select new Command(one.In, new Time(begun.Step, At(one.Order, slot.Number), 0), slot.Number switch { 0 => CommandKind.Divide, 1 => CommandKind.Apply, _ => CommandKind.Scatter }, null);
+
+    static Handed Dividing(int slot, int order, Ref<Declared> table) => slot switch
+    {
+        0 => Hand.Column(Key(table)),
+        1 => Hand.Column(Labels.RowNumber()),
+        2 => Hand.Count(TableRows(table.Number)),
+        3 => Hand.NewCount(),
+        _ => Hand.NewColumn(Stored.Narrow),
+    };
+
+    static Label Groups(int order) => new(Parameter.DivideGroups, At(order, 0), 0);
+
+    static Handed Applying(int slot, int order) => slot switch
+    {
+        0 => Hand.Kernel(KernelForm.Each, BodyOf(order)),
+        1 => Hand.Count(Groups(order)),
+        2 => Hand.Number(1),
+        3 => Hand.ColumnsRead(),
+        4 => Hand.CountsRead(),
+        _ => Hand.NewColumn(Stored.Narrow),
+    };
+
+    // Where each group begins, or how many rows it has, is put at the value of its key.
+    static Handed Scattering(int slot, int order, Ref<Declared> table, bool isCount) => slot switch
+    {
+        0 => Hand.Column(Written(order, 1)),
+        1 => Hand.Column(isCount ? Written(order, 2) : Starts(order)),
+        2 => Hand.Count(Groups(order)),
+        3 => Hand.Count(KeyRows(table)),
+        4 => Hand.NewColumn(Stored.Narrow),
+        _ => Hand.Number(0),
+    };
+
+    [Rule]
+    static Facts<Argument> Divides(Table<BegunOrder> all, Table<BegunAt> steps) =>
+        from one in all
+        join begun in steps on new { one.In, one.Table } equals new { begun.In, begun.Table }
+        from slot in one.In.Slots.Part(0, 5).Rows
+        select new Argument(
+            one.In, new Time(begun.Step, At(one.Order, 0), 0), Parameter.DivideWords + slot.Number, 0, 0, slot.Number == 0 ? 1 : 0, Dividing(slot.Number, one.Order, one.Table), null);
+
+    [Rule]
+    static Facts<Argument> Applies(Table<BegunOrder> all, Table<BegunAt> steps) =>
+        from one in all
+        join begun in steps on new { one.In, one.Table } equals new { begun.In, begun.Table }
+        from slot in one.In.Slots.Part(0, 7).Rows
+        select new Argument(
+            one.In, new Time(begun.Step, At(one.Order, 1), 0), slot.Number < 5 ? Parameter.ApplyKernel + slot.Number : Parameter.ApplyWrites, 0, 0, slot.Number < 5 ? 0 : slot.Number - 4,
+            Applying(slot.Number, one.Order), null);
+
+    [Rule]
+    static Facts<Argument> Scatters(Table<BegunOrder> all, Table<BegunAt> steps) =>
+        from one in all
+        join begun in steps on new { one.In, one.Table } equals new { begun.In, begun.Table }
+        from slot in one.In.Slots.Part(0, 12).Rows
+        select new Argument(
+            one.In, new Time(begun.Step, At(one.Order, 2 + slot.Number / 6), 0), Parameter.ScatterAt + slot.Number % 6, 0, 0, 0, Scattering(slot.Number % 6, one.Order, one.Table, slot.Number >= 6), null);
+
+    [Rule]
+    static Facts<AlsoCalled> Names(Table<BegunOrder> all) =>
+        from one in all
+        from slot in one.In.Slots.Part(0, 2).Rows
+        select new AlsoCalled(
+            one.In, new Label(slot.Number == 0 ? Parameter.TableFirst : Parameter.TableCount, one.Table.Number, 0), new Label(Parameter.ScatterResult, At(one.Order, 2 + slot.Number), 0));
+
     // The value of the group and then how many rows it has, each stored as soon as it is known.
     [Rule]
     static Facts<Happens> Stores(Table<BegunOrder> all) =>
@@ -136,5 +205,5 @@ static class BeginningRuns
             null, Nowhere());
 }
 
-[Stage(Reads = [typeof(BegunOrder), typeof(Partition), typeof(Slot), typeof(Declared)], Rules = [typeof(BeginningRuns)])]
+[Stage(Reads = [typeof(BegunOrder), typeof(BegunAt), typeof(Partition), typeof(Slot), typeof(Declared), typeof(Field), typeof(Typed)], Rules = [typeof(BeginningRuns)])]
 public static class TellingBegun;

@@ -76,24 +76,6 @@ sealed partial class Divider
         };
     }
 
-    /// <summary>Finds where the facts about each row begin, and how many there are.</summary>
-    int Begin(TableLayout layout, int places)
-    {
-        var key = layout.Columns[0][0];
-        var (groups, start) = Groups([key], RowNumber, layout.Rows);
-        var (row, count) = (Column(), Column());
-        Apply(new(groups, NoVariables), [row, count], w =>
-        {
-            var begin = w.Column(start);
-            w.Store(row, w.ColumnAt(key, begin));
-            w.Store(count, w.Op(BinaryKind.Subtract, w.Column(start, after: 1), begin));
-        });
-        (layout.First, layout.Count) = (Column(), Column());
-        Command(CommandKind.Scatter, row, start, groups, places, layout.First, 0);
-        Command(CommandKind.Scatter, row, count, groups, places, layout.Count, 0);
-        return groups;
-    }
-
     static IReadOnlyList<Leaf> WordsOf(KernelWriter w, Seq<Expr> keys) => [.. keys.SelectMany(k => w.Words(w.Evaluate(k)))];
 
     static (Leaf Start, Leaf Count) BucketOf(KernelWriter w, int start, Leaf bucket)
