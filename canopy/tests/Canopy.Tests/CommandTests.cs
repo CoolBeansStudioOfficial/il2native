@@ -454,13 +454,13 @@ public partial class CommandTests
     [InlineData(4_000_000, 0)]
     public void Groups_of_many_rows(int groups, int alone)
     {
-        Groups((1 << 22) + 1, groups, alone, library => Devices.On(library).Where(d => d is not Canopy.WebGpu.GpuDevice), 1L << 30);
+        ManyGroups((1 << 22) + 1, groups, alone, library => Devices.On(library).Where(d => d is not Canopy.WebGpu.GpuDevice), 1L << 30);
 
         // Some cards of WebGPU give no buffer of the size that so many rows need. Their table is used from far fewer rows on.
-        Groups((1 << 19) + 1, groups, alone / 8, library => Devices.On(library).OfType<Canopy.WebGpu.GpuDevice>(), 1L << 27);
+        ManyGroups((1 << 19) + 1, groups, alone / 8, library => Devices.On(library).OfType<Canopy.WebGpu.GpuDevice>(), 1L << 27);
     }
 
-    static void Groups(int size, int groups, int alone, Func<Canopy.WebGpu.WebGpuLibrary?, IEnumerable<Device>> on, long memory)
+    static void ManyGroups(int size, int groups, int alone, Func<Canopy.WebGpu.WebGpuLibrary?, IEnumerable<Device>> on, long memory)
     {
         var random = new Random(groups);
         int[] low = new int[size], high = new int[size], value = Numbers(random, size, int.MinValue, int.MaxValue);
