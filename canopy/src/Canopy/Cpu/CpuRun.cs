@@ -973,19 +973,31 @@ partial class CpuRun
         {
             Carried = carried,
             IsShared = parts > 1,
-            Results = [.. along.Results.Select((r, i) => r.Bytes < 0 && r.Every < 0 ? new CpuRows(Kinds(r.Columns), arrays, isEmpty ? 0 : arrays.RoomFor(kernel, i, rows) / parts) : null!)],
+            Results = [.. along.Results.Select((r, i) => r.Bytes < 0 && r.Every < 0 ? Room(r, i, isEmpty) : null!)],
             Written = [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())],
         };
+        // Rows that are only added up keep a few of each key in a small table, as those of Produce do.
+        CpuRows Room(AlongResult result, int i, bool isEmpty)
+        {
+            var room = isEmpty ? 0 : arrays.RoomFor(kernel, i, rows) / parts;
+            return new(Kinds(result.Columns), arrays, isEmpty || result.Folds == 0 ? room : CpuRows.FoldingRoom) { Folds = result.Folds, Expected = result.Folds == 0 ? 0 : room };
+        }
+        void Go(int from, int to, CpuRows into)
+        {
+            Run(kernel, from, to, into);
+            foreach (var result in into.Results)
+                if (result is { Folds: not 0 }) result.Fold();
+        }
         if (along.Class >= 0) Tabulate(along, rows);
         else if (along.Measure >= 0 && parts > 1)
             Measure(along, rows, starts, along.Totals > 0 ? null : (part, from, to, state) =>
             {
-                Run(kernel, from, to, made[2 * part + 1] = Some(state));
+                Go(from, to, made[2 * part + 1] = Some(state));
                 known[part] = from;
             });
         dividing.For(rows, (part, from, to) =>
         {
-            Run(kernel, from, known[part], made[2 * part] = Some(starts[part] ?? []));
+            Go(from, known[part], made[2 * part] = Some(starts[part] ?? []));
             made[2 * part + 1] ??= Some([], true);
         });
         for (var i = 0; i < along.Results.Length; i++)
@@ -995,6 +1007,7 @@ partial class CpuRun
             if (result.Bytes < 0)
             {
                 arrays.Learn(kernel, i, rows, made.Sum(m => (long)m.Results[at].Count));
+                if (result.Folds != 0) folded[result.Rows] = made.Sum(m => m.Results[at].Folded);
                 Collect([.. made.Select(m => m.Results[at])], result.Rows, result.Columns);
                 continue;
             }
