@@ -1,3 +1,5 @@
+using Canopy.Compiler.Division;
+
 namespace Canopy.Compiler.Rules;
 
 // Which back end has which kernel. Rules say the form of a kernel for what it does; here is the form as which each target makes it.

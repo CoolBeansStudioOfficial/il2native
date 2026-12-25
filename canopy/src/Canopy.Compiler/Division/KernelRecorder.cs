@@ -1,4 +1,5 @@
 using Canopy.Compiler.Plan;
+using BodyKind = Canopy.Compiler.Rules.BodyKind;
 
 namespace Canopy.Compiler.Division;
 

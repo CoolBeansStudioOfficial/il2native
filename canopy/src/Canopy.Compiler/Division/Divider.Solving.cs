@@ -10,7 +10,6 @@ sealed partial class Divider
 {
     /// <summary>Adds the kernel of a command of a tree.</summary>
     /// <param name="n">The number of the tree among all nodes.</param>
-    /// <param name="number">That of the command.</param>
     KernelReads Solve(Relation tree, int partition, PlanDivision.Told told, int n, KernelForm form, IReadOnlyList<int> writes)
     {
         int Of(Parameter parameter, int by) => named[new(parameter, Times.Of(n, by), 0)];
