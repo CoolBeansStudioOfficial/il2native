@@ -88,6 +88,72 @@ public sealed class CpuRows
     /// <summary>Whether a row that is there twice counts once.</summary>
     internal bool IsSet { get; init; }
 
+    /// <summary>
+    /// Whether rows with the same words in all columns but the last one are added up, the last one being the number to add. Where the rows
+    /// turn out to have different words, they are kept as they are from then on.
+    /// </summary>
+    internal bool Adds { get; set; }
+
+    /// <summary>The room for rows that are added up: what the second cache holds with room to spare.</summary>
+    internal const int AddingRoom = 4096;
+
+    /// <summary>For rows that were to be added up and are not: how many there may be.</summary>
+    internal int Expected { private get; init; }
+
+    /// <summary>Puts rows with the same words together, at the place of the first of them.</summary>
+    internal void AddUp()
+    {
+        if (Count < 2) return;
+        var sums = (long[])Columns[^1];
+        if (IsAllOne())
+        {
+            var total = 0L;
+            foreach (var number in sums.AsSpan(0, Count)) total = unchecked(total + number);
+            (sums[0], Count) = (total, 1);
+            return;
+        }
+
+        var mask = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)(2 * Count)) - 1;
+        var slots = arrays?.Rent<int>(mask + 1) ?? new int[mask + 1];
+        Array.Fill(slots, -1, 0, mask + 1);
+        var kept = 0;
+        for (var i = 0; i < Count; i++)
+        {
+            var hash = 0u;
+            for (var c = 0; c < Columns.Length - 1; c++) hash = Columns[c] is int[] narrow ? CpuColumns.Hash(hash, narrow[i]) : CpuColumns.Hash(CpuColumns.Hash(hash, (int)((long[])Columns[c])[i]), (int)(((long[])Columns[c])[i] >> 32));
+            var at = (int)(hash ^ hash >> 15) & mask;
+            while (slots[at] >= 0 && !IsSameKey(slots[at], i)) at = (at + 1) & mask;
+            if (slots[at] >= 0)
+            {
+                sums[slots[at]] = unchecked(sums[slots[at]] + sums[i]);
+                continue;
+            }
+
+            slots[at] = kept;
+            if (kept != i)
+                foreach (var column in Columns) Array.Copy(column, i, column, kept, 1);
+            kept++;
+        }
+
+        arrays?.Return(slots);
+        Count = kept;
+    }
+
+    bool IsAllOne()
+    {
+        for (var c = 0; c < Columns.Length - 1; c++)
+            if (Columns[c] is int[] narrow ? narrow.AsSpan(1, Count - 1).IndexOfAnyExcept(narrow[0]) >= 0 : ((long[])Columns[c]).AsSpan(1, Count - 1).IndexOfAnyExcept(((long[])Columns[c])[0]) >= 0)
+                return false;
+        return true;
+    }
+
+    bool IsSameKey(int one, int other)
+    {
+        for (var c = 0; c < Columns.Length - 1; c++)
+            if (Columns[c] is int[] narrow ? narrow[one] != narrow[other] : ((long[])Columns[c])[one] != ((long[])Columns[c])[other]) return false;
+        return true;
+    }
+
     /// <summary>From how many rows on it is worth looking for some that are there twice, and how many there may be until the next look.</summary>
     int many = int.MaxValue, nextLook = int.MaxValue;
 
@@ -149,8 +215,15 @@ public sealed class CpuRows
         }
 
         if (IsSet && Size >= nextLook) LeaveOut();
+        if (Adds)
+        {
+            // Rows of few keys stay in the room that there is. Where more than half of it stays full, adding up is not worth it.
+            AddUp();
+            Adds = Count <= Size / 2;
+        }
+
         if (Count <= Size / 2 && Count <= Size - more) return;
-        var larger = Math.Max(checked(2 * Size), checked(Count + more));
+        var larger = Math.Max(Math.Max(checked(2 * Size), checked(Count + more)), Adds ? 0 : Expected);
         for (var i = 0; i < Columns.Length; i++)
         {
             Array column = kinds[i] == 'w' ? arrays?.Rent<long>(larger) ?? new long[larger] : arrays?.Rent<int>(larger) ?? new int[larger];

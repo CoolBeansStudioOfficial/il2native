@@ -621,7 +621,12 @@ partial class CpuRun
         var parts = new CpuRows[workers.PartsOf(rows)];
         var (kernel, kinds) = (program.Cpu[produce.Kernel], Kinds(produce.Writes));
         var room = arrays.RoomFor(kernel, 0, rows) / parts.Length;
-        workers.For(rows, (part, from, to) => Run(kernel, from, to, parts[part] = new(kinds, arrays, room) { IsShared = parts.Length > 1, IsSet = produce.IsSet, LookTwice = workers.Bounds.LookTwiceRows }));
+        workers.For(rows, (part, from, to) =>
+        {
+            var made = parts[part] = new(kinds, arrays, produce.Adds ? CpuRows.AddingRoom : room) { IsShared = parts.Length > 1, IsSet = produce.IsSet, Adds = produce.Adds, Expected = produce.Adds ? room : 0, LookTwice = workers.Bounds.LookTwiceRows };
+            Run(kernel, from, to, made);
+            if (made.Adds) made.AddUp();
+        });
         var total = 0L;
         foreach (var part in parts) total += part.Count;
         arrays.Learn(kernel, 0, rows, total);

@@ -296,6 +296,8 @@ public static class Routing
         7 => run.Do == CommandKind.Emplace ? Hand.Flag(run.Form == KernelForm.CountingAndStoring) : run.Do == CommandKind.Produce ? Hand.Flag(IsSet(run)) : Hand.Nothing(),
         8 => run.Do != CommandKind.Produce ? Hand.Nothing() : IsClaimed(run) && run.For.GrownOf is { } fact ? Hand.Grown(fact.Number) : Hand.Number(-1),
         9 => run.Do != CommandKind.Produce ? Hand.Nothing() : IsClaimed(run) && run.For.GrownOf is { } grown ? Hand.KernelMade(Repeating.WordsAtFirst(grown)) : Hand.Number(-1),
+        // Said by its name, and only where it holds, so that a command without it is as before.
+        10 => run.Do == CommandKind.Produce ? Hand.Flag(IsAdded(run)) : Hand.Nothing(),
         _ => Hand.Nothing(),
     };
 
@@ -313,10 +315,17 @@ public static class Routing
     static bool IsSet(Ref<Running> run) =>
         run.In.IsSolved && run.Makes == Purpose.Fact && (run.From.Kind == NodeKind.FactOf || (run.Route is { } route && route.LastOver is not null)) && run.For.Declared is { } fact && fact.Combine != Combining.Sum && run.At.Inside == 0;
 
+    /// <summary>
+    /// Whether the rows of a command are only added up: they say more of a total, so a core may add those with the same key as it makes them,
+    /// and keep only the sums (CANOPY.md 8.4, tables exist only when needed). Addition of whole numbers gives the same in any order.
+    /// </summary>
+    static bool IsAdded(Ref<Running> run) =>
+        run.In.IsSolved && run.Makes == Purpose.Fact && run.At.Inside == 0 && run.For.Declared is { } fact && fact.Combine == Combining.Sum && fact.Nesting == 0 && fact.Limit == 0;
+
     [Rule]
     static Facts<Argument> Given(Table<Running> runs) =>
         from run in runs.Rows
-        from slot in run.In.Slots.Part(0, 10).Rows
+        from slot in run.In.Slots.Part(0, 11).Rows
         let value = ArgumentOf(run, slot.Number)
         where value.Is != Giving.Nothing
         select new Argument(run.In, run.At, KernelOf(run.Do) + slot.Number, 0, 0, 0, value, null);
