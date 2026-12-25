@@ -259,7 +259,6 @@ sealed class PlanDivision
         var repeated = repeats.Sum(r => r.Repeat.Rules.Count);
         List<Ref<Owner>> owners = [.. divided.Select((_, at) => places[at < ruled ? at : at + repeated])];
         var slots = input.Slot.AddRange([.. Enumerable.Range(0, 256).Select(i => new Slot(i))]);
-        input.OrdersPairs.Add(new(Target.Cuda));
         var rules = new Dictionary<(int Partition, int Step), int>();
         var grown = new List<Range<GrownFact>>();
         foreach (var (repeat, number) in repeats.Select((r, i) => (r.Repeat, i)))

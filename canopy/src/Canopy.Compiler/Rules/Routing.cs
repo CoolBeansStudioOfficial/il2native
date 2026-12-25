@@ -485,7 +485,7 @@ public static class Routing
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Slot), typeof(Partition), typeof(DividedRule), typeof(GrownFact),
         typeof(TypeColumn), typeof(TableColumn), typeof(SideOfStep), typeof(Digits), typeof(FactIn), typeof(CoveredBy), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(CarriedCount), typeof(SolutionStates),
-        typeof(PieceRow), typeof(WritesBytes), typeof(MadeEarlier), typeof(RuleIn), typeof(RepeatStep), typeof(OrdersPairs), typeof(byte)],
+        typeof(PieceRow), typeof(WritesBytes), typeof(MadeEarlier), typeof(RuleIn), typeof(RepeatStep), typeof(byte)],
     Stages = [
         typeof(FindingOneWords), typeof(PairOrder), typeof(Beginning), typeof(StateCounting), typeof(MachineTabling), typeof(Widths), typeof(PiecesPlaced), typeof(PiecesCounted), typeof(WayFinding), typeof(Preferring), typeof(Shaping), typeof(WaitFinding), typeof(UnitingFirst), typeof(MetJoins), typeof(KeptLists), typeof(Pairing), typeof(Meeting), typeof(Composing), typeof(StoringRanges), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing),
         typeof(Collecting), typeof(FlowTables), typeof(FlowLayout), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(AlongRows), typeof(SpreadDividing), typeof(SpreadTelling), typeof(SpreadForms), typeof(Uniting), typeof(UnitedReading), typeof(UnitedTelling), typeof(ChangingPlaces), typeof(Completing), typeof(ByteWriting), typeof(PairSharing),
