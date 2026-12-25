@@ -33,7 +33,7 @@ public sealed class Meeting(int sides)
 
     // What the lists that stay have in common: for each value from the lowest on how many tuples of them have it, where that is not nothing, and
     // which list was left out. Nothing is marked if that is -1.
-    int[] marks = [0], marked = [];
+    int[] marks = GC.AllocateArray<int>(1, true), marked = [];
     uint lowest;
     int markedCount, leftOut = -1, size;
 
@@ -109,7 +109,7 @@ public sealed class Meeting(int sides)
     {
         var (first, places) = (lowest, (uint)size);
         var sum = 0L;
-        fixed (int* table = marks)
+        var table = (int*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(marks));
         {
             if (Avx2.IsSupported && end - at >= Vector256<int>.Count)
             {
@@ -188,7 +188,7 @@ public sealed class Meeting(int sides)
         {
             var range = (long)high - low + 1;
             if (range > Math.Min(Math.Max(FewPlaces, PlacesPerRow * (long)rows), MostPlaces)) return false;
-            if (range >= marks.Length) marks = new int[BitOperations.RoundUpToPowerOf2((ulong)range + 1)];
+            if (range >= marks.Length) marks = GC.AllocateArray<int>((int)BitOperations.RoundUpToPowerOf2((ulong)range + 1), true);
             if (rows > marked.Length) marked = new int[BitOperations.RoundUpToPowerOf2((uint)rows)];
             size = (int)range;
             if (lists.Length == 2)
