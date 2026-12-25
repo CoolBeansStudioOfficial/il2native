@@ -140,7 +140,7 @@ void Time<O>(string name, Device device, RunOptions options, Func<Device, RunOpt
         (result, tries) = (run(device, options), tries + 1);
         preparing += result.Preparation.TotalMilliseconds;
     }
-    while (result.Status is RunStatus.NeedsMoreRounds);
+    while (result.Status is RunStatus.NeedsMoreRounds or RunStatus.NeedsMoreRoom && tries < 20);
 
     if (result.Status != RunStatus.Done)
     {
@@ -149,7 +149,7 @@ void Time<O>(string name, Device device, RunOptions options, Func<Device, RunOpt
     }
 
     var first = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-    var line = $"  {name,-30} first {first,8:N1} ms in {tries} run{(tries == 1 ? " " : "s")}, {preparing,8:N1} ms preparing, {result.Submissions} submissions";
+    var line = $"  {name,-30} first {first,8:N1} ms in {tries} run{(tries == 1 ? " " : "s")}, {preparing,8:N1} ms preparing";
     var right = answer(result.Output!).SequenceEqual(expected);
     if (runs > 0)
     {

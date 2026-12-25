@@ -83,6 +83,18 @@ public class SpreadTests
         [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Gets)])] static class GetStage;
         [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(GetStage)], Outputs = [typeof(Got)])] public static partial class GetRun;
 
+        // The same without anything else that is asked.
+        [Fact(Combine.Any)] public readonly partial record struct Held(Ref<N> N);
+        [Repeat(BoundedBy = "paths")]
+        static class Holds
+        {
+            [Rule] static Facts<Held> First(Table<N> ns) => from n in ns.Rows where n.Start select new Held(n);
+            [Rule] static Facts<Held> Next(Table<L> ls) => from l in ls.Rows where l.From.Held select new Held(l.To);
+        }
+
+        [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Holds)])] static class HoldStage;
+        [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(HoldStage)], Outputs = [typeof(Held)])] public static partial class HoldRun;
+
         // Links that a value goes along both ways, if they count, and what only looks like it.
         [Fact(Combine.Min)] public readonly partial record struct First(Ref<N> N, int V);
         [Fact(Combine.Max)] public readonly partial record struct Last(Ref<N> N, uint V);
@@ -179,6 +191,29 @@ public class SpreadTests
         }
     }
 
+    /// <summary>
+    /// Many cores that go on together, more of them than there are, on a small road: a row that waits has its bit, or whoever takes it drops it, and what it
+    /// would give further on is too large. It shows only in some runs, so there are many, and each is compared row by row.
+    /// </summary>
+    [Fact]
+    public void Distances_on_more_threads_than_cores_are_those_of_one()
+    {
+        const int Side = 316, Size = Side * Side;
+        var random = new Random(3);
+        var order = Enumerable.Range(0, Size).ToArray();
+        random.Shuffle(order.AsSpan(1));
+        var links = Enumerable.Range(0, Size)
+            .SelectMany(i => new[] { i % Side < Side - 1 ? (i, i + 1) : (-1, -1), i < Size - Side ? (i, i + Side) : (-1, -1) })
+            .Where(l => l.Item1 >= 0).SelectMany(l => new[] { (order[l.Item1], order[l.Item2]), (order[l.Item2], order[l.Item1]) }).ToArray();
+        var type = Program.Value.GetType("FarRun")!;
+        var input = Program.Value.GetType("Fill")!.GetMethod("Of")!.Invoke(null, [type.GetNestedType("Input")!, Size, links, 3, 100, -1])!;
+        var expected = Rows(Agreement.Run(type, input, Device.SingleCore));
+        var device = Device.OnCores(2 * Environment.ProcessorCount);
+        for (var run = 0; run < 200; run++) Assert.True(expected.SequenceEqual(Rows(Agreement.Run(type, input, device))), $"run {run}");
+
+        static string[] Rows(object result) => [.. ((System.Collections.IEnumerable)result.GetType().GetProperty("Output")!.GetValue(result)!.GetType().GetProperty("Far")!.GetValue(result.GetType().GetProperty("Output")!.GetValue(result))!).Cast<object>().Select(f => f.ToString()!)];
+    }
+
     /// <summary>A round goes one link further, so along a long way only shortcuts keep the rounds few. A run that needs more rounds begins again.</summary>
     [Fact]
     public void Distances_along_a_comb_take_few_tries()
@@ -245,22 +280,26 @@ public class SpreadTests
     [InlineData("at random")]
     [InlineData("a way against the order of its links")]
     [InlineData("a start that leads nowhere")]
+    [InlineData("a short way beside many links among few")]
     public void Facts_spread_alike_where_links_are_many(string shape)
     {
-        const int Size = 9000, Way = 2000, Many = 200_000;
+        const int Size = 9000, Way = 2000, Many = 200_000, Few = 16;
         var random = new Random(7);
         var links = shape switch
         {
             "at random" => Enumerable.Range(0, Many).Select(_ => (random.Next(Size), random.Next(Size))),
             "a way against the order of its links" => Enumerable.Range(0, Way - 1).Reverse().Select(i => (i, i + 1))
                 .Concat(Enumerable.Range(0, Many).Select(_ => (random.Next(Size / 2, Size), random.Next(Size / 2, Size)))),
+            "a short way beside many links among few" => Enumerable.Range(0, Few / 2).Reverse().Select(i => (i, i + 1))
+                .Concat(Enumerable.Range(0, 20 * Few).Select(_ => (random.Next(Few / 2 + 1, Few), random.Next(Few / 2 + 1, Few)))),
             _ => Enumerable.Range(0, Many).Select(_ => (random.Next(1, Size), random.Next(Size))),
         };
         var all = links.ToArray();
-        foreach (var pipeline in new[] { "GetRun", "ReachRun" })
+        var size = shape.EndsWith("few", StringComparison.Ordinal) ? Few : Size;
+        foreach (var pipeline in new[] { "GetRun", "ReachRun", "HoldRun" })
         {
             var type = Program.Value.GetType(pipeline)!;
-            var input = Program.Value.GetType("Fill")!.GetMethod("Of")!.Invoke(null, [type.GetNestedType("Input")!, Size, all, 5, 1 << 20, -1])!;
+            var input = Program.Value.GetType("Fill")!.GetMethod("Of")!.Invoke(null, [type.GetNestedType("Input")!, size, all, 5, 1 << 20, -1])!;
             var expected = Agreement.Run(type, input, Device.SingleCore);
             foreach (var device in Devices.Parallel) Agreement.SameSolved(type, input, expected, device, $"{pipeline}, {shape}, {device.Name}");
         }
@@ -317,7 +356,7 @@ public class SpreadTests
             waiting.Add(Canopy.Cpu.BestFirst.Entry(row, (uint)words[row]));
         }
 
-        var core = Canopy.Cpu.BestTogether.Of([words], [Rows], false, [waiting], 1)!.Join(0);
+        var core = Canopy.Cpu.BestTogether.Of([words], [Rows], false, [waiting], new(1, int.MaxValue))!.Join(0);
         var taken = new bool[Rows];
         while (core.Take(out _, out var row)) taken[row] = true;
         Assert.Equal(Rows, taken.Count(t => t));

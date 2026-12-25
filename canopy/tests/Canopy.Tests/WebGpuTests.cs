@@ -50,6 +50,23 @@ public class WebGpuTests
     /// If waiting for a card fails, what was asked for still ends some time, at the latest when the library is closed. It must not write to what
     /// is something else by then. That ended the whole process, and nobody saw what had failed.
     /// </summary>
+    /// <summary>Section 4.1 of CANOPY.md: a device that can no longer be waited for is lost, and a run says so instead of failing.</summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void A_wait_that_fails_is_a_lost_device()
+    {
+        using var library = WebGpuLibrary.Open(Devices.LibraryPath);
+        foreach (var device in library.Devices)
+        {
+            var input = Cases.Windows();
+            Assert.Equal(RunStatus.Done, Collapsed.Run(input, device).Status);
+            library.FailsWaits = true;
+            var lost = Collapsed.Run(input, device);
+            library.FailsWaits = false;
+            Assert.Equal(RunStatus.DeviceLost, lost.Status);
+        }
+    }
+
     [Fact]
     [Trait("Needs", "Cards")]
     public void An_answer_can_come_after_waiting_for_it_has_failed()

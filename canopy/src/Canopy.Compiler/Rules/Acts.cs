@@ -70,7 +70,7 @@ public enum Act
     Word,
 
     /// <summary>A is the column.</summary>
-    HasBit, Await, TakeOne,
+    HasBit, Await, TakeOne, TakeOrdered,
 
     /// <summary>A is the column of starts that rows are found by, and B that of the members.</summary>
     RowOf,
@@ -126,7 +126,10 @@ public enum Act
     /// <summary>A is the column of bits, and B the number of the fact.</summary>
     Reach, SpreadLower, SpreadRaise,
 
-    AddTo, CountRow,
+    /// <summary>A search begins: the operands are whether it does, the parameter, the row and the word.</summary>
+    Start,
+
+    AddTo, CountRow, Swap,
 
     /// <summary>A is the number of the result, or -1 if there is only one. B is that of its column.</summary>
     Grow, GrowColumn, EndOfGrow, StoreMade, CountMade,

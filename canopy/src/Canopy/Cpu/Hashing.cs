@@ -11,7 +11,6 @@ namespace Canopy.Cpu;
 static class Hashing
 {
     /// <summary>From how many rows on it is tried.</summary>
-    public const int LeastRows = 1 << 12;
 
     /// <summary>The most bits of a key that is a place itself.</summary>
     const int DirectBits = 20;
@@ -25,7 +24,7 @@ static class Hashing
     /// </summary>
     public static int[]? Group(int[][] words, int rows, int[] ids, Workers workers)
     {
-        if (rows < LeastRows || IsInOrder(words, rows)) return null;
+        if (rows < workers.Bounds.GroupByTableRows || IsInOrder(words, rows)) return null;
         var parts = workers.Count;
         var (least, bits) = (new uint[words.Length], new int[words.Length]);
         var total = 0;
@@ -122,9 +121,10 @@ static class Hashing
     /// </summary>
     static long Estimate(int[][] words, uint[] least, int[] bits, int rows)
     {
-        var seen = new Dictionary<ulong, int>(Sample * 2);
-        var step = rows / Sample;
-        for (var i = 0; i < Sample; i++)
+        var sampled = Math.Min(Sample, rows);
+        var seen = new Dictionary<ulong, int>(sampled * 2);
+        var step = rows / sampled;
+        for (var i = 0; i < sampled; i++)
         {
             // Not always the same place of a step, or rows that come again after so many would look alike.
             var key = Key(words, least, bits, i * step + i * 7 % step);
@@ -198,7 +198,7 @@ static class Hashing
     {
         var guess = Estimate(words, least, bits, rows);
         if (guess > rows / 32 || workers.Count > 1 && guess * workers.Count > rows / 4) return null;
-        var parts = Math.Max(1, Math.Min(workers.Count, rows / LeastRows));
+        var parts = Math.Max(1, Math.Min(workers.Count, rows / workers.Bounds.GroupByTableRows));
         var found = new Keys[parts];
         workers.Each(parts, p =>
         {
@@ -223,7 +223,7 @@ static class Hashing
         var groups = keys.Length;
         var sorted = keys.ToArray();
         var order = Enumerable.Range(0, groups).ToArray();
-        Order(sorted, order, total);
+        Order(sorted, order, total, workers.Bounds.SortFewRows);
         var rank = new int[groups];
         var firsts = new int[groups];
         for (var i = 0; i < groups; i++)
@@ -255,7 +255,7 @@ static class Hashing
         var maps = new int[]?[parts];
         if (parts == 1) return ([.. found[0].All], [.. found[0].Firsts], maps);
         var listed = found.Sum(f => f.All.Count);
-        if (listed <= ManyListed)
+        if (listed <= workers.Bounds.ListedKeys)
         {
             var all = found[0];
             for (var p = 1; p < parts; p++)
@@ -300,10 +300,9 @@ static class Hashing
     }
 
     /// <summary>Up to how many groups in all tables one core puts them together.</summary>
-    const int ManyListed = 1 << 15;
 
     /// <summary>Sorts keys with their numbers by their lowest bits.</summary>
-    static void Order(ulong[] keys, int[] numbers, int size)
+    static void Order(ulong[] keys, int[] numbers, int size, int fewRows)
     {
         var below = 32 - BitOperations.LeadingZeroCount((uint)Math.Max(keys.Length - 1, 1));
         if (size + below > 64)
@@ -316,7 +315,7 @@ static class Hashing
         for (var i = 0; i < keys.Length; i++) packed[i] = (long)(keys[i] << below | (uint)numbers[i]);
         var shifts = Sorting.Shifts(below, size, Sorting.MostBits);
         var other = new long[keys.Length];
-        Sorting.SortNear(packed, other, shifts, new int[(shifts.Length - 1) * (1 << Sorting.MostBits)]);
+        Sorting.SortNear(packed, other, shifts, new int[(shifts.Length - 1) * (1 << Sorting.MostBits)], fewRows);
         var result = shifts.Length % 2 == 0 ? other : packed;
         for (var i = 0; i < keys.Length; i++) numbers[i] = (int)(result[i] & (1L << below) - 1);
     }

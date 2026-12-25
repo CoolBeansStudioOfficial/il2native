@@ -66,8 +66,8 @@ sealed class Solver
         var (solved, meets) = SolveFrom(plan, shortest, mayMeet: true);
 
         // Graphics cards meet no lists.
-        forCards = cardsDiffer || meets ? SolveFrom(plan, cardsDiffer ? Shortest.Of(plan.Contents, plan.Outputs, forCards: true).Steps : shortest, mayMeet: false).Solved : null;
-        return solved;
+        forCards = cardsDiffer || meets ? StateMinimizing.Apply(SolveFrom(plan, cardsDiffer ? Shortest.Of(plan.Contents, plan.Outputs, forCards: true).Steps : shortest, mayMeet: false).Solved) : null;
+        return StateMinimizing.Apply(solved);
     }
 
     static (Pipeline Solved, bool Meets) SolveFrom(Pipeline plan, IReadOnlyList<PlanStep> shortest, bool mayMeet)

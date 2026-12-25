@@ -7,6 +7,9 @@ namespace Canopy.Parallel;
 /// <summary>What a parallel back end gives back.</summary>
 sealed record DeviceResult(RunStatus Status, string? Problem, long Memory, IReadOnlyList<RuleCost> Costs)
 {
+    /// <summary>For <see cref="RunStatus.NeedsMoreRoom"/>: the device can never hold the run.</summary>
+    public bool IsBeyondDevice { get; init; }
+
     /// <summary>The columns of each fact in the schedule, or null for those nobody asked for.</summary>
     public IReadOnlyList<Array[]?> Facts { get; init; } = [];
 
@@ -17,8 +20,6 @@ sealed record DeviceResult(RunStatus Status, string? Problem, long Memory, IRead
     public TimeSpan Computation { get; init; }
 
     public TimeSpan Preparation { get; init; }
-
-    public int Submissions { get; init; } = 1;
 
     public IReadOnlyDictionary<string, byte[]> Written { get; init; } = new Dictionary<string, byte[]>();
 }
@@ -118,11 +119,12 @@ public static class PipelineRun
         if (result.Status != RunStatus.Done)
             return new(result.Status, null, result.Problem, result.Memory, result.Costs, null, options)
             {
+                IsBeyondDevice = result.IsBeyondDevice,
+
                 // A run that did not finish counted nothing that is left to count.
                 FindCosts = costs => [.. costs.Select(c => c.Rows < 0 ? c with { Rows = 0 } : c)],
                 Measurement = Measured(result.Status, device, columns, default, result.Memory),
                 Preparation = result.Preparation,
-                Submissions = result.Submissions,
                 Computation = result.Computation,
             };
         var store = new Store(run =>
@@ -138,7 +140,6 @@ public static class PipelineRun
         return new(RunStatus.Done, made, null, result.Memory, result.Costs, store, options)
         {
             Measurement = Measured(result.Status, device, columns, Stopwatch.GetElapsedTime(start) - result.Preparation, result.Memory),
-            Submissions = result.Submissions,
             Preparation = result.Preparation,
             Reasons = reasons,
             Computation = result.Computation,

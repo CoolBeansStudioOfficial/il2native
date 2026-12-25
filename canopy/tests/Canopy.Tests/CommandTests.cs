@@ -87,6 +87,9 @@ public partial class CommandTests
         public void CheckOn(Device device, ParallelProgram program, Array[][] expected, byte[]? bytes = null, long? memory = null)
         {
             var result = device.Run(program, given, new() { Memory = memory });
+
+            // A run that lacked memory or rounds says so, and whoever asked for it runs it again.
+            for (var i = 0; i < 8 && result.Status is RunStatus.NeedsMoreRoom or RunStatus.NeedsMoreRounds; i++) result = device.Run(program, given, new() { Memory = memory });
             Assert.True(result.Status == RunStatus.Done, $"{device.Name}: {result.Status} {result.Problem}");
             for (var table = 0; table < expected.Length; table++)
                 for (var column = 0; column < expected[table].Length; column++)
@@ -454,13 +457,20 @@ public partial class CommandTests
     [InlineData(4_000_000, 0)]
     public void Groups_of_many_rows(int groups, int alone)
     {
-        const int Size = (1 << 22) + 1;
+        ManyGroups((1 << 22) + 1, groups, alone, library => Devices.On(library).Where(d => d is not Canopy.WebGpu.GpuDevice), 1L << 30);
+
+        // Some cards of WebGPU give no buffer of the size that so many rows need. Their table is used from far fewer rows on.
+        ManyGroups((1 << 19) + 1, groups, alone / 8, library => Devices.On(library).OfType<Canopy.WebGpu.GpuDevice>(), 1L << 27);
+    }
+
+    static void ManyGroups(int size, int groups, int alone, Func<Canopy.WebGpu.WebGpuLibrary?, IEnumerable<Device>> on, long memory)
+    {
         var random = new Random(groups);
-        int[] low = new int[Size], high = new int[Size], value = Numbers(random, Size, int.MinValue, int.MaxValue);
-        for (var i = 0; i < Size; i++)
+        int[] low = new int[size], high = new int[size], value = Numbers(random, size, int.MinValue, int.MaxValue);
+        for (var i = 0; i < size; i++)
         {
             // Some groups may have many rows, and all the others one, at the end where a few looks do not tell.
-            var group = i < Size - alone ? random.Next(groups) : groups + i;
+            var group = i < size - alone ? random.Next(groups) : groups + i;
             (low[i], high[i]) = (group * 7919, group % 3);
         }
 
@@ -471,7 +481,7 @@ public partial class CommandTests
         bench.Output(count, first, key, least, last, total);
         var names = new Dictionary<(int, int), int>();
         var (firsts, leasts, lasts, totals) = (new List<int>(), new List<int>(), new List<int>(), new List<long>());
-        for (var i = 0; i < Size; i++)
+        for (var i = 0; i < size; i++)
         {
             if (names.TryAdd((high[i], low[i]), firsts.Count))
             {
@@ -489,7 +499,7 @@ public partial class CommandTests
         }
 
         var sorted = names.OrderBy(n => n.Key.Item1).ThenBy(n => (uint)n.Key.Item2).Select(n => n.Value).ToArray();
-        long[] ones = new long[Size];
+        long[] ones = new long[size];
         Array.Fill(ones, 1);
         var (_, given) = bench.Input(ones);
         Devices.WithOwn(library => bench.Check(
@@ -500,7 +510,7 @@ public partial class CommandTests
                 new PickBest([table[2]], order, rows, start, count, true, last),
             ],
             [[sorted.Select(g => firsts[g]).ToArray(), sorted.Select(g => low[firsts[g]]).ToArray(), sorted.Select(g => leasts[g]).ToArray(), sorted.Select(g => lasts[g]).ToArray(), sorted.Select(g => totals[g]).ToArray()]],
-            devices: Devices.On(library), memory: 1L << 30));
+            devices: on(library), memory: memory));
     }
 
     [Theory, MemberData(nameof(Sizes))]
@@ -823,7 +833,7 @@ public partial class CommandTests
         for (var value = 0; value < End; value++)
         {
             Launch Of(string command, params int[] numbers) => new(20, 0, 0, 256) { Command = command, Numbers = numbers };
-            var script = Assert.Single(CudaPreparing.Compile([], [Of(CudaCommands.Fill, 20, 50, value, 4), Of(CudaGrowing.Rehash, 21, 60, 1, 70)], 80, FirstSlot..80, End));
+            var script = Assert.Single(CudaPreparing.Compile([], [Of(CudaCommands.Fill, 20, 50, value, 4), Of(CudaGrowing.Rehash, 21, 60, 1, 70)], 80, FirstSlot..80, End, true));
             foreach (var slot in (int[])[50, 60, 70])
             {
                 var at = CudaPreparing.FetchedFor(script, slot);
