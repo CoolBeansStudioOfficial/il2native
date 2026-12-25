@@ -82,10 +82,11 @@ sealed partial class GpuSession
     public const double UsualSecondsPerSubmission = 0.5;
 
     /// <summary>
-    /// What a dispatch is taken to need if nothing is known of its program, and what each row of the longest input adds. The first is
-    /// four times what a dispatch over little data took on the slowest card measured, an AMD integrated one.
+    /// What a dispatch is taken to need if nothing is known of its program, and what each row of the longest input adds. Both are four
+    /// times what was measured on the slowest card here, an AMD integrated one: 7.5 us for each of 398 dispatches over little data, and
+    /// 0.7 ns for each row of the longest input of the strong groups of 900,000 links.
     /// </summary>
-    const double UnknownDispatch = 0.2e-3, UnknownRow = 5e-9;
+    const double UnknownDispatch = 30e-6, UnknownRow = 2.8e-9;
 
     /// <summary>What the last run of a program had as its longest input, how long it took and how many dispatches.</summary>
     readonly Dictionary<ParallelProgram, (double Rows, double Seconds, int Dispatches)> paces = [];
