@@ -1045,9 +1045,10 @@ public class RoundTests
             }
             """);
         var type = program.GetType("All")!;
-        // A card writes all facts of a round before it sorts out what is known, which are as many as the third power of the places.
-        Take(300, Devices.Parallel.OfType<Canopy.Cpu.CpuDevice>());
-        Take(100, Devices.Parallel.Where(d => d is not Canopy.Cpu.CpuDevice));
+        // A card writes all facts of a round before it sorts out what is known, which are as many as the third power of the places. For 300 of
+        // them WebGPU on NVIDIA needs 1.3 GB, where a run has at most 1 GiB there.
+        Take(300, Devices.Parallel.Where(d => d is not Canopy.WebGpu.GpuDevice));
+        Take(100, Devices.Parallel.OfType<Canopy.WebGpu.GpuDevice>());
 
         void Take(int places, IEnumerable<Device> devices)
         {
