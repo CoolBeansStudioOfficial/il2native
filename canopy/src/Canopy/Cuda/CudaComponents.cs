@@ -111,14 +111,16 @@ static class CudaComponents
         """);
 
     /// <summary>
-    /// Links, links left, from, to, how many lead out of each row and in, where those begin, and the rows at their other ends. The
-    /// counts are zero afterwards.
+    /// Links, links left, from, to, how many lead out of each row and in, where those begin, and the rows at their other ends. Last,
+    /// for those that lead out, the row each leads out of. The counts are zero afterwards.
     /// </summary>
     public static readonly string PlaceEnds = CudaLibrary.ForEach("""
         var link = words(1u)[row];
         var a = words(2u)[link];
         var b = words(3u)[link];
-        words(8u)[words(6u)[a] + atomicAdd(&words(4u)[a], none) - 1u] = b;
+        var place = words(6u)[a] + atomicAdd(&words(4u)[a], none) - 1u;
+        words(8u)[place] = b;
+        words(10u)[place] = a;
         words(9u)[words(7u)[b] + atomicAdd(&words(5u)[b], none) - 1u] = a;
         """);
 

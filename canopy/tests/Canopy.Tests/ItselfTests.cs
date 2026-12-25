@@ -53,7 +53,7 @@ public class ItselfTests
     /// <summary>
     /// The compiler as this Canopy builds it, but for one thing: its rules run on whatever device is chosen. That takes a while, so it is done once.
     /// </summary>
-    static readonly Lazy<(CSharpCompilation Project, ImmutableSortedDictionary<string, string> Files, System.Reflection.Assembly Compiler)> Next = new(() =>
+    internal static readonly Lazy<(CSharpCompilation Project, ImmutableSortedDictionary<string, string> Files, System.Reflection.Assembly Compiler)> Next = new(() =>
     {
         const string Chosen = "namespace Canopy.Compiler { public static class Chosen { public static global::Canopy.Device Device = global::Canopy.Device.SingleCore; } }";
         var project = Project(text => text.Replace("Device.SingleCore", "global::Canopy.Compiler.Chosen.Device", StringComparison.Ordinal), Chosen);

@@ -278,7 +278,8 @@ public class RoundTests
             while (statuses[^1] == RunStatus.NeedsMoreRounds);
 
             Assert.Equal(RunStatus.Done, statuses[^1]);
-            Assert.InRange(statuses.Count, 4, 6);
+            // Each run that had too few gets many times as many, from 4: the second or the third has enough.
+            Assert.InRange(statuses.Count, 2, 3);
             Agreement.Same(type, Agreement.Run(type, input, Device.Scalar), result, device.Name);
         }
     }
@@ -305,6 +306,8 @@ public class RoundTests
                     var input = new Passed.Input();
                     input.Begin.Add(new(last));
                     var result = Passed.Run(input, device);
+                    // Recorded with fewer rounds than were allowed before, a run that needs more ends so, and the next one has all of them.
+                    if (result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device);
                     while (mayAsk && result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device);
                     return result.Output?.Here.Count == last + 1 ? result.Costs.Single(c => c.Rule.EndsWith("Pass")).Rows : -1;
                 }
@@ -320,7 +323,7 @@ public class RoundTests
         foreach (var device in Devices.Parallel) Assert.Equal(41L, Passed(device, 40, mayAsk: true));
     }
 
-    /// <summary>A card records as few rounds as the last run took. More than that is found out without asking, up to what was allowed before.</summary>
+    /// <summary>A card records as few rounds as the last run took. A run that needs more ends so, and the next has as many as were allowed before.</summary>
     [Fact]
     [Trait("Needs", "Cards")]
     public void Rounds_that_were_learned_are_no_limit()
@@ -1030,20 +1033,27 @@ public class RoundTests
             [Pipeline(Inputs = [typeof(Place), typeof(Way)], Stages = [typeof(S)], Outputs = [typeof(Far)])] public static partial class All;
             public static class Host
             {
-                public static object Ways()
+                public static object Ways(int count)
                 {
                     var input = new All.Input();
-                    var places = input.Place.Reserve(300);
-                    for (var i = 0; i < 300; i++) input.Place[places[i]] = new(i);
+                    var places = input.Place.Reserve(count);
+                    for (var i = 0; i < count; i++) input.Place[places[i]] = new(i);
                     var random = new System.Random(3);
-                    for (var i = 0; i < 900; i++) input.Way.Add(new(places[random.Next(300)], places[random.Next(300)], 1 + random.Next(100)));
+                    for (var i = 0; i < 3 * count; i++) input.Way.Add(new(places[random.Next(count)], places[random.Next(count)], 1 + random.Next(100)));
                     return input;
                 }
             }
             """);
         var type = program.GetType("All")!;
-        var input = program.GetType("Host")!.GetMethod("Ways")!.Invoke(null, null)!;
-        var expected = Agreement.Run(type, input, Device.Scalar);
-        foreach (var device in Devices.Parallel) Agreement.SameSolved(type, input, expected, device, device.Name);
+        // A card writes all facts of a round before it sorts out what is known, which are as many as the third power of the places.
+        Take(300, Devices.Parallel.OfType<Canopy.Cpu.CpuDevice>());
+        Take(100, Devices.Parallel.Where(d => d is not Canopy.Cpu.CpuDevice));
+
+        void Take(int places, IEnumerable<Device> devices)
+        {
+            var input = program.GetType("Host")!.GetMethod("Ways")!.Invoke(null, [places])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in devices) Agreement.SameSolved(type, input, expected, device, device.Name);
+        }
     }
 }
