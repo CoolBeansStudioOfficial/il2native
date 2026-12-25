@@ -41,7 +41,10 @@ sealed partial class Divider
     static Func<KernelWriter, (Leaf Start, Leaf Count)> Meets(Side side, Seq<Expr> keys) =>
         w => BucketOf(w, side.Start, w.BucketIn(side.Start, WordsOf(w, keys), w.RowCount(side.Route.From.Rows)));
 
-    /// <summary>Leaves a row out unless some row of a side has the same keys.</summary>
+    /// <summary>
+    /// Leaves a row out unless some row of a side has the same keys. How the keys are compared follows from the side: the processor's buckets keep
+    /// them beside the row numbers, and a card's sides have them in columns, so there is nothing to choose.
+    /// </summary>
     static void RequireAny(KernelWriter w, Side side, Seq<Expr> keys)
     {
         var words = WordsOf(w, keys);

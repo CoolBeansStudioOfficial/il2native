@@ -24,6 +24,20 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct SpreadUse(
     Ref<Partition> In, int Step, Ref<GrownFact> Fact, int Rule, Ref<Node> Read, Label Start, Label Members, Label Target, bool IsOnlyWait);
 
+/// <summary>A fact of a repeat whose facts spread.</summary>
+[Fact(Combine.Any)] public readonly partial record struct SpreadOf(Ref<SpreadRepeat> In, Ref<GrownFact> Fact);
+
+[Fact(Combine.Any)] public readonly partial record struct HasWaiters(Ref<SpreadOf> Of);
+
+[Fact(Combine.Sum)] public readonly partial record struct SpreadFactsUpTo(Ref<SpreadOf> Of, long Number);
+
+/// <summary>
+/// The number that the kernels of the step have for a fact. Those that something waits for come first, so their numbers are those of parts.
+/// </summary>
+/// <param name="Fact">The number of the fact among all that grow.</param>
+/// <param name="IsLeast">Whether the smallest value is the best.</param>
+[Fact(Combine.Any)] public readonly partial record struct SpreadNumbered(Ref<Partition> In, int Step, int Fact, int Number, bool IsAwaited, bool IsLeast);
+
 /// <summary>A value of a rule that says what it does to the one that is waited for on its way: that one, and all that is made of it.</summary>
 [Fact(Combine.Any)] public readonly partial record struct SpreadChange(Ref<Node> Value);
 
@@ -644,6 +658,28 @@ public static class SpreadTelling
     // Those who wait, as whoever records the kernels of the facts lists them.
 
     static Label Never() => Labels.Never();
+
+    [Rule]
+    static Facts<SpreadOf> FactsOf(Table<SpreadRepeat> repeats) => from repeat in repeats.Rows from fact in repeat.Grows.Rows select new SpreadOf(repeat, fact);
+
+    [Rule]
+    static Facts<HasWaiters> WithWaiters(Table<SpreadOf> facts, Table<Awaiting> waits) =>
+        from one in facts.Rows
+        join wait in waits.Rows on one.In equals wait.In
+        where wait.Wait.Fact == one.Fact
+        select new HasWaiters(one);
+
+    static bool IsNotAfter(Ref<SpreadOf> other, Ref<SpreadOf> one) =>
+        other.HasWaiters == one.HasWaiters ? other.Fact.Number <= one.Fact.Number : other.HasWaiters;
+
+    [Rule]
+    static Facts<SpreadFactsUpTo> Order(Table<SpreadOf> facts, Table<SpreadOf> others) =>
+        from one in facts.Rows join other in others.Rows on one.In equals other.In where IsNotAfter(other, one) select new SpreadFactsUpTo(one, 1);
+
+    [Rule]
+    static Facts<SpreadNumbered> Numbered(Table<SpreadOf> facts) =>
+        from one in facts.Rows
+        select new SpreadNumbered(one.In.In, one.In.Step, one.Fact.Number, (int)one.SpreadFactsUpTo - 1, one.HasWaiters, one.Fact.Fact.Combine == Combining.Min);
 
     [Rule]
     static Facts<SpreadUse> Uses(Table<Awaiting> waits) =>

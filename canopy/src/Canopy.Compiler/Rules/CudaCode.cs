@@ -160,6 +160,7 @@ static class CudaCode
 
     static Write Entry(Ref<Instruction> line) =>
         line.B == 0 ? Row(line, 0)
+        : line.B == 3 ? Write.Text("owner_of((uint*)c") + Number(NumberOf(line)) + Write.Text(", n") + Number(NumberOf(line)) + Write.Text(", (uint)") + Of(line, 0) + Write.Text(")")
         : Write.Text("((uint)") + Of(line, 0) + Write.Text(" < n") + Number(NumberOf(line)) + Write.Text(" ? ") + Row(line, 0) + (line.From == Primitive.I64 ? Write.Text(" : 0ul)") : Write.Text(" : 0u)"));
 
     static Write Unary(Ref<Instruction> line, UnaryKind kind) => kind switch

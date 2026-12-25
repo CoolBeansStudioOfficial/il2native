@@ -91,13 +91,13 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
 
     static Fill FactOf(Spreading fact) => new(Role.Fact, fact.Known, fact.Words, fact.Rows, fact.Next.Count > 0 ? fact.Next[0] : -1, fact.Next.Count > 1 ? fact.Next[1] : -1)
     {
-        Traits = If(fact.Uses.Count > 0, Traits.Awaited) | If(fact.IsSmallest, Traits.Least),
+        Traits = If(fact.IsAwaited, Traits.Awaited) | If(fact.IsSmallest, Traits.Least),
     };
 
     public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing, int variant, bool inRounds)
     {
-        // The facts that something waits for come first, so their numbers are those of parts. What a body does for a row is a function.
-        List<Spreading> all = [.. given.Where(f => f.Uses.Count > 0), .. given.Where(f => f.Uses.Count == 0)];
+        // What a body does for a row is a function.
+        List<Spreading> all = [.. given.OrderBy(f => f.Number)];
         List<Waiting> tasks = [.. all.SelectMany(f => f.Uses).Where(u => u.Target < 0)];
         var writers = tasks.ConvertAll(u => recorder.Record(u.Body!));
         var reads = Add(() => new(Role.Push, changed)

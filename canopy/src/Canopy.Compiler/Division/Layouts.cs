@@ -90,6 +90,35 @@ sealed class Layouts(Library contents, ColumnsKept? columns = null)
 
     public Dictionary<string, TableLayout> Tables { get; } = [];
 
+    readonly Dictionary<PlanType, IReadOnlyList<(Primitive Kind, IReadOnlyList<string> Values, int Stride)>> numbered = [];
+
+    /// <summary>The values of each leaf of a type that a state has, in the order of their digits, and what the next digit adds.</summary>
+    public IReadOnlyList<(Primitive Kind, IReadOnlyList<string> Values, int Stride)> Numbered(PlanType type) => numbered.TryGetValue(type, out var known) ? known : numbered[type] = Number(type);
+
+    IReadOnlyList<(Primitive, IReadOnlyList<string>, int)> Number(PlanType type)
+    {
+        // The type's leaves and the values that it states are told to the rules, which number them.
+        var stated = Stated(type).ToList();
+        if (stated.Count == 0) return [];
+        var input = new Rules.StateNumbering.Input();
+        for (var i = 0; i < stated.Count; i++)
+        {
+            var leaf = input.StateLeaf.Add(new(i, i == stated.Count - 1));
+            var values = stated[i].Values.ToList();
+            for (var p = 0; p < values.Count; p++) input.LeafValue.Add(new(leaf, p, values.IndexOf(values[p])));
+        }
+
+        var result = OwnRules.Finish(options => Rules.StateNumbering.Run(input, Device.SingleCore, options));
+        var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        var values_ = output.DigitValue.ToLookup(v => v.Place);
+        return [.. output.LeafDigit.OrderBy(d => d.Place).Select(d => (stated[d.Place].Kind, (IReadOnlyList<string>)[.. values_[d.Place].OrderBy(v => v.Digit).Select(v => stated[d.Place].Values[v.Position])], d.Stride))];
+
+        IEnumerable<(Primitive Kind, IReadOnlyList<string> Values)> Stated(PlanType of) =>
+            Structure(of) is { } structure ? structure.Fields.SelectMany(f => Stated(f.Type))
+            : of is NamedType named ? [(Leaves(of)[0], [.. Enumeration(named).Values.Select(v => v.Number)])]
+            : [(Primitive.Bool, ["false", "true"])];
+    }
+
     readonly Dictionary<string, Description> descriptions = contents.Descriptions.ToDictionary(d => d.Name);
 
     public Library Contents => contents;

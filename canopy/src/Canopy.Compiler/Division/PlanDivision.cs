@@ -201,6 +201,9 @@ sealed class PlanDivision
     public ILookup<(int Partition, int Step), (int Fact, int Read, Label Start, Label Members, Label Target, bool IsOnlyWait)> SpreadUses { get; } =
         Array.Empty<int>().ToLookup(_ => (0, 0), _ => (0, 0, default(Label), default(Label), default(Label), false));
 
+    /// <summary>What the kernels of a step call each fact that spreads. See <see cref="Rules.SpreadNumbered"/>.</summary>
+    public ILookup<(int Partition, int Step), SpreadNumbered> SpreadNumbers { get; } = Array.Empty<SpreadNumbered>().ToLookup(_ => (0, 0));
+
     /// <summary>The form of the kernel in which facts spread without rounds, by partition and step. See <see cref="Rules.SpreadVariant"/>.</summary>
     public IReadOnlyDictionary<(int Partition, int Step), int> SpreadVariants { get; } = new Dictionary<(int, int), int>();
 
@@ -368,7 +371,6 @@ sealed class PlanDivision
         foreach (var (type, row) in tables.Types)
         {
             foreach (var (leaf, kind) in Columns.Of(layouts.KindOf(type)).Index()) input.TypeColumn.Add(new(row, leaf, StoredAs(kind)));
-            if (Divider.HasOneWord(layouts, type)) input.OneWordType.Add(new(row));
         }
 
         Number(input, flat, owners, [.. divided.Select(d => d.Plan)]);
@@ -378,6 +380,7 @@ sealed class PlanDivision
         WaitsOf = output.WaitsOn.OrderBy(w => w.Read.Index).ToLookup(w => w.Rule.Index, w => w.Read.Index);
         SpreadParts = output.SpreadPart.OrderBy(x => x.Part).ToLookup(x => (x.In.Index, x.Body), x => (x.Part, x.Rows, Earlier: x.Earlier is { } of ? of.Index : -1));
         SpreadUses = output.SpreadUse.OrderBy(u => (u.Rule, u.Read.Index)).ToLookup(u => (u.In.Index, u.Step), u => (Fact: u.Fact.Index, Read: u.Read.Index, u.Start, u.Members, u.Target, u.IsOnlyWait));
+        SpreadNumbers = output.SpreadNumbered.ToLookup(f => (f.In.Index, f.Step));
         SpreadVariants = output.SpreadVariant.ToDictionary(v => (v.In.Index, v.Step), v => v.Form);
         Grown = [.. repeats.SelectMany(r => r.Repeat.Grows).Select(name => tables.TableOf(name).Index)];
         var width = output.PieceWidth.ToDictionary(w => (rowsOfPieces[w.Of.Index].Output, rowsOfPieces[w.Of.Index].Number), w => w.Width);

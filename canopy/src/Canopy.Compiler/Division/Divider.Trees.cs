@@ -11,28 +11,23 @@ namespace Canopy.Compiler.Division;
 /// </summary>
 sealed partial class Divider
 {
-    /// <summary>The values a state can have, numbered.</summary>
+    /// <summary>The values a state can have, numbered as <see cref="StateNumbering"/> says.</summary>
     internal sealed class States(Layouts layouts, PlanType type)
     {
-        /// <summary>The values of each leaf.</summary>
-        readonly IReadOnlyList<(Primitive Kind, IReadOnlyList<string> Values)> leaves = [.. LeavesOf(layouts, type)];
+        /// <summary>The values of each leaf, in the order of their digits, the most significant leaf first.</summary>
+        readonly IReadOnlyList<(Primitive Kind, IReadOnlyList<string> Values, int Stride)> leaves = layouts.Numbered(type);
 
-        public int Count => leaves.Aggregate(1, (count, leaf) => count * leaf.Values.Count);
+        public int Count => leaves.Count == 0 ? 1 : leaves[0].Stride * leaves[0].Values.Count;
 
         /// <summary>Every value, as the 64-bit numbers of its leaves.</summary>
-        public IReadOnlyList<IReadOnlyList<string>> Values => leaves.Aggregate(
-            (IReadOnlyList<IReadOnlyList<string>>)[[]],
-            (before, leaf) => [.. before.SelectMany(b => leaf.Values.Select(v => (IReadOnlyList<string>)[.. b, v switch { "true" => "1L", "false" => "0L", _ => leaf.Kind == Primitive.U64 ? $"unchecked((long){v}ul)" : v + "L" }]))]);
-
-        static IEnumerable<(Primitive, IReadOnlyList<string>)> LeavesOf(Layouts layouts, PlanType type) =>
-            layouts.Structure(type) is { } structure ? structure.Fields.SelectMany(f => LeavesOf(layouts, f.Type))
-            : type is NamedType named ? [(layouts.Leaves(type)[0], [.. layouts.Enumeration(named).Values.Select(v => v.Number).Distinct()])]
-            : [(Primitive.Bool, ["false", "true"])];
+        public IReadOnlyList<IReadOnlyList<string>> Values => All((leaf, v) => v switch { "true" => "1L", "false" => "0L", _ => leaf == Primitive.U64 ? $"unchecked((long){v}ul)" : v + "L" });
 
         /// <summary>Every value, as the numbers of its leaves. A bool is 0 or 1. A number that is too large for that is left out.</summary>
-        public IReadOnlyList<IReadOnlyList<long?>> Known(Layouts layouts) =>
-            LeavesOf(layouts, type).Select(leaf => leaf.Item2.Select(v => v == "true" ? 1 : v == "false" ? 0 : long.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : (long?)null).ToList())
-                .Aggregate((IReadOnlyList<IReadOnlyList<long?>>)[[]], (before, leaf) => [.. before.SelectMany(b => leaf.Select(v => (IReadOnlyList<long?>)[.. b, v]))]);
+        public IReadOnlyList<IReadOnlyList<long?>> Known() => All((_, v) =>
+            v == "true" ? 1 : v == "false" ? 0 : long.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : (long?)null);
+
+        IReadOnlyList<IReadOnlyList<T>> All<T>(Func<Primitive, string, T> of) =>
+            [.. Enumerable.Range(0, Count).Select(number => (IReadOnlyList<T>)[.. leaves.Select(leaf => of(leaf.Kind, leaf.Values[number / leaf.Stride % leaf.Values.Count]))])];
 
         public Leaf NumberOf(KernelWriter w, Value value)
         {
@@ -53,7 +48,7 @@ sealed partial class Divider
             var values = new Leaf[leaves.Count];
             for (var i = leaves.Count - 1; i >= 0; i--)
             {
-                var (kind, all) = leaves[i];
+                var (kind, all, _) = leaves[i];
                 var digit = i == 0 ? number : w.Op(BinaryKind.Remainder, number, w.Int(all.Count));
                 if (i > 0) number = w.Op(BinaryKind.Divide, number, w.Int(all.Count));
                 values[i] = w.Constant(kind, all[0]);

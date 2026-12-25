@@ -17,6 +17,12 @@ sealed class StateMinimizing
     /// <summary>The most ways in which all that an expression asks is tried. With more, its states stay as they are.</summary>
     const int MostCases = 4096;
 
+    /// <summary>
+    /// The most answers that a step is written out for, state by state. It then costs a row no more comparisons than that, where turning a
+    /// state back into its value and the result into a state costs as many as there are states and values.
+    /// </summary>
+    const int MostWritten = 64;
+
     static readonly PrimitiveType Bool = new(Primitive.Bool);
 
     /// <summary>A step over states: a state that rows carry, or a tree.</summary>
@@ -43,6 +49,9 @@ sealed class StateMinimizing
 
         /// <summary>What a part that asks a state and nothing else comes to, for each value of the state, as the numbers of its leaves.</summary>
         public Dictionary<Expr, long[]?[]> Known { get; } = [];
+
+        /// <summary>What a step comes to for each answer to what it asks, as the number of a value of the state.</summary>
+        public Dictionary<Expr, (IReadOnlyList<Question> Asked, Dictionary<string, int> Results)> Steps { get; } = [];
     }
 
     readonly Pipeline plan;
@@ -128,7 +137,7 @@ sealed class StateMinimizing
 
         Machine Add(PlanType type)
         {
-            var machine = new Machine(type) { Values = new Divider.States(layouts, type).Known(layouts) };
+            var machine = new Machine(type) { Values = new Divider.States(layouts, type).Known() };
             machines.Add(machine);
             return machine;
         }
@@ -260,7 +269,8 @@ sealed class StateMinimizing
         public Computation(Machine machine, Expr expr, int role, IEnumerable<int> variables) : this(machine, expr, role, variables.ToHashSet()) { }
     }
 
-    sealed record Question(Ref<Node> Node, PlanType Type, IReadOnlyList<IReadOnlyList<long?>> Values, int State, int Id);
+    /// <param name="Part">What is asked, as it is in the expression.</param>
+    sealed record Question(Ref<Node> Node, Expr Part, PlanType Type, IReadOnlyList<IReadOnlyList<long?>> Values, int State, int Id);
 
     void Unite()
     {
@@ -310,10 +320,10 @@ sealed class StateMinimizing
             {
                 var part = (Expr)flat.Parts[node.Index];
                 var isState = part is Local local && computation.Variables.Contains(local.Id);
-                var values = isState ? machine.Values : new Divider.States(layouts, part.Type).Known(layouts);
+                var values = isState ? machine.Values : new Divider.States(layouts, part.Type).Known();
                 count *= values.Count;
                 if (count > MostCases || values.Any(v => v.Any(leaf => leaf is null))) break;
-                list.Add(new(node, part.Type, values, isState ? 1 : 0, part is Local l ? l.Id : -1));
+                list.Add(new(node, part, part.Type, values, isState ? 1 : 0, part is Local l ? l.Id : -1));
             }
 
             if (count > MostCases || list.Count != questions[root.Index].Count())
@@ -391,6 +401,11 @@ sealed class StateMinimizing
             var held_ = Enumerable.Range(0, one.Asked.Count).Where(q => one.Asked[q].State == 1).ToList();
             var other = string.Join(' ', Enumerable.Range(0, one.Asked.Count).Where(q => one.Asked[q].State == 0).Select(q => one.Answers[q]));
             var key = $"{one.Root.Index} {other}";
+            if (one.Of.Role is 1 or 2)
+            {
+                if (!machine.Steps.TryGetValue(one.Of.Expr, out var step)) machine.Steps[one.Of.Expr] = step = (one.Asked, []);
+                step.Results[string.Join(' ', one.Answers)] = one.Result;
+            }
             switch (one.Of.Role)
             {
                 case 0: uniting.BeginsAs.Add(new(rows[start + one.Result])); break;
@@ -512,6 +527,7 @@ sealed class StateMinimizing
         // The state that a value is one of. A choice chooses between states, and what is the state that is there already stays.
         Expr StateFor(Machine machine, Expr value)
         {
+            if (!IsChoices(value) && machine.Steps.TryGetValue(value, out var step) && Answered(step.Asked) <= MostWritten) return Tabled(0, []);
             switch (value)
             {
                 case Local local when variables.TryGetValue(local.Id, out var known) && known == machine: return Defined(local);
@@ -519,6 +535,46 @@ sealed class StateMinimizing
                 case Choose choice:
                     var (yes, no) = (StateFor(machine, choice.IfTrue), StateFor(machine, choice.IfFalse));
                     return yes.Equals(no) ? yes : new Choose(machine.Left, Again(choice.Condition), yes, no);
+            }
+
+            bool IsChoices(Expr expr) => expr switch
+            {
+                Local local => variables.TryGetValue(local.Id, out var known) && known == machine,
+                Const or Make => true,
+                Choose choice => IsChoices(choice.IfTrue) && IsChoices(choice.IfFalse),
+                _ => false,
+            };
+
+            int Answered(IReadOnlyList<Question> asked) =>
+                asked.Aggregate(1, (count, question) => Math.Min(MostWritten + 1, count * (question.State == 1 ? machine.First.Length : question.Values.Count)));
+
+            // The step, written out by the answers to what it asks of the row first, and then by the state.
+            Expr Tabled(int asked, int[] answers)
+            {
+                var (questions, results) = step;
+                if (asked == questions.Count)
+                    return Number(machine, machine.Class![results[string.Join(' ', Enumerable.Range(0, questions.Count).Select(q => answers[Array.IndexOf(Order(), q)]))]]);
+                var order = Order();
+                var question = questions[order[asked]];
+                var isState = question.State == 1;
+                var options = isState ? machine.First : [.. Enumerable.Range(0, question.Values.Count)];
+                var comes = options.Select(option => Tabled(asked + 1, [.. answers, option])).ToList();
+                var of = isState ? Defined((Local)question.Part) : Again(question.Part);
+
+                // Most often a state stays what it was, or most answers lead to the same.
+                var same = comes.GroupBy(c => c).MaxBy(g => g.Count())!;
+                var stays = isState ? Enumerable.Range(0, comes.Count).Count(k => comes[k].Equals(Number(machine, k))) : 0;
+                var result = stays > same.Count() ? of : same.Key;
+                foreach (var group in Enumerable.Range(0, comes.Count).Where(k => !comes[k].Equals(stays > same.Count() ? Number(machine, k) : same.Key)).GroupBy(k => comes[k]))
+                    result = new Choose(machine.Left, group.Select(Is).Aggregate((a, b) => new Binary(Bool, BinaryKind.Or, a, b)), group.Key, result);
+                return result;
+
+                Expr Is(int k) =>
+                    isState ? new Binary(Bool, BinaryKind.Equal, of, Number(machine, k))
+                    : question.Type is PrimitiveType ? question.Values[k][0] == 1 ? of : new Unary(Bool, UnaryKind.Not, of)
+                    : new Binary(Bool, BinaryKind.Equal, of, Value(question.Type, question.Values[k]));
+
+                int[] Order() => [.. Enumerable.Range(0, questions.Count).OrderBy(q => questions[q].State)];
             }
 
             var given = Again(value);
