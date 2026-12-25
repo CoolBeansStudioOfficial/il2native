@@ -25,6 +25,9 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
     /// <summary>From how many rows on it goes which way. Set them before the first run.</summary>
     internal GpuBounds Bounds { get; set; } = GpuBounds.Usual(vendor);
 
+    /// <summary>For tests: how many rows the last run grouped by a table.</summary>
+    internal long RowsByTable => session?.RowsByTable ?? 0;
+
     internal int FirstRounds
     {
         get => Bounds.FirstRounds;
