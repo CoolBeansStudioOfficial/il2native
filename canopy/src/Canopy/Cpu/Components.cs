@@ -90,7 +90,9 @@ static class Components
     /// <summary>
     /// The same where each link leads both ways. Every row knows one before it that is in its group, or that it is the first. Each link has the first of
     /// one end come after that of the other, and whoever looks for the first of a row halves the way there (Tarjan and van Leeuwen, "Worst-case Analysis of Set
-    /// Union Algorithms", 1984). No core waits for another.
+    /// Union Algorithms", 1984). No core waits for another. Where links are many for each row, some of them spread over all go first. After them most
+    /// rows know the first of their group, so for most of the other links both ends know the same one, which one look at each end says (Sutton,
+    /// Ben-Nun and Barak, "Optimizing Parallel Graph Connectivity Computation via Subgraph Sampling", 2018, who take some of each row's links).
     /// </summary>
     public static void Unite(int[] from, int[] to, int links, int[] group, int rows, Workers workers)
     {
@@ -98,54 +100,78 @@ static class Components
         {
             for (var i = start; i < end; i++) group[i] = i;
         });
+
+        // One link in so many goes first, about two for each row.
+        var apart = (long)links > (long)workers.Bounds.SampledLinks * rows ? Math.Max(links / Math.Max(2 * rows, 1), 2) : 1;
         if (workers.PartsOf(links) == 1)
         {
-            for (var i = 0; i < links; i++)
+            for (var i = 0; apart > 1 && i < links; i += apart) JoinAlone(i);
+            if (apart > 1)
+                for (var i = 0; i < rows; i++) group[i] = group[group[i]];
+            for (var i = 0; i < links; i++) JoinAlone(i);
+
+            // Whatever a row knows comes before it, so in their order one look is enough.
+            for (var i = 0; i < rows; i++) group[i] = group[group[i]];
+            return;
+
+            void JoinAlone(int i)
             {
                 var (a, b) = (from[i], to[i]);
-                if ((uint)a >= (uint)rows || (uint)b >= (uint)rows) continue;
+                if ((uint)a >= (uint)rows || (uint)b >= (uint)rows || group[a] == group[b]) return;
                 while (group[a] != a) a = group[a] = group[group[a]];
                 while (group[b] != b) b = group[b] = group[group[b]];
                 if (a < b) group[b] = a;
                 else group[a] = b;
             }
+        }
 
-            // Whatever a row knows comes before it, so in their order one look is enough.
-            for (var i = 0; i < rows; i++) group[i] = group[group[i]];
-            return;
+        if (apart > 1)
+        {
+            workers.For((links - 1) / apart + 1, (_, start, end) =>
+            {
+                for (var i = start; i < end; i++) Join(i * apart);
+            });
+            Settle();
         }
 
         workers.For(links, (_, start, end) =>
         {
-            for (var i = start; i < end; i++)
-            {
-                var (a, b) = (from[i], to[i]);
-                if ((uint)a >= (uint)rows || (uint)b >= (uint)rows) continue;
-                while (true)
-                {
-                    (a, b) = (First(a), First(b));
-                    if (a == b) break;
-                    var (low, high) = a < b ? (a, b) : (b, a);
-                    if (Interlocked.CompareExchange(ref group[high], low, high) == high) break;
-                }
-            }
+            for (var i = start; i < end; i++) Join(i);
         });
+        Settle();
 
-        // At first every row comes near its first one, so that a long way is not gone again by every row behind it. After that no core changes a row of another, because
-        // that may have found its first already.
-        workers.For(rows, (_, start, end) =>
+        void Join(int i)
         {
-            for (var i = start; i < end; i++) Volatile.Write(ref group[i], First(i));
-        });
-        workers.For(rows, (_, start, end) =>
-        {
-            for (var i = start; i < end; i++)
+            var (a, b) = (from[i], to[i]);
+            if ((uint)a >= (uint)rows || (uint)b >= (uint)rows || Volatile.Read(ref group[a]) == Volatile.Read(ref group[b])) return;
+            while (true)
             {
-                var first = Volatile.Read(ref group[i]);
-                for (var before = Volatile.Read(ref group[first]); before != first; before = Volatile.Read(ref group[first])) first = before;
-                Volatile.Write(ref group[i], first);
+                (a, b) = (First(a), First(b));
+                if (a == b) break;
+                var (low, high) = a < b ? (a, b) : (b, a);
+                if (Interlocked.CompareExchange(ref group[high], low, high) == high) break;
             }
-        });
+        }
+
+        // Lets every row know the first of its group, while no links are joined.
+        void Settle()
+        {
+            // At first every row comes near its first one, so that a long way is not gone again by every row behind it. After that no core changes a row of another, because
+            // that may have found its first already.
+            workers.For(rows, (_, start, end) =>
+            {
+                for (var i = start; i < end; i++) Volatile.Write(ref group[i], First(i));
+            });
+            workers.For(rows, (_, start, end) =>
+            {
+                for (var i = start; i < end; i++)
+                {
+                    var first = Volatile.Read(ref group[i]);
+                    for (var before = Volatile.Read(ref group[first]); before != first; before = Volatile.Read(ref group[first])) first = before;
+                    Volatile.Write(ref group[i], first);
+                }
+            });
+        }
 
         int First(int row)
         {

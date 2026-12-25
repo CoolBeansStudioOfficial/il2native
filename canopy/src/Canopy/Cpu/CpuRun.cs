@@ -1209,7 +1209,8 @@ partial class CpuRun
         var (rows, places) = (counts[gather.Rows], Math.Max(counts[gather.Places], 1));
         var (keys, starts) = (columns.Narrow(gather.Key), NewNarrow(gather.Start, places + 1));
         var values = gather.Value < 0 ? null : columns.Narrow(gather.Value);
-        Lists.Make(new ByColumn(keys, values), rows, places, starts, total => NewNarrow(gather.Members, total), workers, arrays);
+        int[] Members(int total) => NewNarrow(gather.Members, total);
+        if (Lists.MakeSorted(keys, values, rows, places, starts, Members, workers) is null) Lists.Make(new ByColumn(keys, values), rows, places, starts, Members, workers, arrays);
     }
 
     /// <summary>For each column of values of lists that are met: how many rows a list has on average.</summary>
