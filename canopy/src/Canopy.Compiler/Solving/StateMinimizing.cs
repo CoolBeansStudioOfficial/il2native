@@ -40,6 +40,9 @@ sealed class StateMinimizing
         public int[] First = [];
 
         public NamedType Left = null!;
+
+        /// <summary>What a part that asks a state and nothing else comes to, for each value of the state, as the numbers of its leaves.</summary>
+        public Dictionary<Expr, long[]?[]> Known { get; } = [];
     }
 
     readonly Pipeline plan;
@@ -407,6 +410,13 @@ sealed class StateMinimizing
                                 uniting.TakenTogether.Add(new(rows[start + v], rows[start + w], LetterOf(key), rows[start + one.Result]));
                     break;
                 default:
+                    if (one.Asked.Count == 1 && held_.Count == 1)
+                    {
+                        var part = (Expr)flat.Parts[one.Root.Index];
+                        if (!machine.Known.TryGetValue(part, out var comes)) machine.Known[part] = comes = new long[]?[machine.Values.Count];
+                        comes[one.Answers[0]] = [.. one.Value.Split(' ').Select(l => long.Parse(l, CultureInfo.InvariantCulture))];
+                    }
+
                     if (!values_.TryGetValue(one.Value, out var value)) values_[one.Value] = value = values_.Count;
                     foreach (var q in held_)
                     {
@@ -461,6 +471,7 @@ sealed class StateMinimizing
         object? Instead(object node) => node switch
         {
             Climbed climbed => new Climbed(Written(climbed.From), climbed.Values.Select(Defined).ToSeq()),
+            Expr part when Told(part) is { } told => told,
             Local local when variables.TryGetValue(local.Id, out var machine) => ValueOf(machine, Defined(local)),
             Binary { Kind: BinaryKind.Equal or BinaryKind.NotEqual, Left: Local local, Right: Const constant } binary when variables.TryGetValue(local.Id, out var machine) =>
                 Compared(binary, machine, Defined(local), constant),
@@ -477,6 +488,26 @@ sealed class StateMinimizing
                 tree.Row, Defined(tree.Before), Defined(tree.After)),
             _ => null,
         };
+
+        // A part that asks only a state is told from the state that is left, with as few comparisons as there are answers but one.
+        Expr? Told(Expr part)
+        {
+            if (part is Local) return null;
+            foreach (var machine in variables.Values.Distinct())
+            {
+                if (!machine.Known.TryGetValue(part, out var comes) || Nodes.All(part).OfType<Local>().Distinct().ToList() is not [var state]
+                    || !variables.TryGetValue(state.Id, out var of) || of != machine) continue;
+                var answers = machine.First.Select(v => Value(part.Type, comes[v]!.Select(l => (long?)l).ToList())).ToList();
+                var rest = answers.GroupBy(a => a).MaxBy(g => g.Count())!.Key;
+                var result = rest;
+                for (var i = answers.Count - 1; i >= 0; i--)
+                    if (!answers[i].Equals(rest))
+                        result = new Choose(part.Type, new Binary(Bool, BinaryKind.Equal, Defined(state), Number(machine, i)), answers[i], result);
+                return result;
+            }
+
+            return null;
+        }
 
         // The state that a value is one of. A choice chooses between states, and what is the state that is there already stays.
         Expr StateFor(Machine machine, Expr value)
