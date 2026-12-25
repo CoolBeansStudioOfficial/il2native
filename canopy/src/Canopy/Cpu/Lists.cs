@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace Canopy.Cpu;
 
 /// <summary>Rows that are put into lists. Each says which list it belongs in, and what is kept of it there.</summary>
@@ -346,5 +348,87 @@ static class Lists
 
         arrays.Return(carried);
         return members;
+    }
+}
+
+/// <summary>Puts the rows of each list in the order of the words of their keys, and those of equal keys in the order of one word more.</summary>
+static class Arranging
+{
+    /// <param name="starts">Where the rows of each list begin, and after the last list where they end.</param>
+    /// <param name="members">The rows, so many numbers for each, of which the first are the words of its key and the last is the row.</param>
+    /// <param name="words">How many words of the key are kept with each row, which may be none.</param>
+    /// <param name="order">What the rows are put in order by, one word for each row.</param>
+    /// <param name="values">Gets that word for each row, in the order of the members.</param>
+    public static void Arrange(int[] starts, int places, int[] members, int stride, int words, int[] order, int[] values, Workers workers)
+    {
+        workers.For(places, (_, begin, end) =>
+        {
+            var (firsts, at, held) = (Array.Empty<ulong>(), Array.Empty<int>(), Array.Empty<int>());
+            for (var place = begin; place < end; place++)
+            {
+                var (from, to) = (starts[place], starts[place + 1]);
+                var count = to - from;
+                var isInOrder = true;
+                for (var t = from; t < to; t++)
+                {
+                    values[t] = order[members[t * stride + stride - 1]];
+                    if (t > from && isInOrder) isInOrder = Compare(t - 1, t) <= 0;
+                }
+
+                if (isInOrder) continue;
+
+                // Most lists are short, and a short one is put in order soonest by moving each row to its place among those before it.
+                if (words == 0 && stride == 1 && count <= 32)
+                {
+                    for (var i = from + 1; i < to; i++)
+                    {
+                        var (row, value) = (members[i], values[i]);
+                        var j = i;
+                        for (; j > from && (uint)values[j - 1] > (uint)value; j--) (members[j], values[j]) = (members[j - 1], values[j - 1]);
+                        (members[j], values[j]) = (row, value);
+                    }
+
+                    continue;
+                }
+
+                if (at.Length < count)
+                {
+                    var room = (int)BitOperations.RoundUpToPowerOf2((uint)count);
+                    (firsts, at, held) = (new ulong[room], new int[room], new int[room * (stride + 1)]);
+                }
+
+                members.AsSpan(from * stride, count * stride).CopyTo(held);
+                values.AsSpan(from, count).CopyTo(held.AsSpan(count * stride));
+                for (var i = 0; i < count; i++)
+                {
+                    at[i] = i;
+                    firsts[i] = words == 0 ? (uint)values[from + i] : (ulong)(uint)members[(from + i) * stride] << 32 | (words == 1 ? (uint)values[from + i] : (uint)members[(from + i) * stride + 1]);
+                }
+
+                if (words <= 1) firsts.AsSpan(0, count).Sort(at.AsSpan(0, count));
+                else at.AsSpan(0, count).Sort((one, other) => CompareHeld(one, other, count));
+                for (var i = 0; i < count; i++)
+                {
+                    held.AsSpan(at[i] * stride, stride).CopyTo(members.AsSpan((from + i) * stride));
+                    values[from + i] = held[count * stride + at[i]];
+                }
+            }
+
+            int Compare(int one, int other)
+            {
+                for (var i = 0; i < words; i++)
+                    if (members[one * stride + i] != members[other * stride + i])
+                        return ((uint)members[one * stride + i]).CompareTo((uint)members[other * stride + i]);
+                return ((uint)values[one]).CompareTo((uint)values[other]);
+            }
+
+            int CompareHeld(int one, int other, int count)
+            {
+                for (var i = 0; i < words; i++)
+                    if (held[one * stride + i] != held[other * stride + i])
+                        return ((uint)held[one * stride + i]).CompareTo((uint)held[other * stride + i]);
+                return ((uint)held[count * stride + one]).CompareTo((uint)held[count * stride + other]);
+            }
+        });
     }
 }

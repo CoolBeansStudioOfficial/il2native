@@ -37,6 +37,12 @@ public enum Act
     /// <summary>A loop that is run as often as the second says.</summary>
     OverCount,
 
+    /// <summary>Gives a list to the lists that are met, which the first is: A is its number, B the column of their values, and the next two where it begins and ends.</summary>
+    MeetSide,
+
+    /// <summary>A loop over the values that all lists of the first have.</summary>
+    OverMeet,
+
     Break, Continue,
 
     // Values. Each gets a name.
@@ -69,7 +75,15 @@ public enum Act
     /// <summary>A is the column of starts that rows are found by, and B that of the members.</summary>
     RowOf,
 
-    IsSampled, LoadArray,
+    IsSampled,
+
+    /// <summary>Where the rows of a list of the first have the value found, and after the last of them. A is the number of the list.</summary>
+    MeetFrom, MeetTo,
+
+    /// <summary>How many tuples of rows of the lists of the first have equal values.</summary>
+    MeetCount,
+
+    LoadArray,
 
     /// <summary>The bytes of a number. A is 1 if it has a sign.</summary>
     Leb,
@@ -87,6 +101,9 @@ public enum Act
 
     /// <summary>Whether the row at the first operand has a key. A is the column of starts, and B that of the members.</summary>
     HasKey,
+
+    /// <summary>The first of some rows in the order of their keys whose key is not before one, and the first that is after it. A and B are as in HasKey.</summary>
+    FirstKey, AfterKey,
 
     /// <summary>A is the function, and B the result that it writes to.</summary>
     WriteCall,
@@ -142,6 +159,9 @@ public enum Act
 
     /// <summary>A is how many numbers it has.</summary>
     NewArray,
+
+    /// <summary>Lists that are met, A of them. Made before the first row.</summary>
+    MeetNew,
 
     /// <summary>Names the hash that follows.</summary>
     HashedKey, EndOfLine,

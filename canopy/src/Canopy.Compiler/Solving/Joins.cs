@@ -8,6 +8,14 @@ sealed class Joins
 {
     Looked looked = null!;
     Walked walked = null!;
+    bool mayMeet;
+    Dictionary<string, TypeDeclaration> types = null!;
+
+    /// <summary>The expressions that keys have on the left side, by their numbers.</summary>
+    readonly Dictionary<Expr, int> shapes = [];
+
+    /// <summary>The key of each join that meets that is late.</summary>
+    Dictionary<int, int> met = [];
 
     /// <summary>What a rule does with some rows.</summary>
     /// <param name="First">The rows that it begins with.</param>
@@ -87,19 +95,20 @@ sealed class Joins
     /// more, so nothing is asked of rows ahead of time there, and each stays one rule. Its tests and values come as early as they can.
     /// </param>
     /// <param name="functions">The row functions by name.</param>
-    public static IReadOnlyList<IReadOnlyList<Rule>> Plan(IReadOnlyList<(Rule Rule, bool IsCounted, Seq<string>? Grows)> rules, Library contents, Func<string, RowFunction> functions)
+    /// <param name="mayMeet">Whether joins may meet, which they may on processors. See <see cref="Join.Meets"/>.</param>
+    public static IReadOnlyList<IReadOnlyList<Rule>> Plan(IReadOnlyList<(Rule Rule, bool IsCounted, Seq<string>? Grows)> rules, Library contents, Func<string, RowFunction> functions, bool mayMeet = false)
     {
         var result = rules.Select(r => (IReadOnlyList<Rule>)[r.Rule]).ToArray();
         if (rules.Count == 0) return result;
         var looked = Look(rules, contents, functions);
         var joining = rules.Index().Where(r => looked.NeedsPlacing.Contains(r.Index)).ToList();
         if (joining.Count == 0) return result;
-        var first = Placed([.. joining.Select(r => (r.Item, r.Index))], looked, isFirstRound: true);
+        var first = Placed([.. joining.Select(r => (r.Item, r.Index))], looked, isFirstRound: true, mayMeet, contents);
 
         // Where some rows had better take joins the other way round there are several rules, each for some of the rows.
         var turned = joining.Zip(first).Where(r => r.Second.Turned.Count > 0).ToList();
         List<(Rule Rule, bool IsCounted, Seq<string>? Grows)> ways = [.. turned.SelectMany(r => r.Second.Turned.Select(rule => (rule, r.First.Item.IsCounted, r.First.Item.Grows)))];
-        var second = turned.Count == 0 ? [] : Placed([.. ways.Select((w, i) => (w, i))], Look(ways, contents, functions), isFirstRound: false);
+        var second = turned.Count == 0 ? [] : Placed([.. ways.Select((w, i) => (w, i))], Look(ways, contents, functions), isFirstRound: false, mayMeet, contents);
         var next = 0;
         foreach (var ((index, _), (placed, turns)) in joining.Zip(first))
         {
@@ -110,9 +119,9 @@ sealed class Joins
         return result;
     }
 
-    static List<(Rule Rule, IReadOnlyList<Rule> Turned)> Placed(IReadOnlyList<((Rule Rule, bool IsCounted, Seq<string>? Grows) Given, int Number)> rules, Looked looked, bool isFirstRound)
+    static List<(Rule Rule, IReadOnlyList<Rule> Turned)> Placed(IReadOnlyList<((Rule Rule, bool IsCounted, Seq<string>? Grows) Given, int Number)> rules, Looked looked, bool isFirstRound, bool mayMeet, Library contents)
     {
-        var joins = new Joins { looked = looked };
+        var joins = new Joins { looked = looked, mayMeet = mayMeet, types = contents.Types.ToDictionary(t => t.Name) };
         var all = rules.Select(r =>
         {
             var (rule, isCounted, grows) = r.Given;
@@ -146,7 +155,7 @@ sealed class Joins
 
         isInner |= walkPlace == WalkPlace.Inner;
         var at = input.Walk.Add(new(
-            inside, walkPlace, walked.IsEmitted, walked.IsCounted, walked.IsFirstRound, walked.IsRepeated && !isInner, !isInner && looked.ReadsMore.Contains((walked.Number, relation))));
+            inside, walkPlace, walked.IsEmitted, walked.IsCounted, walked.IsFirstRound, walked.IsRepeated && !isInner, !isInner && looked.ReadsMore.Contains((walked.Number, relation)), mayMeet));
         foreach (var variable in looked.Offered.GetValueOrDefault(relation) ?? []) variables[variable] = input.WalkVariable.Add(new(at, null));
         var rows = new Rows(at, FirstOf(relation), []);
         while (steps.TryPop(out var step)) rows.Steps.Add(Add(step, at, rows.Steps.Count, variables, isInner));
@@ -194,7 +203,11 @@ sealed class Joins
         if (step is Join { LeftKeys: var keys })
             for (var k = 0; k < keys.Count; k++) input.KeyUse.AddRange([.. VariablesOf(keys[k]).Where(variables.ContainsKey).Select(v => new KeyUse(place, k, variables[v]))]);
         var over = looked.GoesOver[step];
-        if (step is Join { LeftKeys: var all }) input.JoinKey.AddRange([.. Enumerable.Range(0, all.Count).Select(k => new JoinKey(place, k))]);
+        if (step is Join { LeftKeys: var all })
+        {
+            input.JoinKey.AddRange([.. Enumerable.Range(0, all.Count).Select(k => new JoinKey(place, k))]);
+            if (mayMeet) input.KeyShape.AddRange([.. all.Select((key, k) => new KeyShape(place, k, IsOneWord(key.Type) ? Shape(key) : -1))]);
+        }
         input.WalkStep[place] = new(of, number, over, other?.At, used.Count, readsGrowing);
         if (step switch { Let let => let.Variable, Present present => present.Value, Expand expand => expand.Row, Members members => members.Member, _ => null } is { } given)
             variables[given.Id] = input.WalkVariable.Add(new(of, place));
@@ -212,11 +225,29 @@ sealed class Joins
         return link;
     }
 
+    bool IsOneWord(PlanType type) => type switch
+    {
+        PrimitiveType { Kind: <= Primitive.U32 } or RefType => true,
+        NamedType named => types.GetValueOrDefault(named.Name) is EnumDeclaration { Underlying: <= Primitive.U32 },
+        _ => false,
+    };
+
+    int Shape(Expr key) => shapes.TryGetValue(key, out var number) ? number : shapes[key] = shapes.Count;
+
+    /// <summary>A join that goes over other rows, with the late key last if it meets.</summary>
+    Join Ordered(Join join, int step, Relation on, Relation other)
+    {
+        if (!met.TryGetValue(step, out var late) || on is not Join) return join with { Left = on, Right = other };
+        Seq<Expr> Last(Seq<Expr> keys) => keys.Where((_, i) => i != late).Append(keys[late]).ToSeq();
+        return join with { Left = on, Right = other, LeftKeys = Last(join.LeftKeys), RightKeys = Last(join.RightKeys), Meets = true };
+    }
+
     // Back to a plan.
 
     void Learn(JoinPlacing.Output made)
     {
         by = links.ToDictionary(l => l.At.Index);
+        met = made.Met.ToDictionary(m => m.Far.Index, m => m.Key);
         builtLines = made.BuiltLine.OrderBy(l => l.After).ThenBy(l => l.Phase).ThenBy(l => l.Rank).ThenBy(l => l.Step.Index).ToLookup(l => l.Of.Index);
         plainLines = made.PlainLine.OrderBy(l => l.Phase).ThenBy(l => l.Step.Index).ToLookup(l => l.Of.Index);
         meeting = made.KeepsWhatMeets.Where(k => k.Join is not null).ToLookup(k => k.Join!.Index, k => by[k.Later.Index]);
@@ -231,7 +262,7 @@ sealed class Joins
             var step = by[line.Step.Index];
             return line.Do switch
             {
-                WalkDeed.Over => step.Join is { } join ? join with { Left = on, Right = Kept(step) } : step.On(on),
+                WalkDeed.Over => step.Join is { } join ? Ordered(join, step.At.Index, on, Kept(step)) : step.On(on),
                 WalkDeed.Ask => Asks(on, step, Kept(step)),
                 _ => step.On(on),
             };
