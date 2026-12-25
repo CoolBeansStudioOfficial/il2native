@@ -55,6 +55,9 @@ static class GpuCommands
         }
 
         const near_words = {{words}}u;
+
+        // Marks the slot of a column that has grown row by row, and so has as much free behind it left to it as it is long, while anything else fits.
+        const GROWS = 0x80000000u;
         var<workgroup> list: array<u32, {{GpuState.WordsPerPlace * places + GpuState.AfterPlaces}}>;
         var<workgroup> orders: array<u32, near_words>;
         var<workgroup> held: u32;
@@ -77,7 +80,7 @@ static class GpuCommands
         fn find(slot: u32) -> u32 {
             var i = FIRST;
             loop {
-                let is_here = each(i) == vec4<u32>(slot);
+                let is_here = (each(i) & vec4<u32>(~GROWS)) == vec4<u32>(slot);
                 if (any(is_here)) { return i + select(select(select(9u, 6u, is_here.z), 3u, is_here.y), 0u, is_here.x); }
                 i += 12u;
             }
@@ -111,15 +114,17 @@ static class GpuCommands
             if (size == 0u) { return; }
             state[to_ + 1u] = size;
             state[from_ + 1u] = 0u;
-            PLACES[find(from_)] = to_;
+            let own = find(from_);
+            PLACES[own] = to_ | (PLACES[own] & GROWS);
         }
 
         fn exchange(a: u32, b: u32) {
             let first = FIRST;
             let end = first + 3u * held;
             for (var i = first; i < end; i += 3u) {
-                let slot = PLACES[i];
-                if (slot == a) { PLACES[i] = b; } else if (slot == b) { PLACES[i] = a; }
+                let slot = PLACES[i] & ~GROWS;
+                let grown = PLACES[i] & GROWS;
+                if (slot == a) { PLACES[i] = b | grown; } else if (slot == b) { PLACES[i] = a | grown; }
             }
             let start = state[a];
             let size = state[a + 1u];
@@ -131,6 +136,9 @@ static class GpuCommands
 
         // Whether what is placed now may be left out.
         var<private> can_fail: bool;
+        // Whether what is placed now is a column that grows. It goes where it has as much free again behind it, or else where it at least
+        // leaves every column that grows as much free behind it as it has, or else to the end of what free there is.
+        var<private> grows: bool;
         fn place(slot: u32, size: u32) {
             state[slot] = 0u;
             state[slot + 1u] = 0u;
@@ -154,6 +162,39 @@ static class GpuCommands
             }
             let used = add(state[2], size);
             let is_full = i == count && state[4] - start < size;
+            if (grows && !is_full) {
+                var begin = 0u;
+                var keep = 0u;
+                var room = none;
+                var room_at = 0u;
+                var roomy = false;
+                for (var k = 0u; k <= count; k++) {
+                    var end = state[4];
+                    if (k < count) { end = PLACES[first + 3u * k + 1u]; }
+                    let gap = end - begin;
+                    if (gap >= keep && gap - keep >= size) {
+                        roomy = gap - keep - size >= size;
+                        if (roomy || room == none) {
+                            room = k;
+                            room_at = begin + keep;
+                        }
+                        if (roomy) { break; }
+                    }
+                    if (k < count) {
+                        let entry = first + 3u * k;
+                        begin = PLACES[entry + 1u] + PLACES[entry + 2u];
+                        keep = select(0u, PLACES[entry + 2u], (PLACES[entry] & GROWS) != 0u);
+                    }
+                }
+                if (room != none) {
+                    i = room;
+                    start = room_at;
+                } else {
+                    var end = state[4];
+                    if (i < count) { end = PLACES[first + 3u * i + 1u]; }
+                    start = end - size;
+                }
+            }
             if (is_full && can_fail) { return; }
             state[3] = max(state[3], used);
             if (is_full) {
@@ -177,7 +218,7 @@ static class GpuCommands
                 PLACES[j + 1u] = entry.y;
                 PLACES[j + 2u] = entry.z;
             }
-            PLACES[own] = slot;
+            PLACES[own] = select(slot, slot | GROWS, grows);
             PLACES[own + 1u] = start;
             PLACES[own + 2u] = size;
             state[slot] = start;
@@ -249,16 +290,40 @@ static class GpuCommands
                     case 15u: { state[a] = select(0u, state[b], ((state[c] >> d) & e) != 0u); }
                     // Rows, if there are at most so many, or else if there are more.
                     case 16u: { state[a] = select(0u, state[b], (state[b] <= c) == (d == 0u)); }
-                    // Gives a column that is too short for so many rows a larger place, and says how many words that has and
-                    // how many it had. What was there is still in the old one. A new column has room for some rows.
+                    // Gives a column that is too short for so many rows room for exactly so many, and keeps what it has: where it is, if what is
+                    // behind it is free, or else in another place, which a gets until what is in it is copied. Says how many words that has,
+                    // how many it had, and how many are to be written. A new column has room for some rows.
                     case 17u: {
                         let had = state[b + 1u];
                         state[e] = 0u;
                         state[e + 1u] = had;
+                        state[e + 2u] = 0u;
                         if (had == 0u || state[c] > had / d) {
-                            let rows = max(max(state[c], had / d * 2u), 64u);
-                            place(a, multiply(rows, d));
-                            state[e] = multiply(rows, d);
+                            let size = multiply(max(state[c], 64u), d);
+                            state[e] = size;
+                            var stays = false;
+                            if (had != 0u) {
+                                let own = find(b);
+                                var end = state[4];
+                                if (own + 3u < FIRST + 3u * held) { end = PLACES[own + 4u]; }
+                                if (end - PLACES[own + 1u] >= size) {
+                                    stays = true;
+                                    state[2] += size - had;
+                                    state[3] = max(state[3], state[2]);
+                                    PLACES[own] = b | GROWS;
+                                    PLACES[own + 2u] = size;
+                                    state[b + 1u] = size;
+                                    state[a] = state[b];
+                                    state[a + 1u] = 0u;
+                                    state[e + 2u] = size - had;
+                                }
+                            }
+                            if (!stays) {
+                                grows = true;
+                                place(a, size);
+                                grows = false;
+                                state[e + 2u] = size;
+                            }
                         }
                     }
                     // Goes on with the new place, if there is one.

@@ -21,7 +21,7 @@ sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow);
 /// </summary>
 sealed class GpuRecording
 {
-    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Grow, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part }
+    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Lengthen, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part }
 
     readonly Schedule schedule;
     readonly int alignment;
@@ -249,7 +249,7 @@ sealed class GpuRecording
         {
             var (step, slot) = ((Step)preparation[i], (int)preparation[i + 1]);
             if (step == Step.Release) placed.Remove(slot);
-            if (step is not (Step.Place or Step.PlaceIfAllowed or Step.Grow or Step.Double or Step.Adopt or Step.Renew or Step.Move)) continue;
+            if (step is not (Step.Place or Step.PlaceIfAllowed or Step.Lengthen or Step.Double or Step.Adopt or Step.Renew or Step.Move)) continue;
             placed.Add(slot);
             if (isInLoop) placedInLoop.Add(slot);
             mostPlaced = Math.Max(mostPlaced, placed.Count + placedInLoop.Count);
@@ -1000,7 +1000,7 @@ sealed class GpuRecording
         // Tables whose rows have no room get larger, and with them what has a place for each of their rows.
         void Enlarge()
         {
-            var larger = new List<(int Old, int New, int How)>[facts.Length + 1];
+            var larger = new List<(int Old, int New, int How, int Made)>[facts.Length + 1];
             var total = NewCount();
             Add(Step.Subtract, total, one, one);
             for (var i = 0; i <= facts.Length; i++)
@@ -1012,43 +1012,55 @@ sealed class GpuRecording
                     continue;
                 }
 
+                // What a column says it has to be written is nothing where its steps are left out.
+                List<(int Column, int Words, int How)> columns =
+                [
+                    .. facts[i].Columns.Select(c => (Slot(c), WordsPerRow(c), 0)),
+                    .. facts.Where(f => f.Places == facts[i].Rows).SelectMany(PlacesOf).Select(p => (Slot(p.Column), 1, p.Value)),
+                ];
+                var says = columns.ConvertAll(_ => { var made = NewCounts(); Add(Step.Subtract, made + 2, one, one); return made; });
                 var skip = preparation.Count;
                 Add(Step.Skip, grows[i]);
-                foreach (var column in facts[i].Columns) Grow(Slot(column), known[i], WordsPerRow(column), 0);
+                foreach (var ((column, words, how), made) in columns.Zip(says)) GrowInto(mine, column, known[i], words, how, made);
                 foreach (var heads in facts[i].Indexes)
                 {
                     var spare = NewSlot();
                     Add(Step.Double, spare, Slot(heads), known[i], 2);
                     Add(Step.Add, total, total, spare + 1);
-                    mine.Add((Slot(heads), spare, GpuAdvancing.Again));
+                    mine.Add((Slot(heads), spare, GpuAdvancing.Again, 0));
                 }
 
-                foreach (var other in facts.Where(f => f.Places == facts[i].Rows))
-                    foreach (var (column, value) in PlacesOf(other)) Grow(Slot(column), known[i], 1, value);
                 preparation[skip + 2] = (uint)((preparation.Count - skip) / 6 - 1);
 
-                void Grow(int column, int needed, int words, int how) => GrowInto(mine, column, needed, words, how);
+                void Grow(int column, int needed, int words, int how) => GrowInto(mine, column, needed, words, how, NewCounts());
             }
 
             var entries = larger.SelectMany(l => l).ToList();
-            Run(GpuAdvancing.Enlarge, total, [total, entries.Count, .. entries.SelectMany(e => new[] { e.Old, e.New, e.How })]);
+            Run(GpuAdvancing.Enlarge, total, [total, entries.Count, .. entries.SelectMany(e => new[] { e.Old, e.New, e.How, e.Made })]);
             Flush();
             for (var i = 0; i <= facts.Length; i++)
             {
                 if (i < facts.Length) Add(Step.Skip, grows[i], larger[i].Count);
-                foreach (var (old, spare, _) in larger[i])
+                foreach (var (old, spare, _, _) in larger[i])
                 {
                     Add(Step.Adopt, old, spare);
                     freeSlots.Push(spare);
                 }
             }
 
-            void GrowInto(List<(int, int, int)> list, int column, int needed, int words, int how)
+            // How many words a column has, had, and has to be written.
+            int NewCounts()
             {
-                var (spare, size, _) = (NewSlot(), NewCount(), NewCount());
-                Add(Step.Grow, spare, column, needed, words, size);
-                Add(Step.Add, total, total, spare + 1);
-                list.Add((column, spare, how));
+                var (first, _, _) = (NewCount(), NewCount(), NewCount());
+                return first;
+            }
+
+            void GrowInto(List<(int, int, int, int)> list, int column, int needed, int words, int how, int made)
+            {
+                var spare = NewSlot();
+                Add(Step.Lengthen, spare, column, needed, words, made);
+                Add(Step.Add, total, total, made + 2);
+                list.Add((column, spare, how, made));
             }
         }
     }
@@ -1529,11 +1541,18 @@ sealed class GpuRecording
             {
                 // Rows that are findable already stay so, unless there is no room for more.
                 var (rows, done, left, renewed) = (Rows(chain.Rows), NewCount(), NewCount(), NewCount());
-                foreach (var column in chain.Words.Append(chain.Next)) Add(Step.Renew, Slot(column), rows, 1, NewCount(), done);
+                var longer = new List<(int To, int From)>();
+                Lengthen([.. chain.Words.Append(chain.Next).Select(c => (c, 1))], rows, done, longer);
                 Add(Step.Renew, Slot(chain.Heads), rows, 2, renewed, done);
                 Add(Step.Subtract, left, rows, done);
                 Run(GpuCommands.Fill, renewed, [renewed, Slot(chain.Heads), -1]);
                 yield return default;
+                foreach (var (to, from) in longer)
+                {
+                    Add(Step.Adopt, to, from);
+                    freeSlots.Push(from);
+                }
+
                 Run(null, left, [left, done], chain.Kernel);
                 yield return default;
                 Add(Step.Scale, done, rows, 1);
@@ -1621,6 +1640,26 @@ sealed class GpuRecording
     /// <summary>The growing facts by number.</summary>
     readonly Dictionary<int, Merge> covered = [];
 
+    /// <summary>
+    /// Gives columns room for exactly so many rows. One that cannot get longer where it is is copied to another place, and takes that once it is
+    /// there, which is what is added to <paramref name="longer"/>. Each has its own count of what is copied, which is nothing where it stayed.
+    /// </summary>
+    /// <param name="rows">Where the state has how many rows there is to be room for.</param>
+    /// <param name="known">Where it has how many rows there is something in.</param>
+    void Lengthen(IReadOnlyList<(int Column, int Words)> columns, int rows, int known, List<(int To, int From)> longer)
+    {
+        foreach (var (column, words) in columns)
+        {
+            var spare = NewSlot();
+            var (made, _, _) = (NewCount(), NewCount(), NewCount());
+            var copied = NewCount();
+            Add(Step.Lengthen, spare, Slot(column), rows, words, made);
+            Add(Step.If, copied, known, spare + 1);
+            Run(GpuCommands.Append, copied, [copied, NewCount(), 1, Slot(column), spare, words]);
+            longer.Add((Slot(column), spare));
+        }
+    }
+
     /// <summary>Lets every row that facts are about have a place in what finds them. Returns what to do once that is written.</summary>
     Action CoverRows(Merge merge)
     {
@@ -1628,9 +1667,9 @@ sealed class GpuRecording
         foreach (var (column, value) in new[] { (merge.Index, -1), (merge.First, -1), (merge.Count, 0), (merge.Stamps, 0) })
         {
             if (column < 0) continue;
-            var (spare, size, _) = (NewSlot(), NewCount(), NewCount());
-            Add(Step.Grow, spare, Slot(column), Rows(merge.KeyRows), 1, size);
-            Run(GpuGrowing.Widen, size, [size, Slot(column), spare, size + 1, value]);
+            var (spare, size, _, _) = (NewSlot(), NewCount(), NewCount(), NewCount());
+            Add(Step.Lengthen, spare, Slot(column), Rows(merge.KeyRows), 1, size);
+            Run(GpuGrowing.Widen, size, [size, Slot(column), spare, size + 1, value, spare + 1]);
             made.Add((column, spare));
         }
 
@@ -1808,26 +1847,18 @@ sealed class GpuRecording
         var places = PlacesOf(flags, candidates, out var groups);
         yield return default;
 
-        // Rows get room for twice as many whenever there is too little, so all copies together are of no more than twice the rows.
-        var (added, before, after, copied) = (NewCount(), NewCount(), NewCount(), NewCount());
+        var (added, before, after) = (NewCount(), NewCount(), NewCount());
         Add(Step.Read, added, places, groups);
         Add(Step.Scale, before, known, 1);
         Add(Step.Add, after, known, added);
         List<(int Column, int Words)> grown = [.. merge.Known.Select(c => (c, WordsPerRow(c))), .. held.Append(merge.Next).Where(c => c >= 0).Select(c => (c, 1))];
-        var (spares, larger) = (grown.ConvertAll(_ => NewSlot()), 0);
-        for (var i = 0; i < grown.Count; i++)
-        {
-            (larger, _) = (NewCount(), NewCount());
-            Add(Step.Grow, spares[i], Slot(grown[i].Column), after, grown[i].Words, larger);
-        }
-
-        Add(Step.If, copied, before, larger);
-        Run(GpuCommands.Append, copied, [copied, NewCount(), grown.Count, .. grown.Zip(spares, (g, s) => new[] { Slot(g.Column), s, g.Words }).SelectMany(c => c)]);
+        var longer = new List<(int To, int From)>();
+        Lengthen(grown, after, before, longer);
         yield return default;
-        for (var i = 0; i < grown.Count; i++)
+        foreach (var (to, from) in longer)
         {
-            Add(Step.Adopt, Slot(grown[i].Column), spares[i]);
-            freeSlots.Push(spares[i]);
+            Add(Step.Adopt, to, from);
+            freeSlots.Push(from);
         }
 
         List<int[]> columns = [.. merge.From.Zip(merge.Known, (a, b) => new[] { Slot(a), Slot(b), WordsPerRow(a) })];
