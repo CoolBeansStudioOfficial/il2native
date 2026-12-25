@@ -48,6 +48,9 @@ sealed class PlanDivision
         /// <summary>For a repeat that has no rounds: where its records have what, and which numbers its parts have.</summary>
         public FlowArrangement? Arranged { get; init; }
 
+        /// <summary>The fields of a fold's results, by the places of these and their own, whose columns are written last.</summary>
+        public IReadOnlySet<(int Item, int Field)> Last { get; init; } = new HashSet<(int, int)>();
+
         /// <summary>The tables that it leaves.</summary>
         public IReadOnlyList<MadeTable> Left { get; init; } = [];
     }
@@ -433,6 +436,7 @@ sealed class PlanDivision
         var (counting, heldWords) = (output.FlowCounted.ToLookup(c => (c.In.Index, c.Step)), output.FlowHeldWord.ToLookup(w => (w.In.Index, w.Step)));
         var (united, spreading) = (output.UnitedRepeat.ToDictionary(r => (r.In.Index, r.Step), r => (Rule)flat.Owners[r.There.Index]), output.SpreadRepeat.Select(r => (r.In.Index, r.Step)).ToHashSet());
         var shapes = output.FlowShape.ToLookup(s => (s.In.Index, s.Step));
+        var lastly = output.FoldLast.ToLookup(f => (f.In.Index, f.Step), f => (f.Item, f.Field));
         var tasks = output.FlowTasks.ToDictionary(t => (t.In.Index, t.Step));
         var records = output.FlowRecord.ToLookup(r => (r.In.Index, r.Step));
         var columnsAt = output.FlowColumnAt.ToLookup(a => (a.In.Index, a.Step));
@@ -461,6 +465,7 @@ sealed class PlanDivision
                 Tasks = tasks.TryGetValue(step.Key, out var sizes) ? sizes : null,
                 Arranged = arranged.GetValueOrDefault(step.Key),
                 Left = [.. left[step.Key]],
+                Last = lastly[step.Key].ToHashSet(),
             });
 
         // Owners follow each other as they were given.

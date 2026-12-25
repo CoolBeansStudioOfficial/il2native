@@ -88,7 +88,7 @@ namespace Canopy.Compiler.Rules;
 /// <summary>What a plan does with one of its facts. See <see cref="FactIn"/>.</summary>
 [Fact(Combine.Any)] public readonly partial record struct FactUse(
     Ref<KeptPlan> In, Ref<Declared> Fact, Target On, bool IsDirect, bool HasPlaces, bool IsOfOneRule, bool IsByRow, int First, int Last, int GrownAt, bool IsGrownInOrder, bool IsRead, bool HasTable,
-    FinishingWay Way, bool IsSortedByOne, bool IsOfPairs);
+    FinishingWay Way, bool IsSortedByOne, bool IsOfPairs, bool IsKeptAsWord);
 
 [Stage(Reads = [
     typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ForTarget), typeof(KeptPlan), typeof(PlanStepPart), typeof(PlanCalls),
@@ -287,6 +287,10 @@ public static class FactKeeping
         : fact.Table.Combine != Combining.Union ? FinishingWay.Sorted
         : fact.Table.Limit == 0 ? FinishingWay.SortedSet : FinishingWay.LimitedSet;
 
+    // A value that has a place of its own is one word, which a card combines in one step. That of a fact that may have one value only is compared
+    // leaf by leaf, so that two that differ are seen.
+    static bool IsKeptAsWord(Ref<Declared> fact) => fact.Combine != Combining.Only;
+
     [Rule]
     static Facts<FactUse> Uses(Table<PlanFact> facts) =>
         from fact in facts.Rows
@@ -294,7 +298,7 @@ public static class FactKeeping
         from target in fact.In.All.Rows
         select new FactUse(
             fact.In, fact.Table, target.Of, IsDirect(fact, target.Of), HasPlaces(fact, target.Of), fact.MakerCount == 1, fact.IsByRow, fact.FirstMaking ?? 0, fact.LastMaking is { } last ? last + 1 : 0, fact.LastGrowing ?? -1,
-            fact.LastGrowing is not null && (fact.IsGrownNested ? fact.Table.Nesting > 0 : IsAboutRow(fact.Table)), fact.IsAskedFor, !(LeavesOutTables(target.Of) && IsDirect(fact, target.Of) && fact.IsByRow), WayOf(fact, target.Of), IsSortedByOne(fact), fact.IsOfPairs);
+            fact.LastGrowing is not null && (fact.IsGrownNested ? fact.Table.Nesting > 0 : IsAboutRow(fact.Table)), fact.IsAskedFor, !(LeavesOutTables(target.Of) && IsDirect(fact, target.Of) && fact.IsByRow), WayOf(fact, target.Of), IsSortedByOne(fact), fact.IsOfPairs, IsKeptAsWord(fact.Table));
 }
 
 /// <summary>Finds where plans keep their facts.</summary>
