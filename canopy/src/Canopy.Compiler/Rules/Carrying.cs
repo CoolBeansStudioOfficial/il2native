@@ -205,7 +205,7 @@ public static class Carrying
     static Facts<Argument> ClassesOfTable(Table<GoingAlong> all, Table<ClassedBy> classed) =>
         from one in all.Rows
         join found in classed on one.Solved equals found.Solved
-        select new Argument(one.In, one.At, Parameter.AlongClass, 0, 0, 0, Hand.NewColumn(Stored.Text), null);
+        select new Argument(one.In, one.At, Parameter.AlongClass, 0, 0, 0, Hand.NewColumn(Stored.Narrow), null);
 
     [Rule]
     static Facts<Argument> ClassKernel(Table<GoingAlong> all, Table<ClassedBy> classed) =>

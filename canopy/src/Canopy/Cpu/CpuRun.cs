@@ -1020,16 +1020,22 @@ partial class CpuRun
 
         // With classes of rows, a kernel says which each is, and the table is filled from the first row of each class that there is. Without
         // them the classes are the bytes of a column, and it is filled from a column that has every byte once.
-        Array held;
+        Array held, kept;
         int[] of;
         if (along.Classify >= 0)
         {
-            var classes = arrays.Rent<byte>(rows);
-            Charge(classes.Length);
-            columns[along.Class] = classes;
+            // A kernel writes numbers, and the table is looked up by bytes.
+            Charge(5L * rows);
+            var numbers = arrays.Rent<int>(rows);
+            var classes = GC.AllocateUninitializedArray<byte>(rows);
+            columns[along.Class] = numbers;
             var classify = program.Cpu[along.Classify];
-            workers.For(rows, (_, from, to) => classify(columns, from, to, new("") { Carried = [] }));
-            held = classes;
+            workers.For(rows, (_, from, to) =>
+            {
+                classify(columns, from, to, new("") { Carried = [] });
+                for (var row = from; row < to; row++) classes[row] = (byte)numbers[row];
+            });
+            (held, kept) = (classes, numbers);
             var firsts = new int[workers.PartsOf(rows)][];
             workers.For(rows, (part, from, to) =>
             {
@@ -1045,7 +1051,7 @@ partial class CpuRun
         }
         else
         {
-            held = columns[along.Class]!;
+            held = kept = columns[along.Class]!;
             of = [.. Enumerable.Range(1, 256)];
             columns[along.Class] = every;
         }
@@ -1067,7 +1073,7 @@ partial class CpuRun
         // The kernel says what the first row is given.
         kernel(columns, 0, 0, new("") { Carried = carried });
         var start = (byte)Number(carried);
-        columns[along.Class] = held;
+        columns[along.Class] = kept;
 
         var bytes = (byte[])held;
         Charge(rows);

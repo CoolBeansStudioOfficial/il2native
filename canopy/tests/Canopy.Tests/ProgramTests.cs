@@ -319,7 +319,9 @@ public class ProgramTests
             """;
         // The step sees a row through what two comparisons say, so a table finds the state, for classes of rows that a kernel writes.
         var along = Build.Compile(source).Compilation.SyntaxTrees.SelectMany(t => t.ToString().Split('\n')).Single(l => l.Contains("Parallel.Along("));
-        Assert.DoesNotContain(", -1) {", along);
+        // With a running total beside them a table does not take the states, which is what keeps that way of dividing tested.
+        if (isMeeting) Assert.Contains(", -1) {", along);
+        else Assert.DoesNotContain(", -1) {", along);
         var program = Build.Load(source);
         var type = program.GetType("P")!;
         foreach (var rows in (int[])[1000, 70_000, 300_001])
