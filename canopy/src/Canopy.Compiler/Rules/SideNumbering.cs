@@ -28,13 +28,13 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct KeysUpTo(Ref<SideSaid> Side, int Place, Ref<NumberList> List);
 
 /// <summary>A side that has a key that is no column of its table's rows.</summary>
-[Fact(Combine.Any)] public readonly partial record struct HasNoColumn(Ref<SideSaid> Side);
+[Fact(Combine.Any)] public readonly partial record struct LacksColumn(Ref<SideSaid> Side);
 
 [Fact(Combine.Min)] public readonly partial record struct FirstAlike(int Plan, int Relation, Ref<NumberList> Keys, int Place);
 
 [Fact(Combine.Min)] public readonly partial record struct FirstBare(int Plan, int Relation, int Place);
 
-[Fact(Combine.Min)] public readonly partial record struct FirstMet(int Plan, int Table, Ref<NumberList> Columns, int Place);
+[Fact(Combine.Min)] public readonly partial record struct FirstByColumns(int Plan, int Table, Ref<NumberList> Columns, int Place);
 
 /// <summary>The number of a side's rows: the place of the first side that has them.</summary>
 [Fact(Combine.Only)] public readonly partial record struct NumberOfSide(Ref<SideSaid> Side, int Rows);
@@ -70,9 +70,9 @@ static class ListingKeys
 
 static class SidesAlike
 {
-    [Rule] static Facts<HasNoColumn> Unnamed(Table<SideKeySaid> keys) => from key in keys.Rows where key.Column < 0 select new HasNoColumn(key.Side);
+    [Rule] static Facts<LacksColumn> Unnamed(Table<SideKeySaid> keys) => from key in keys.Rows where key.Column < 0 select new LacksColumn(key.Side);
 
-    static bool IsNamed(Ref<SideSaid> side) => side.IsMet && side.Table >= 0 && !side.HasNoColumn;
+    static bool IsNamed(Ref<SideSaid> side) => side.IsMet && side.Table >= 0 && !side.LacksColumn;
 
     [Rule]
     static Facts<FirstAlike> Alike(Table<KeysUpTo> all, Table<SideKeySaid> keys) =>
@@ -84,11 +84,11 @@ static class SidesAlike
     [Rule] static Facts<FirstBare> Bare(Table<SideSaid> sides) => from side in sides.Rows where side.Keys == 0 && !side.IsMet select new FirstBare(side.Plan, side.Relation, side.Place);
 
     [Rule]
-    static Facts<FirstMet> Met(Table<KeysUpTo> all, Table<SideKeySaid> keys) =>
+    static Facts<FirstByColumns> Met(Table<KeysUpTo> all, Table<SideKeySaid> keys) =>
         from key in keys.Rows
         where key.IsLast && IsNamed(key.Side)
         join one in all on new { key.Side, key.Place } equals new { one.Side, one.Place }
-        select new FirstMet(key.Side.Plan, key.Side.Table, one.List, key.Side.Place);
+        select new FirstByColumns(key.Side.Plan, key.Side.Table, one.List, key.Side.Place);
 
     [Rule]
     static Facts<NumberOfSide> ByKeys(Table<KeysUpTo> all, Table<SideKeySaid> keys, Table<FirstAlike> firsts) =>
@@ -106,7 +106,7 @@ static class SidesAlike
         select new NumberOfSide(side, first.Place);
 
     [Rule]
-    static Facts<NumberOfSide> ByColumns(Table<KeysUpTo> all, Table<SideKeySaid> keys, Table<FirstMet> firsts) =>
+    static Facts<NumberOfSide> ByColumns(Table<KeysUpTo> all, Table<SideKeySaid> keys, Table<FirstByColumns> firsts) =>
         from key in keys.Rows
         where key.IsLast && IsNamed(key.Side)
         join one in all on new { key.Side, key.Place } equals new { one.Side, one.Place }
