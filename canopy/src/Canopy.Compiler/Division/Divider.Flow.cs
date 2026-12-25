@@ -105,9 +105,10 @@ sealed partial class Divider
                 (int)shape.Columns, shape.Form, ColumnOf(FlowTables.Ready), fact.Nesting, better, w => Made(w, fact, shape, [.. sources.Select(w.Read)]), [], []);
             int ColumnOf(int field) => given[(tables, item, field)].Single() is { Value.Is: Giving.NewColumn } made ? named[NameOf(made)] : -1;
 
-            // Rows are put into lists by their words as they come. Lists that share their buckets with others are called by the names of those.
-            var heads = given[(tables, item, FlowTables.Indexes)].Select(a => Meant(a.Value.Label).Of).ToHashSet();
-            foreach (var chain in step.Commands.Where(c => c.Do == CommandKind.Chain && heads.Contains(c.At.Inside)))
+            // Rows are put into lists by their words as they come. Lists that share their buckets with others are called by the names of those. One
+            // that needs no list is called by something else, and a command that is not inside the repeat makes one of rows that are there before.
+            var heads = given[(tables, item, FlowTables.Indexes)].Select(a => Meant(a.Value.Label)).Where(l => l.As == Parameter.ChainHeads).Select(l => l.Of).ToHashSet();
+            foreach (var chain in step.Commands.Where(c => c.Do == CommandKind.Chain && c.At.Inside > 0 && heads.Contains(c.At.Inside)))
             {
                 var told = divided.Tells[(partition, step.Arguments[chain.At].Single(a => a.Value.Is == Giving.Kernel).Value.Label)];
                 part.Indexes.Add(new(
