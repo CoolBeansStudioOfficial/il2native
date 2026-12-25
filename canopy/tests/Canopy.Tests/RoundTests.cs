@@ -18,6 +18,7 @@ public class RoundTests
         [Table] public readonly partial record struct L(Ref<N> From, Ref<N> To);
         [Fact(Combine.Only)] public readonly partial record struct Down(Ref<N> N, Two Before, Two After);
         [Fact(Combine.Only)] public readonly partial record struct Up(Ref<N> N, Mood Before, Mood After);
+        [Fact(Combine.Only)] public readonly partial record struct Top(Ref<N> N, Mood Before, Mood After);
         [Fact(Combine.Only)] public readonly partial record struct End(Ref<N> N, Ref<N> Last, int Steps);
         [Fact(Combine.Any)] public readonly partial record struct Seen(Ref<N> N);
         [Fact(Combine.Only)] public readonly partial record struct Line(Ref<N> N, Mood Before, Mood After);
@@ -34,6 +35,8 @@ public class RoundTests
             [Rule] static Facts<Line> Lines(Table<N> ns) => from s in ns.SolveSequence(Mood.Calm, (N n, Mood s) => Next(n.X, s)) select new Line(s.Row, s.Before, s.After);
             [Rule] static Facts<Down> Downs(Table<N> ns) => from s in ns.SolveDown(n => n.Up, new Two(Mood.Calm, true), (n, s) => new Two(Next(n.X, s.First), n.X == 3 ? !s.Second : s.Second)) select new Down(s.Row, s.Before, s.After);
             [Rule] static Facts<Up> Ups(Table<N> ns) => from s in ns.SolveUp(n => n.Up, Mood.Calm, (a, b) => Join(a, b), (n, s) => Next(n.X, s)) select new Up(s.Row, s.Before, s.After);
+            // The most of the children, which may come in any order.
+            [Rule] static Facts<Top> Tops(Table<N> ns) => from s in ns.SolveUp(n => n.Up, Mood.Calm, (a, b) => a > b ? a : b, (n, s) => n.X == 3 ? Mood.Lost : n.X == 1 && s == Mood.Calm ? Mood.Busy : s) select new Top(s.Row, s.Before, s.After);
             [Rule] static Facts<End> Ends(Table<N> ns) => from s in ns.Follow(n => n.Up) select new End(s.Row, s.End, s.Steps);
         }
 
@@ -98,7 +101,7 @@ public class RoundTests
         [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Paths)])] static class PathStage;
         [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Copies)])] static class CopyStage;
 
-        [Pipeline(Inputs = [typeof(N)], Stages = [typeof(TreeStage)], Outputs = [typeof(Line), typeof(Down), typeof(Up), typeof(End)])] public static partial class TreeRun;
+        [Pipeline(Inputs = [typeof(N)], Stages = [typeof(TreeStage)], Outputs = [typeof(Line), typeof(Down), typeof(Up), typeof(Top), typeof(End)])] public static partial class TreeRun;
         [Pipeline(Inputs = [typeof(N)], Stages = [typeof(VisitStage)], Outputs = [typeof(Seen)])] public static partial class VisitRun;
         [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(PathStage)], Outputs = [typeof(Live), typeof(Depth), typeof(Sources)])] public static partial class PathRun;
         [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(CopyStage)], Outputs = [typeof(Copied)])] public static partial class CopyRun;

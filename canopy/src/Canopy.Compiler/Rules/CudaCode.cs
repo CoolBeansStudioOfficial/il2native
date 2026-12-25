@@ -141,6 +141,7 @@ static class CudaCode
         Act.HasBit => Write.Text("((uint)") + Of(line, 0) + Write.Text(" / 32u < n") + Number(NumberOf(line)) + Write.Text(" ? ((") + Column(line) + Write.Text("[(uint)") + Of(line, 0) + Write.Text(" >> 5] >> ((uint)") + Of(line, 0)
             + Write.Text(" & 31u)) & 1u) != 0u : false)"),
         Act.TakeOne => Write.Text("(int)atomicAdd(&") + Row(line, 0) + Write.Text(", none)"),
+        Act.TakeOrdered => Write.Text("(int)atomicAddOrdered(&") + Row(line, 0) + Write.Text(", none)"),
         Act.IsSampled => Write.Text("is_sampled(") + Of(line, 0) + Write.Text(")"),
         Act.LoadArray => Of(line, 0) + Write.Text("[") + Of(line, 1) + Write.Text("]"),
         _ => Of(line, 0),
@@ -282,6 +283,7 @@ static class CudaCode
         Act.Mark => Row(line, 0) + Write.Text(" = 1u;"),
         Act.Lower => Write.Text("atomicMin(&") + Row(line, 0) + Write.Text(", ") + Word(line, 1) + Write.Text(");"),
         Act.Raise => Write.Text("atomicMax(&") + Row(line, 0) + Write.Text(", ") + Word(line, 1) + Write.Text(");"),
+        Act.Swap => Write.Text("atomicCas(&") + Row(line, 0) + Write.Text(", ") + Word(line, 1) + Write.Text(", ") + Word(line, 2) + Write.Text(");"),
         Act.AddTo => Write.Text("atomicAdd(&") + Row(line, 0) + Write.Text(", ") + Wide(line, 1) + Write.Text(");"),
         Act.CountMade => Write.Text("made += 1u;"),
         Act.Reach => Write.Text("if (") + Of(line, 0) + Write.Text(") { mark") + Number(line.A) + Write.Text("((uint)") + Of(line, 1) + Write.Text("); }"),
