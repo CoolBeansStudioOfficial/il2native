@@ -58,9 +58,12 @@ static class CpuFrames
                         var block = i;
                         var stop = global::System.Math.Min(block + 64, to);
                         §for ahead§
-                        for (i = block; i < stop; i++)
+                        if (x§#starts§.IsFar(§starts§.Numbers, §members§))
                         {
-                            §lines§
+                            for (i = block; i < stop; i++)
+                            {
+                                §lines§
+                            }
                         }
 
                         §end§
@@ -178,9 +181,12 @@ static class CpuFrames
                         var block = i;
                         var stop = global::System.Math.Min(block + 64, to);
                         §for ahead§
-                        for (i = block; i < stop; i++)
+                        if (x§#starts§.IsFar(§starts§.Numbers, §members§))
                         {
-                            §lines§
+                            for (i = block; i < stop; i++)
+                            {
+                                §lines§
+                            }
                         }
 
                         §end§

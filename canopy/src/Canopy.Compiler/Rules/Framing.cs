@@ -448,8 +448,9 @@ public static class Framing
         from body in fillers.Rows
         where body.AheadEnd is not null
         from first in body.FirstDoing
+        from members in body.AheadMembers
         from kernel in body.Whole
-        select new Repeated(kernel, Role.Ahead, 0, body, 0, first.A, 0, 0, 0);
+        select new Repeated(kernel, Role.Ahead, 0, body, 0, first.A, members, 0, 0);
 
     [Rule]
     static Facts<Repeated> AsksMembers(Table<Filler> fillers) =>
