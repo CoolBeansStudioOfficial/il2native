@@ -137,7 +137,8 @@ sealed class GpuRecording
 
     int FirstSlot => GpuState.FirstCount + schedule.Counts;
 
-    int TemporarySlots => Math.Max(FirstSlot + 2 * schedule.Columns.Length, bounds.SlotsFrom);
+    // An even number of places after the first column's, so that they are numbered as columns are.
+    int TemporarySlots => FirstSlot + 2 * Math.Max(schedule.Columns.Length, (bounds.SlotsFrom - FirstSlot + 1) / 2);
 
     int TemporaryCounts => TemporarySlots + 2 * MostTemporarySlots;
 
