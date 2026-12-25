@@ -184,6 +184,50 @@ public class ProgramTests
     }
 
     /// <summary>
+    /// States that no table drives: some stay apart for ever, so that each part would be gone over from all of them, and some meet, so that
+    /// parts are gone over from those that are left. Both give what one row after another does, with what is counted along the way.
+    /// </summary>
+    [Fact]
+    public void States_that_meet_or_stay_apart_agree_on_many_rows()
+    {
+        var states = string.Join(", ", Enumerable.Range(0, 32).Select(i => "S" + i));
+        static string Chain(Func<int, int> next) => string.Join("", Enumerable.Range(0, 31).Select(i => $"s == S.S{i} ? S.S{next(i)} : ")) + $"S.S{next(31)}";
+        var program = Build.Load($$"""
+            using Canopy;
+            public enum S : byte { {{states}} }
+            [Table] public readonly partial record struct N(int Turn, int Weight);
+            [Fact(Combine.Only)] public readonly partial record struct Apart(Ref<N> N, S Is);
+            [Fact(Combine.Only)] public readonly partial record struct Meeting(Ref<N> N, S Is);
+            static class Rules
+            {
+                static S Round(S s, int turn) => turn == 0 ? s : turn == 1 ? {{Chain(i => (i + 1) % 32)}} : {{Chain(i => (i + 2) % 32)}};
+                static S Half(S s, int turn) => turn == 0 ? {{Chain(i => i / 2)}} : turn == 1 ? s : {{Chain(i => (i + 16) % 32)}};
+
+                [Rule] static Facts<Apart> Turns(Table<N> ns) => from s in ns.SolveSequence(S.S3, (N n, S was) => Round(was, n.Turn + n.Weight)) select new Apart(s.Row, s.After);
+                [Rule] static Facts<Meeting> Halves(Table<N> ns) => from s in ns.SolveSequence(S.S3, (N n, S was) => Half(was, n.Turn + n.Weight)) select new Meeting(s.Row, s.After);
+            }
+            [Stage(Reads = [typeof(N)], Rules = [typeof(Rules)])] public static class Stepping;
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(Stepping)], Outputs = [typeof(Apart), typeof(Meeting)])] public static partial class P;
+            public static class Host
+            {
+                public static object Fill(int rows)
+                {
+                    var (input, random) = (new P.Input(), new System.Random(rows));
+                    for (var i = 0; i < rows; i++) input.N.Add(new(random.Next(2), random.Next(2)));
+                    return input;
+                }
+            }
+            """);
+        var type = program.GetType("P")!;
+        foreach (var rows in (int[])[1000, 70_000, 300_001])
+        {
+            var input = program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [rows])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in Devices.For(rows).Append(Device.Cores)) Agreement.SameSolved(type, input, expected, device, $"{rows} rows, {device.Name}");
+        }
+    }
+
+    /// <summary>
     /// On CUDA what is made of a sequence has whatever is free, until it is known how much it is. Here about half of the rows make something, and each
     /// run has a little less memory, until one says that it needs more. So before that some results find no room at first.
     /// </summary>
