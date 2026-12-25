@@ -47,8 +47,8 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Only)] public readonly partial record struct Closure(
     Ref<Partition> In, int Step, int Kept, int Side, Ref<Owner> Rule, Ref<Node> Join, Ref<Node> From, Ref<Node> To, bool IsKeptSigned, bool IsMovedSigned, ClosureAt At);
 
-/// <summary>Where a closure is found: before the loop of its repeat, inside the kernel that does its parts, or in the rounds like all else.</summary>
-public enum ClosureAt { InRounds, BeforeLoop, InFlow }
+/// <summary>Where a closure is found: before the loop of its repeat, or inside the kernel that does its parts.</summary>
+public enum ClosureAt { BeforeLoop, InFlow }
 
 /// <summary>The names that lets give, before what follows them asks which there are not.</summary>
 [Stage(Reads = [typeof(Node)])]
@@ -149,7 +149,7 @@ public static class Closing
     [Rule]
     static Facts<Closable> Candidates(Table<DividedRepeat> repeats, Table<FactIn> facts, Table<Owner> owners, Table<FirstReader> first, Table<LastReader> last, Table<AfterNames> bottoms) =>
         from repeat in repeats.Rows
-        where repeat.In.Target != Target.WebGpu && repeat.Grows.At(1) is null
+        where repeat.Grows.At(1) is null
         from grown in repeat.Grows.At(0)
         let fact = grown.Fact
         where IsPair(fact)
@@ -194,5 +194,5 @@ public static class Closing
         from keptField in one.Fact.Columns.At(kept.Place)
         from movedField in one.Fact.Columns.At(moved.Place)
         select new Closure(one.In, one.Step, kept.Place, s, one.Rule, one.Join, linkKey.Part, moved.Part, IsSigned(keptField.Type), IsSigned(movedField.Type),
-            one.In.Target == Target.Cpu ? ClosureAt.BeforeLoop : one.In.Target == Target.Cuda ? ClosureAt.InFlow : ClosureAt.InRounds);
+            one.In.Target == Target.Cpu ? ClosureAt.BeforeLoop : ClosureAt.InFlow);
 }
