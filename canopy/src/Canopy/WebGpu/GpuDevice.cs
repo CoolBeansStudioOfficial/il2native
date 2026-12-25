@@ -63,6 +63,9 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
 
     internal int Waits { get; private set; }
 
+    /// <summary>The bytes of the card that the last run asked for its tables.</summary>
+    internal ulong Asked { get; private set; }
+
     /// <summary>For tests: called after a run is submitted, while the device works.</summary>
     internal Action? AfterSubmit { get; set; }
 
@@ -189,7 +192,7 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
 
             (session.Preparing, session.MostBytes, session.FailsProbe, session.SecondsPerSubmission) = (default, MostBytes, FailsProbe, SecondsPerSubmission);
             var result = await session.RunAsync(program, input, options, Bounds, AfterSubmit);
-            (Submissions, Waits) = (session.Submissions, session.Waits);
+            (Submissions, Waits, Asked) = (session.Submissions, session.Waits, session.Asked);
             ready[program] = true;
             return result with { Preparation = opening + session.Preparing };
         }

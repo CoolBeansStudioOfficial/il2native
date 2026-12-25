@@ -109,6 +109,9 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
 
     internal int Waits { get; private set; }
 
+    /// <summary>The bytes of the card that the last run asked for its tables.</summary>
+    internal ulong Asked { get; private set; }
+
     /// <summary>For tests: called after a run is launched, before its end is waited for.</summary>
     internal Action? AfterSubmit { get; set; }
 
@@ -131,6 +134,7 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
                 session.Preparing = default;
                 session.MostBytes = MostBytes;
                 var result = session.Run(program, input, options, Bounds, AfterSubmit);
+                Asked = session.Asked;
                 ready[program] = true;
                 (Submissions, Waits) = (session.Submissions, session.Waits);
                 return result with { Preparation = opened + session.Preparing };
