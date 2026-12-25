@@ -1,3 +1,5 @@
+using Canopy.Compiler.Division;
+
 namespace Canopy.Compiler.Rules;
 
 /// <summary>What a rule does with some rows, one step after another.</summary>
@@ -11,9 +13,10 @@ namespace Canopy.Compiler.Rules;
 /// that look there. So a step that needs only the other rows of a join stays outside of them: inside, it would take a list of its own.
 /// </param>
 /// <param name="BeginsGrowing">Whether the rows that all begins with become more by that.</param>
-/// <param name="MayMeet">Whether joins may meet, which processors do and graphics cards do not.</param>
+/// <param name="For">What the rules are placed for.</param>
+/// <param name="IsOfRepeat">Whether the rule is one of a repeat, at its top or inside.</param>
 [Table] public readonly partial record struct Walk(
-    Ref<WalkStep>? In, WalkPlace Place, bool IsEmitted, bool IsCounted, bool IsFirstRound, bool IsRepeated, bool BeginsGrowing, bool MayMeet);
+    Ref<WalkStep>? In, WalkPlace Place, bool IsEmitted, bool IsCounted, bool IsFirstRound, bool IsRepeated, bool BeginsGrowing, Target For, bool IsOfRepeat);
 
 /// <summary>The rows of a rule, those that have an order of their own inside others, or the other rows of a join.</summary>
 public enum WalkPlace { Rule, Inner, Other }
@@ -28,7 +31,7 @@ public enum WalkPlace { Rule, Inner, Other }
 /// <summary>One of the keys of a join.</summary>
 [Table] public readonly partial record struct JoinKey(Ref<WalkStep> Join, int Key);
 
-/// <summary>For a key of a join that is one word: a number that is the same for the same expression on the left side, or -1.</summary>
+/// <summary>For a key of a join that is one word: a number that is the same for the same expression on the left side. Or -1 for others.</summary>
 [Table] public readonly partial record struct KeyShape(Ref<WalkStep> Join, int Key, int Shape);
 
 /// <summary>A variable, and where it is defined: by a step, or by the rows that all begins with.</summary>
@@ -408,7 +411,10 @@ public static class Joining
 static class Fitting
 {
     /// <summary>Whether a step is a join that may meet others: one of rows that may, which goes over rows of its own.</summary>
-    static bool IsJoin(Ref<WalkStep> step) => step.Other is not null && step.Of.MayMeet && Joining.IsMade(step.Of);
+    static bool IsJoin(Ref<WalkStep> step) => step.Other is not null && MayMeet(step.Of) && Joining.IsMade(step.Of);
+
+    // Processors meet the lists of several joins at once. Graphics cards do not, and neither do the rules of a repeat.
+    static bool MayMeet(Ref<Walk> walk) => walk.For == Target.Cpu && !walk.IsOfRepeat;
 
     [Rule]
     static Facts<LateOf> Late(Table<WalkStep> fars, Table<WalkStep> nears, Table<KeyUse> uses) =>
