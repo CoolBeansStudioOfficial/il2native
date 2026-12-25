@@ -27,7 +27,7 @@ static class Components
     /// From one part of all rows on, the links of what waits are counted, and from one part of all links on, rows look from the other
     /// end (the parts that Beamer and others give).
     /// </summary>
-    const int MostWaiting = 24, FewerFromBehind = 14;
+    const int MostWaiting = 24, FewerFromBehind = 14, MostWaves = 4;
 
     /// <summary>Rows that have no group yet, numbered anew, and the links between them.</summary>
     /// <param name="Starts">Where the links of each row begin.</param>
@@ -272,7 +272,7 @@ static class Components
         int[] next = [from];
         var shares = workers with { Grain = AtOnce / 8 };
         var links = (long)starts[rows];
-        while (next.Length > 0)
+        for (var waves = 0; next.Length > 0; waves++)
         {
             // Looking from the other end is worth it when what waits has more than a part of all links, and until few rows are found.
             long waiting = 0;
@@ -282,6 +282,13 @@ static class Components
             {
                 next = Behind(from, rows, backStarts, back, marks, named, workers);
                 continue;
+            }
+
+            // Where the way is long and little waits at each step, cores wait for each other more than they work. Then they go on without rounds.
+            if (waves >= MostWaves && workers.Count > 1)
+            {
+                Unhurried(from, rows, next, starts, to, marks, named, workers);
+                return;
             }
 
             var (now, found) = (next, new List<int>[shares.PartsOf(next.Length)]);
@@ -304,6 +311,36 @@ static class Components
             });
             next = found is [var only] ? [.. only] : [.. found.SelectMany(f => f)];
         }
+    }
+
+    /// <summary>
+    /// The rest of a reach without rounds: each core goes on with what it finds, and takes from another one when it has nothing left
+    /// (<see cref="BestTogether"/>, with all rows at one level).
+    /// </summary>
+    static void Unhurried(int from, int rows, int[] next, int[] starts, int[] to, int[] marks, int[]? named, Workers workers)
+    {
+        var waiting = new List<long>[] { [.. next.Select(row => BestFirst.Entry(row, 0))] };
+        var together = BestTogether.Of([[]], [rows], false, waiting, workers)!;
+        workers.Each(workers.Count, i =>
+        {
+            var core = together.Join(i);
+            try
+            {
+                while (core.Take(out _, out var row))
+                    for (var j = starts[row]; j < starts[row + 1]; j++)
+                    {
+                        var target = to[j];
+                        if (Volatile.Read(ref marks[target]) != 0 || Interlocked.CompareExchange(ref marks[target], Reached, 0) != 0) continue;
+                        if (named is not null) named[target] = from;
+                        core.Add(0, target, 0);
+                    }
+            }
+            catch
+            {
+                together.Stop();
+                throw;
+            }
+        });
     }
 
     /// <summary>

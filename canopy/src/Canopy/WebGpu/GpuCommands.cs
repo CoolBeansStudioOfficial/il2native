@@ -84,8 +84,11 @@ static class GpuCommands
             return i;
         }
 
+        // What a slot takes of the heap. It says its own size, and its place is as long as the next multiple of four.
+        fn rounded(size: u32) -> u32 { return add(size, 3u) & ~3u; }
+
         fn release(slot: u32) {
-            let size = state[slot + 1u];
+            let size = rounded(state[slot + 1u]);
             if (size == 0u) { return; }
             var i = find(slot);
             let count = held - 1u;
@@ -132,8 +135,9 @@ static class GpuCommands
         // Whether what is placed now may be left out.
         var<private> can_fail: bool;
         fn place(slot: u32, wanted: u32) {
-            // Kernels that read four words at a time need what has a place to begin at a multiple of four.
-            let size = add(wanted, 3u) & ~3u;
+            // Kernels that read four words at a time need what has a place to begin at a multiple of four. The slot says how long it
+            // was asked to be, which tables take as how many entries they have.
+            let size = rounded(wanted);
             state[slot] = 0u;
             state[slot + 1u] = 0u;
             if (size == 0u) { return; }
@@ -184,7 +188,7 @@ static class GpuCommands
             PLACES[own + 1u] = start;
             PLACES[own + 2u] = size;
             state[slot] = start;
-            state[slot + 1u] = size;
+            state[slot + 1u] = wanted;
             held = count + 1u;
             state[2] = used;
         }
@@ -1029,10 +1033,17 @@ static class GpuCommands
         // Four rows that follow each other are read by one access where a row takes one word.
         var read = isWide
             ? """
-              for (var j = 0u; j < 4u; j++) {
-                          let amount = amount_of(mine + 4u * lanes * k + j, rows);
-                          amounts[4u * k + j] = amount;
-                          held += amount;
+              for (var j = 0u; j < 4u; j += 2u) {
+                          // Two rows are four words.
+                          let row = mine + 4u * lanes * k + j;
+                          var two = vec4<u32>();
+                          if (row < rows) { two = heap[(at(1u) + 2u * row) >> 2u]; }
+                          if (row + 1u >= rows) { two = vec4<u32>(two.xy, 0u, 0u); }
+                          let first = vec4<u32>(two.x & 0xffffu, two.x >> 16u, two.y & 0xffffu, two.y >> 16u);
+                          let second = vec4<u32>(two.z & 0xffffu, two.z >> 16u, two.w & 0xffffu, two.w >> 16u);
+                          amounts[4u * k + j] = first;
+                          amounts[4u * k + j + 1u] = second;
+                          held += first + second;
                       }
               """
             : """
@@ -1146,7 +1157,7 @@ static class GpuCommands
                 for (var k = 0u; k < 4u; k++) {
                     var next = plus(running, whole_of(subgroupExclusiveAdd(helds[k])));
                     running = plus(running, whole_of(subgroupAdd(helds[k])));
-                    var stored: vec4<u32>;
+                    var stored: {{(isWide ? "array<vec2<u32>, 4>" : "vec4<u32>")}};
                     for (var j = 0u; j < 4u; j++) {
                         let i = 4u * k + j;
                         let row = mine + 4u * lanes * k + j;
@@ -1227,15 +1238,22 @@ static class GpuCommands
         }
         """);
 
-    // The same with totals of two words.
+    // The same with totals of two words. Two rows are written as four words where two are left.
     public static readonly string RunningAtOnce = AtOnce(
-        """
-        if (row < rows) {
-                        set_word(at(3u) + 2u * row, place.x);
-                        set_word(at(3u) + 2u * row + 1u, place.y);
-                    }
-        """,
-        isWide: true);
+        "stored[j] = place;",
+        isWide: true,
+        together: """
+            let first_row = mine + 4u * lanes * k;
+                        for (var j = 0u; j < 4u; j += 2u) {
+                            let row = first_row + j;
+                            if (row + 1u < rows) {
+                                heap[(at(3u) + 2u * row) >> 2u] = vec4<u32>(stored[j], stored[j + 1u]);
+                            } else if (row < rows) {
+                                set_word(at(3u) + 2u * row, stored[j].x);
+                                set_word(at(3u) + 2u * row + 1u, stored[j].y);
+                            }
+                        }
+            """);
 
     // Rows, flags, places, index.
     public static readonly string Keep = Placed("heap[at(3u) + place] = row;");
@@ -1625,6 +1643,6 @@ static class GpuCommands
     public static readonly IReadOnlyList<string> All =
     [
         Prepare, PrepareMore, PrepareAny, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortSample, SortRange, SortKey, SortCount, SortScatter, Keep, .. GpuHashing.All, Expand, Begins, Starts, Pick, PickBest.All, PickBest.Others, GroupTotal.All, GroupTotal.Others,
-        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, Unpack, UnpackEach, ClearSaid, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All,
+        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, Unpack, UnpackEach, ClearSaid, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All, .. GpuClosing.All,
     ];
 }

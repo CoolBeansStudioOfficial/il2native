@@ -677,6 +677,7 @@ public class RoundTests
         var program = make();
         Assert.Contains(CommandProgramTests.Inside(program.CpuSchedule.Commands), c => c is Close);
         Assert.Contains(CommandProgramTests.Inside(program.CudaSchedule.Commands), c => c is Flow { Closure.Length: > 0 });
+        Assert.Contains(CommandProgramTests.Inside(program.WebGpuSchedule.Commands), c => c is Advance { Closure.Length: > 0 });
     }
 
     /// <summary>
@@ -809,6 +810,68 @@ public class RoundTests
             foreach (var device in Devices.Parallel)
                 Agreement.SameSolved(type, input, expected, device, $"{shape}, {pipeline}, {device.Name}");
         }
+    }
+
+    /// <summary>
+    /// The same graphs, with several links for each place as rows of bits need, on devices whose bounds let them be taken however few links and facts there are. Ways of
+    /// hundreds of places, each of which needs the next few, are gone through by the one workgroup that makes them ready, level after level.
+    /// </summary>
+    [Theory]
+    [InlineData("no rows")]
+    [InlineData("only circles")]
+    [InlineData("one circle")]
+    [InlineData("a long way of places that need the next ones")]
+    [InlineData("very many through one")]
+    [InlineData("values far apart, some negative")]
+    [Trait("Needs", "Cards")]
+    public void Closures_as_bits_agree(string shape)
+    {
+        var random = new Random(11);
+        (int From, int To)[] edges = shape switch
+        {
+            "no rows" => [],
+            "only circles" => [.. Enumerable.Range(0, 600).SelectMany(i => Enumerable.Range(1, 5).Select(k => (i, i / 6 * 6 + (i + k) % 6)))],
+            "one circle" => [.. Enumerable.Range(0, 260).SelectMany(i => Enumerable.Range(1, 5).Select(k => (i, (i + k) % 260)))],
+            "a long way of places that need the next ones" => [.. Enumerable.Range(0, 320).SelectMany(i => Enumerable.Range(1, 5).Where(k => i + k < 320).Select(k => (i, i + k)))],
+            "very many through one" => [.. Enumerable.Range(1, 300).SelectMany(i => new[] { (i, 0), (0, i + 300) }), .. Enumerable.Range(0, 3000).Select(_ => (random.Next(1, 301), random.Next(301, 601)))],
+            _ => [.. Enumerable.Range(0, 2000).Select(_ => ((random.Next(200) - 100) * 1_000_003, (random.Next(200) - 100) * 1_000_003))],
+        };
+        Devices.WithOwn(library =>
+        {
+            foreach (var device in Devices.On(library))
+            {
+                if (device is Canopy.WebGpu.GpuDevice gpu) gpu.Bounds = gpu.Bounds with { CloseLinks = 0, CloseFacts = 0 };
+                if (device is Canopy.Cuda.CudaDevice card) card.Bounds = card.Bounds with { CloseLinks = 0, CloseFacts = 0 };
+                foreach (var (pipeline, fill) in new[] { ("Forward", "Forwards"), ("Backward", "Backwards") })
+                {
+                    var type = Along.Value.GetType(pipeline)!;
+                    var input = Along.Value.GetType("Host")!.GetMethod(fill)!.Invoke(null, [edges])!;
+                    Agreement.SameSolved(type, input, Agreement.Run(type, input, Device.Scalar), device, $"{shape}, {pipeline}, {device.Name}");
+                }
+            }
+        });
+    }
+
+    /// <summary>A closure whose rows of bits would take more than an eighth of the memory that the host allows goes by lists.</summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void Closures_without_room_for_bits_take_lists()
+    {
+        (int From, int To)[] edges = [.. Enumerable.Range(0, 150).SelectMany(c => Enumerable.Range(0, 20).SelectMany(i => Enumerable.Range(i + 1, 19 - i).Select(j => (20 * c + i, 20 * c + j))))];
+        var type = Along.Value.GetType("Forward")!;
+        var input = Along.Value.GetType("Host")!.GetMethod("Forwards")!.Invoke(null, [edges])!;
+        var expected = Agreement.Run(type, input, Device.Scalar);
+        Devices.WithOwn(library =>
+        {
+            foreach (var device in Devices.On(library))
+            {
+                if (device is not Canopy.WebGpu.GpuDevice gpu) continue;
+                gpu.Bounds = gpu.Bounds with { CloseLinks = 0, CloseFacts = 0 };
+                var (result, status, problem) = Agreement.TryRun(type, input, device, 16 << 20);
+                Assert.True(status == RunStatus.Done, $"{device.Name}: {status} {problem}");
+                Agreement.Same(type, expected, result, device.Name);
+            }
+        });
     }
 
     static readonly Lazy<System.Reflection.Assembly> Improving = new(() => Build.Load("""

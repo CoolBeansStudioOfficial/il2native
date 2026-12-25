@@ -232,11 +232,17 @@ public enum KernelForm
     /// <summary>One of the kernels of a repeat whose facts spread, and one that says what a link does to a value. See <see cref="SpreadDividing"/>.</summary>
     Spread, Link,
 
-    /// <summary>Goes along chains, where what a row gets depends on others.</summary>
-    Tree,
+    /// <summary>Goes along each chain of rows once, from its start on or from its ends on, where what a row gets depends on others.</summary>
+    Climb, Ascend, Rise,
 
     /// <summary>The kernel by which facts spread, in rounds: there are too many for an entry of a queue to say which it is of.</summary>
     SpreadInRounds,
+
+    /// <summary>Counts, for a repeat whose facts spread, what its parts give; and marks the rows that it starts from.</summary>
+    SpreadCount, SpreadFirst,
+
+    /// <summary>Rows change columns that are there, or leave themselves out, where they are: the CPU's forms of <see cref="Some"/> and the changes.</summary>
+    SomeInPlace, Update,
 }
 
 /// <summary>One thing that a body does for its row.</summary>

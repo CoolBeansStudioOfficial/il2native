@@ -95,9 +95,13 @@ namespace Canopy.Compiler.Rules;
     Rules = [typeof(Blocking), typeof(NeedingValues)])]
 public static class Questions
 {
+    // A kernel may do several rows at a time where each row does its own: an apply, a stream that changes nothing that is there, and a pass
+    // along rows of which rules say that it is plain.
+    static bool MayBeVectors(Ref<SaidBody> one) => one.As is BodyKind.Apply or BodyKind.Stream || (one.As == BodyKind.Along && one.IsPlain);
+
     [Rule]
     static Facts<Body> Bodies(Table<SaidBody> all, Table<Digits> digits) =>
-        from one in all.Rows join numbers in digits.Rows on 0 equals numbers.Number select new Body(one.Number, one.Target, one.IsFunction, one.MayBeVectors, numbers);
+        from one in all.Rows join numbers in digits.Rows on 0 equals numbers.Number select new Body(one.Number, one.Target, one.IsFunction, MayBeVectors(one), numbers);
 
     [Rule] static Facts<IsBody> OfBodies(Table<SaidBody> all, Table<Body> bodies) => from one in all.Rows join body in bodies.Rows on one.Number equals body.Number select new IsBody(one, body);
 
