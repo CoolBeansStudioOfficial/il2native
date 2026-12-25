@@ -175,8 +175,9 @@ static class Lower
     static bool HasSameBits(Primitive to, Primitive of) =>
         of is not (Primitive.F32 or Primitive.F64) && to is not (Primitive.F32 or Primitive.F64) && (IsWide(to) ? IsWide(of) : to == Primitive.U32 && of is Primitive.U8 or Primitive.U16);
 
-    // What a device does another way: whether it converts single precision through double. CUDA has both, and does what WebGPU does.
-    static bool ConvertsThroughDouble(Target target) => target switch { Target.Cpu => false, Target.Cuda => true, _ => true };
+    // What a device does another way: whether it converts single precision through double. WebGPU has no double, and its conversions from single
+    // precision are written on the one that is made for it. A card with CUDA converts directly, which gives the same: every single is a double.
+    static bool ConvertsThroughDouble(Target target) => target == Target.WebGpu;
 
     /// <summary>A conversion, in up to two steps.</summary>
     static Op Converted(Ref<Quantity> q, Primitive of, int number) =>
