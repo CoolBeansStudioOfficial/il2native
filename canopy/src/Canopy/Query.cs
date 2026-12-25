@@ -89,6 +89,7 @@ public abstract class Query<T>
         {
             var (value, evidence) = Evidence.Observe(Store, item, otherKey);
             if (!matches.TryGetValue(new(value), out var rows)) matches.Add(new(value), rows = []);
+            Store?.Hold<O>();
             rows.Add(new(item.Value, evidence));
         }
 
@@ -112,6 +113,7 @@ public abstract class Query<T>
             var (value, evidence) = Evidence.Observe(Store, item, key);
             var member = Evidence.Observe(Store, new Item<T>(item.Value, evidence), element);
             var group = groups.TryGetValue(new(value), out var found) ? found : ([], null);
+            Store?.Hold<E>();
             group.Rows.Add(member.Value);
             groups[new(value)] = (group.Rows, Evidence.Both(group.Evidence, member.Evidence));
         }
@@ -204,7 +206,13 @@ public sealed class Ordered<T> : Query<T>
 
     internal override IEnumerable<Item<T>> Items()
     {
-        var sorted = rows.Items().ToList();
+        var sorted = new List<Item<T>>();
+        foreach (var item in rows.Items())
+        {
+            Store?.Hold<T>();
+            sorted.Add(item);
+        }
+
         var keys = sorted.ConvertAll(item => Array.ConvertAll(order, o => o.Key(item.Value)));
         var positions = Enumerable.Range(0, sorted.Count).ToArray();
         Array.Sort(positions, (a, b) =>

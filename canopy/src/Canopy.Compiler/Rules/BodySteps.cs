@@ -251,6 +251,12 @@ public enum Happening
     /// </summary>
     CountMeet,
 
+    /// <summary>
+    /// A list that stays while the loop that follows goes on: the column and the first two marks are as in <see cref="MeetSide"/>, and the number
+    /// is that of the list, plus 256 times how many lists the node, a near join, meets.
+    /// </summary>
+    KeepList,
+
     /// <summary>A variable that changes, what it is from now on, and what it is now.</summary>
     Vary, Set, Look,
 
@@ -498,7 +504,7 @@ public static class NestingOfBodies
     Reads = [
         typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(Keeps),
         typeof(NextCame), typeof(BodyTask), typeof(Seek), typeof(SideKey), typeof(SideRows), typeof(FactRead), typeof(IsSearched), typeof(IsLookedFor), typeof(StillGrows), typeof(IsChainJoin), typeof(IsChainSide), typeof(WordsOfSide), typeof(BucketsAt), typeof(OrderKey), typeof(NeededTotal), typeof(GoesToGroup),
-        typeof(MetWith), typeof(IsMeeting), typeof(MetPlace), typeof(MetSides), typeof(MetOrder), typeof(OnlyCounted),
+        typeof(MetWith), typeof(IsMeeting), typeof(MetPlace), typeof(MetSides), typeof(MetOrder), typeof(OnlyCounted), typeof(KeepsLists), typeof(LoopBelow), typeof(ListVaries),
         typeof(HandedTo), typeof(TableColumn), typeof(NestedHanded), typeof(NestedHandedBefore), typeof(LastNestedHanded), typeof(GrownOf), typeof(GrownFact), typeof(IsOnlyGoneThrough), typeof(ReferenceList), typeof(IsInFlow), typeof(IsFlowTask), typeof(MetBefore), typeof(RootRow), typeof(SetSource), typeof(IsListSet), typeof(CutSet)])]
 public static class BodyTelling
 {
@@ -743,7 +749,37 @@ public static class BodyTelling
     static Facts<Happens> MetCounted(Table<BodyTask> all) =>
         from one in all.Rows
         where Arrivals.GoesOnRows(one.Do) && one.Node.OnlyCounted
-        select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Opens), Happening.CountMeet, (int)one.Node.MetSides, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+        select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Opens), Happening.CountMeet, (int)one.Node.MetSides, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), one.Node, null, Nowhere());
+
+    // Lists that stay are given where the loop around the meeting begins.
+
+    [Rule]
+    static Facts<Happens> KeepsNear(Table<BodyTask> all, Table<BodyTask> loops, Table<Seek> sides) =>
+        from one in all.Rows
+        where Arrivals.GoesOnRows(one.Do) && one.Node.KeepsLists && !one.Node.ListVaries
+        join other in loops.Rows on new { one.In, one.Body } equals new { other.In, other.Body }
+        where Arrivals.GoesOnRows(other.Do) && other.Node == one.Node.LoopBelow
+        join side in sides.Rows on one.Node equals side.User
+        where side.Number == 0
+        from place in side.BucketsAt
+        select new Happens(
+            one.In, one.Body, new Moment(other.Place, other.Part, 1), Happening.KeepList, 256 * (int)one.Node.MetSides, ValuesOf(one.In, place), Of(one.Node, Marks.MetFirst), Of(one.Node, Marks.MetFirst + 1),
+            Marks.Kernel(), one.Node, null, Nowhere());
+
+    [Rule]
+    static Facts<Happens> KeepsFar(Table<BodyTask> all, Table<BodyTask> loops, Table<MetWith> met, Table<Seek> sides) =>
+        from one in all.Rows
+        where Arrivals.GoesOnRows(one.Do) && one.Node.KeepsLists
+        join other in loops.Rows on new { one.In, one.Body } equals new { other.In, other.Body }
+        where Arrivals.GoesOnRows(other.Do) && other.Node == one.Node.LoopBelow
+        join far in met on one.Node equals far.Near
+        where !far.Far.ListVaries
+        join side in sides.Rows on far.Far equals side.User
+        where side.Number == 0
+        from place in side.BucketsAt
+        select new Happens(
+            one.In, one.Body, new Moment(other.Place, other.Part, 1), Happening.KeepList, 256 * (int)one.Node.MetSides + (int)far.Far.MetPlace, ValuesOf(one.In, place), Of(far.Far, Marks.MetFirst), Of(far.Far, Marks.MetFirst + 1),
+            Marks.Kernel(), one.Node, null, Nowhere());
 
     [Rule]
     static Facts<Happens> GivesOrder(Table<BodyTask> all) =>

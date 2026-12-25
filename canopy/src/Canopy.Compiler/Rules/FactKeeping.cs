@@ -64,6 +64,12 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That the rules give pairs of rows, the first two columns, each once and in their order.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsOfPairs(Ref<PlanFact> Fact);
 
+/// <summary>That no two rows that the rule gives have the same key, the key having several columns.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsOnceByKey(Ref<PlanFact> Fact);
+
+/// <summary>That the rows it gives come in the order of their key.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsSortedByKey(Ref<PlanFact> Fact);
+
 /// <summary>That a rule, and no solution, makes it.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsOfRule(Ref<PlanFact> Fact);
 
@@ -195,9 +201,23 @@ public static class FactKeeping
     [Rule]
     static Facts<IsOfPairs> PairsKnown(Table<PlanKnown> all, Table<PlanFact> facts) =>
         from one in all.Rows
-        where one.Kind == KnownKind.Sorted && one.First == 0 && one.Count == 2
+        where one.Kind == KnownKind.AtMostOnce && one.First == 0 && one.Count == 2
         join fact in facts.Rows on new { one.In, one.Table } equals new { fact.In, fact.Table }
         select new IsOfPairs(fact);
+
+    [Rule]
+    static Facts<IsOnceByKey> OnceByKey(Table<PlanKnown> all, Table<PlanFact> facts) =>
+        from one in all.Rows
+        where one.Kind == KnownKind.AtMostOnce && one.First == 0 && one.Count == Ordering.KeyOf(one.Table)
+        join fact in facts.Rows on new { one.In, one.Table } equals new { fact.In, fact.Table }
+        select new IsOnceByKey(fact);
+
+    [Rule]
+    static Facts<IsSortedByKey> SortedByKey(Table<PlanKnown> all, Table<PlanFact> facts) =>
+        from one in all.Rows
+        where one.Kind == KnownKind.Sorted && one.First == 0 && one.Count == Ordering.KeyOf(one.Table)
+        join fact in facts.Rows on new { one.In, one.Table } equals new { fact.In, fact.Table }
+        select new IsSortedByKey(fact);
 
     [Rule] static Facts<IsOfRule> ByRule(Table<MadeAt> all) => from one in all where one.Maker.Kind == NodeKind.Rule select new IsOfRule(one.Fact);
 
@@ -244,11 +264,11 @@ public static class FactKeeping
         && (ScattersSome(target) || fact.IsCompleteByFirst || fact.IsSortedByFirst);
 
     /// <summary>
-    /// Whether what a rule makes is the table already: it gives the first column in its order and no value of it twice. A set that rules ask
-    /// about is found by its keys, which are only made when it is sorted.
+    /// Whether what a rule makes is the table already: it gives the first column, or the whole key, in its order and no value of it twice. A set
+    /// that rules ask about is found by its keys, which are only made when it is sorted.
     /// </summary>
     static bool IsAsGiven(Ref<PlanFact> fact) =>
-        fact.In.IsMerged && fact.IsOfRule && fact.IsOnceByFirst && fact.IsSortedByFirst && !(fact.Table.Combine == Combining.Union && fact.IsAskedFor);
+        fact.In.IsMerged && fact.IsOfRule && ((fact.IsOnceByFirst && fact.IsSortedByFirst) || (fact.IsOnceByKey && fact.IsSortedByKey)) && !(fact.Table.Combine == Combining.Union && fact.IsAskedFor);
 
     /// <summary>
     /// Whether rows are in order once they are sorted by the first column alone, as the others follow from it. All columns are then keys, or
