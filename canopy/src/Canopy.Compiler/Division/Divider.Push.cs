@@ -44,7 +44,7 @@ sealed partial class Divider
 
     /// <summary>Adds a kernel of such a repeat, of which rules have said all that it does.</summary>
     /// <param name="body">The name of its body.</param>
-    KernelReads AddSpread(PlanDivision.Step step, Command command, PlanDivision.Does task, Label body, int rows, KernelForm form)
+    KernelReads AddSpread(PlanDivision.Step step, Command command, Label body, int rows, KernelForm form)
     {
         var (partition, first) = (step.Partition, step.Grows[0]);
         var told = divided.Tells[(partition, body)];

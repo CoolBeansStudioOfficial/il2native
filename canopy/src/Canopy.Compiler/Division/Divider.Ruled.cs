@@ -284,7 +284,7 @@ sealed partial class Divider
             var (columns, counts) = form switch
             {
                 KernelForm.Climb or KernelForm.Ascend or KernelForm.Rise => Solve((Relation)tasks[0].Node, partition, told!, tasks[0].Of, form, writes),
-                KernelForm.SpreadCount or KernelForm.SpreadFirst or KernelForm.Spread or KernelForm.SpreadInRounds or KernelForm.Link => AddSpread(step, command, tasks[0], kernel.Label, rows, form),
+                KernelForm.SpreadCount or KernelForm.SpreadFirst or KernelForm.Spread or KernelForm.SpreadInRounds or KernelForm.Link => AddSpread(step, command, kernel.Label, rows, form),
                 KernelForm.Fold => Folding(),
                 KernelForm.Along or KernelForm.Measure => Along(kernel.Number == (int)KernelForm.Measure),
                 KernelForm.Each => own.Add(Store, writes, rows),
