@@ -196,9 +196,7 @@ public class ProgramTests
     public void Machines_of_many_states_that_a_table_drives_agree(int count)
     {
         var states = string.Join(", ", Enumerable.Range(0, count).Select(i => "S" + i));
-        // Found by halves: a chain of 64 choices nests deeper than a WebGPU shader may.
-        string ByHalves(Func<int, int> next, int from, int to) =>
-            to - from == 1 ? $"S.S{next(from)}" : $"((int)s < {(from + to) / 2} ? {ByHalves(next, from, (from + to) / 2)} : {ByHalves(next, (from + to) / 2, to)})";
+        string Chain(Func<int, int> next) => string.Join("", Enumerable.Range(0, count - 1).Select(i => $"s == S.S{i} ? S.S{next(i)} : ")) + $"S.S{next(count - 1)}";
         var source = $$"""
             using Canopy;
             public enum S : byte { {{states}} }
@@ -207,7 +205,7 @@ public class ProgramTests
             [Fact(Combine.Only)] public readonly partial record struct Got(Ref<N> N, S Is);
             static class Rules
             {
-                static S Step(S s, Letter l) => l == Letter.Stay ? s : l == Letter.Turn ? {{ByHalves(i => (i + 1) % count, 0, count)}} : {{ByHalves(i => i / 2, 0, count)}};
+                static S Step(S s, Letter l) => l == Letter.Stay ? s : l == Letter.Turn ? {{Chain(i => (i + 1) % count)}} : {{Chain(i => i / 2)}};
 
                 [Rule] static Facts<Got> Steps(Table<N> ns) => from s in ns.SolveSequence(S.S3, (N n, S was) => Step(was, n.Kind)) select new Got(s.Row, s.After);
             }
