@@ -327,8 +327,7 @@ sealed partial class Divider
             kernels += kernel.Number == (int)KernelForm.Fold ? card.KernelsInFold : kernel.Number is (int)KernelForm.Counting or (int)KernelForm.CountingAndStoring ? 2 : 1;
             return first;
 
-            // What says which rows have a result comes after the columns of all.
-            IReadOnlyList<int> Stored() => [.. step.Arguments[command.At].Where(a => a.Value.Is == Giving.NewColumn).OrderBy(a => a.As == Parameter.FoldResults && a.Field == 4).Select(a => named[NameOf(a)])];
+            IReadOnlyList<int> Stored() => [.. step.Arguments[command.At].Where(a => a.Value.Is == Giving.NewColumn).OrderBy(a => a.As == Parameter.FoldResults && step.Last.Contains((a.Item, a.Field))).Select(a => named[NameOf(a)])];
 
             IReadOnlyList<int> Changes(Parameter of) => [.. step.Arguments[command.At].Where(a => a.As == of && a.Place > 0).Select(a => NumberOf(partition, a.Value.Label))];
 
@@ -406,7 +405,7 @@ sealed partial class Divider
             var (isThere, places) = isDirect ? PlacesOf(fact) : (-1, []);
             layouts.Tables[fact.Name] = new(fact, Of(Parameter.TableRows), [.. fact.Columns.Select((_, i) => (IReadOnlyList<int>)[.. layouts.Storage(fact, i).Select(_ => columns[next++])])])
             {
-                Direct = isDirect ? new(isThere, [.. places], IsWord: fact.Combine != Combining.Only) : null,
+                Direct = isDirect ? new(isThere, [.. places], IsWord: uses.Of(fact.Name).IsKeptAsWord) : null,
                 Index = Of(Parameter.TableIndex), First = Of(Parameter.TableFirst), Count = Of(Parameter.TableCount), Nesting = nestings.TryGetValue(fact.Name, out var depths) ? depths : Of(Parameter.TableNesting),
                 UnknownRows = Math.Max(0, Of(Parameter.TableUnknownRows)),
                 Unknown = fact.Limit > 0 ? [.. fact.Columns.Take(fact.Keys).SelectMany((_, column) => layouts.Storage(fact, column).Select((_, leaf) => Of(Parameter.TableUnknown, Labels.PartOf(column, leaf))))] : [],
