@@ -185,6 +185,45 @@ public class ProgramTests
     }
 
     /// <summary>
+    /// A chain of many choices, each inside the one before. No back end branches at each: a WebGPU shader may not nest that deep.
+    /// </summary>
+    [Fact]
+    public void A_long_chain_of_choices_runs_on_every_device()
+    {
+        var chain = string.Join("", Enumerable.Range(0, 200).Select(i => $"x == {i} ? {i * 7} : ")) + "x";
+        var program = Build.Load($$"""
+            using Canopy;
+            [Table] public readonly partial record struct N(int Value);
+            [Fact(Combine.Only)] public readonly partial record struct Got(Ref<N> N, int Is);
+            static class Rules
+            {
+                static int Of(int x) => {{chain}};
+
+                [Rule] static Facts<Got> All(Table<N> ns) => from n in ns.Rows select new Got(n, Of(n.Value));
+            }
+            [Stage(Reads = [typeof(N)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(S)], Outputs = [typeof(Got)])] public static partial class P;
+            public static class Host
+            {
+                public static object Fill(int rows)
+                {
+                    var (input, random) = (new P.Input(), new System.Random(rows));
+                    for (var i = 0; i < rows; i++) input.N.Add(new(random.Next(-5, 210)));
+                    return input;
+                }
+            }
+            """);
+        var type = program.GetType("P")!;
+        foreach (var rows in (int[])[0, 1, 1000])
+        {
+            var input = program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [rows])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in Devices.For(rows).Append(Device.Cores))
+                Agreement.SameSolved(type, input, expected, device, $"{rows} rows, {device.Name}");
+        }
+    }
+
+    /// <summary>
     /// A machine of more than 16 states is found by a table too, by more shuffles a row. Here the states are turned round by one letter and
     /// halved by another, so that they stay apart over some stretches and meet over others.
     /// </summary>

@@ -1,4 +1,4 @@
-using Canopy.Compiler.Plan;
+﻿using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Rules;
 
@@ -42,6 +42,15 @@ public enum Side
 /// out whether they are needed.
 /// </summary>
 [Fact(Combine.Only)] public readonly partial record struct Effort(Ref<Quantity> Of, int Steps);
+
+/// <summary>How many choices there are one inside another, with conditions and other values that are light.</summary>
+[Fact(Combine.Max)] public readonly partial record struct ChainLength(Ref<Quantity> Of, int Length);
+
+/// <summary>
+/// A choice of a long chain. All its values are computed and one is picked, as for a light one: a kernel that branched at each would nest as deep
+/// as the chain is long, which a WebGPU shader may not (127), and a processor would guess wrong at many of them.
+/// </summary>
+[Fact(Combine.Any)] public readonly partial record struct IsFlat(Ref<Quantity> Of);
 
 /// <summary>That a quantity has zones of its own, or has a part that does.</summary>
 [Fact(Combine.Any)] public readonly partial record struct HasZones(Ref<Quantity> Of);
@@ -148,7 +157,7 @@ public static class Placing
 
     static bool IsLight(Ref<Quantity>? q) => q is { } part && part.Effort is not null;
 
-    internal static bool HasOwnZones(Ref<Quantity> q) => TakesLong(q) || (q.Form == QuantityKind.Choose && !(IsLight(q.B) && IsLight(q.C)));
+    internal static bool HasOwnZones(Ref<Quantity> q) => TakesLong(q) || (q.Form == QuantityKind.Choose && !(IsLight(q.B) && IsLight(q.C)) && !q.IsFlat);
 
     /// <summary>The zone of a quantity that something is needed in for one of its operands, or for one of its parts.</summary>
     internal static Side SideFor(Ref<Quantity> q, int place) => q.Form != QuantityKind.Choose ? Side.All : place switch { 0 => Side.All, 1 => Side.First, _ => Side.Second };
@@ -402,6 +411,27 @@ static class Weighting
         from a in q.A from b in q.B from c in q.C from x in a.Effort from y in b.Effort from z in c.Effort
         where Own(q) + x + y + z <= Most
         select new Effort(q, Own(q) + x + y + z);
+
+    /// <summary>From how many choices on a chain is not branched over.</summary>
+    const int Long = 16;
+
+    [Rule]
+    static Facts<ChainLength> Ends(Table<Quantity> all) =>
+        from q in all.Rows where q.Form == QuantityKind.Choose from a in q.A from b in q.B from c in q.C from x in a.Effort from y in b.Effort from z in c.Effort select new ChainLength(q, 1);
+
+    [Rule]
+    static Facts<ChainLength> OfOtherwise(Table<Quantity> all) =>
+        from q in all.Rows where q.Form == QuantityKind.Choose from a in q.A from b in q.B from c in q.C from x in a.Effort from y in b.Effort from n in c.ChainLength select new ChainLength(q, n + 1);
+
+    [Rule]
+    static Facts<ChainLength> OfThen(Table<Quantity> all) =>
+        from q in all.Rows where q.Form == QuantityKind.Choose from a in q.A from b in q.B from c in q.C from x in a.Effort from z in c.Effort from n in b.ChainLength select new ChainLength(q, n + 1);
+
+    [Rule] static Facts<IsFlat> LongOnes(Table<Quantity> all) => from q in all.Rows from n in q.ChainLength where n >= Long select new IsFlat(q);
+
+    [Rule] static Facts<IsFlat> Otherwise(Table<Quantity> all) => from q in all.Rows where q.IsFlat from c in q.C from n in c.ChainLength select new IsFlat(c);
+
+    [Rule] static Facts<IsFlat> Then(Table<Quantity> all) => from q in all.Rows where q.IsFlat from b in q.B from n in b.ChainLength select new IsFlat(b);
 
     [Rule] static Facts<Effort> OfCounts(Table<Quantity> all) => from q in all.Rows where q.Form == QuantityKind.RowCount select new Effort(q, 1);
 }
