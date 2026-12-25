@@ -58,11 +58,14 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
 
     public override string Name => name;
 
-    /// <summary>
-    /// For how many nanoseconds a kernel goes on that ends only when nothing is left to do. Then another one goes on. An operating system that shows something
-    /// with the card stops a kernel that takes two seconds, and does not show anything until it ends.
-    /// </summary>
-    internal ulong LongestKernel { get; set; } = 200_000_000;
+    /// <summary>From how many rows on it goes which way. Set them before a run.</summary>
+    internal CudaBounds Bounds { get; set; } = CudaBounds.Usual;
+
+    internal ulong LongestKernel
+    {
+        get => Bounds.LongestKernel;
+        set => Bounds = Bounds with { LongestKernel = value };
+    }
 
     internal override bool RunsSolutions => true;
 
@@ -127,7 +130,7 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
                 }
                 session.Preparing = default;
                 session.MostBytes = MostBytes;
-                var result = session.Run(program, input, options, LongestKernel, AfterSubmit);
+                var result = session.Run(program, input, options, Bounds, AfterSubmit);
                 ready[program] = true;
                 (Submissions, Waits) = (session.Submissions, session.Waits);
                 return result with { Preparation = opened + session.Preparing };

@@ -86,7 +86,7 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
 
     void Some(int from, int to, CpuRows made, long[] before, uint leastFirst, uint leastLast)
     {
-        const int Few = 16;
+        var Few = workers.Bounds.CompositionFew;
         var (own, found) = (new ulong[words], new int[256]);
         var (firstColumn, lastColumn, count) = (made.Narrow(0), made.Narrow(1), 0);
         void Room(int more)

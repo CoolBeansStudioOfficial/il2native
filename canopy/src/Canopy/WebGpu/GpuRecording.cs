@@ -35,6 +35,7 @@ sealed class GpuRecording
     readonly int mostRounds;
     readonly int doublings;
     readonly int digitsFrom;
+    readonly GpuBounds bounds;
     readonly GpuCommands.Digits digits;
     readonly int atOnceFrom;
 
@@ -55,13 +56,14 @@ sealed class GpuRecording
     /// <param name="room">The most words the heap can have, which bounds how many rows there can be to sort.</param>
     /// <param name="rounds">How many rounds are recorded of each loop that has no limit of its own.</param>
     /// <param name="mostRounds">The same for those that nothing is known of yet.</param>
-    /// <param name="digitsFrom">From how many doublings on rows are sorted by digits.</param>
+    /// <param name="bounds">From how many rows on it goes which way.</param>
     /// <param name="digits">What sorts by digits on this device.</param>
     /// <param name="doublings">How many rounds a loop needs that doubles a distance until it is as long as the longest input.</param>
-    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, IReadOnlyList<int> rounds, int mostRounds, int doublings, int digitsFrom, GpuCommands.Digits digits, int atOnceFrom)
+    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, IReadOnlyList<int> rounds, int mostRounds, int doublings, GpuBounds bounds, GpuCommands.Digits digits)
     {
-        (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits) = (schedule, alignment, room, rounds, mostRounds, doublings, digitsFrom, digits);
-        this.atOnceFrom = atOnceFrom;
+        this.bounds = bounds;
+        (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits) = (schedule, alignment, room, rounds, mostRounds, doublings, bounds.DigitsFrom, digits);
+        this.atOnceFrom = bounds.AtOnceFrom;
 
         (Allowed, ResultRoom) = (NewCount(), NewCount());
         placed.UnionWith(schedule.Inputs.SelectMany(t => t.Columns).Select(Slot));
@@ -597,19 +599,19 @@ sealed class GpuRecording
     int leapsFrom;
 
     /// <summary>Whether a step is in a round. Rows know those that are in one group with them only in late rounds, and then all that spreads has to do with that.</summary>
-    static bool IsIn(int round, GpuStep step) =>
+    bool IsIn(int round, GpuStep step) =>
         round < RoundsBeforePeeling
             ? step.Command != GpuComponents.SpreadFar && step.Command != GpuComponents.StaysFar
             : step.Command != GpuComponents.Spread && step.Command != GpuComponents.LearnFurther && step.Command != GpuComponents.Stays;
 
     /// <summary>After how many of the recorded rounds chains are taken out of a graph before its strong groups are found. Most graphs are done by then.</summary>
-    const int RoundsBeforePeeling = 15;
+    int RoundsBeforePeeling => bounds.RoundsBeforePeeling;
 
     /// <summary>
     /// After how many of the recorded rounds shortcuts are looked for. These take about as long as that, so both together never take more than
     /// about twice as long as the better one.
     /// </summary>
-    const int RoundsBeforeShortcuts = 8;
+    int RoundsBeforeShortcuts => bounds.RoundsBeforeShortcuts;
 
     /// <summary>
     /// Goes over the rows of all rules again while that finds much that is new, or ever less, before anyone builds the lists of those that wait, as
@@ -1654,7 +1656,7 @@ sealed class GpuRecording
         Place(sample, sampled);
         Place(chosen, one);
         Run(GpuCommands.Fill, sampled, [sampled, sample, 0]);
-        Run(GpuHashing.Sample, one, [one, rows, sample, chosen, words.Length, .. words.Select(Slot)], group: 1);
+        Run(GpuHashing.Sample, one, [one, rows, sample, chosen, words.Length, .. words.Select(Slot), (int)Math.Min(bounds.HashRows, int.MaxValue)], group: 1);
         yield return default;
         Add(Step.Hear, places, chosen, 0);
         Add(Step.If, hashed, rows, places);

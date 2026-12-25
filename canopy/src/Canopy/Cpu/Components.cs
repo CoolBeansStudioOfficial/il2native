@@ -13,7 +13,6 @@ namespace Canopy.Cpu;
 static class Components
 {
     /// <summary>The fewest links that several cores split faster than one walks through them.</summary>
-    const int WorthSplitting = 1 << 17;
 
     /// <summary>How many rows a core goes through on its own before it shares what it has found.</summary>
     const int AtOnce = 1 << 10;
@@ -63,7 +62,7 @@ static class Components
         {
             PeelAndTake(graph, sources, targets, links, group, workers, arrays);
             graph = Rest(graph, group, null, workers, arrays);
-            for (var rounds = 0; graph.Links >= WorthSplitting && rounds < MostRounds;) graph = Split(graph, group, ref rounds, workers, arrays);
+            for (var rounds = 0; graph.Links >= workers.Bounds.SplitLinks && rounds < MostRounds;) graph = Split(graph, group, ref rounds, workers, arrays);
         }
 
         arrays.Return(sources);
@@ -209,7 +208,7 @@ static class Components
                 if ((long)outLeft[i] * inLeft[i] is var ways && ways > best[part].Ways) best[part] = (ways, i);
             }
         });
-        if (left.Sum() >= WorthSplitting)
+        if (left.Sum() >= workers.Bounds.SplitLinks)
         {
             var row = best.MaxBy(b => b.Ways).Row;
             var (after, before) = (outLeft, inLeft);
