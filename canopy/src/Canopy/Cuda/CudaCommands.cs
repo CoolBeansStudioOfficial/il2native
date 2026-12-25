@@ -596,9 +596,15 @@ static class CudaCommands
         """;
 
     /// <summary>Every kernel that is not made for a pipeline.</summary>
+    /// <summary>
+    /// Words of 64 bits, column, where they go among all, the host's memory, how many words that has. Copies an output to where the
+    /// host reads it, which so needs not ask the card for it after the run.
+    /// </summary>
+    public static readonly string Publish = CudaLibrary.ForEach("if (at(2u) + row < at(4u)) { wides(3u)[at(2u) + row] = wides(1u)[row]; }");
+
     public static IReadOnlyList<string> All { get; } =
     [
         Total, TotalWide, Keep, Groups, Unpack, Expand, Pick, PickBest, GroupTotal, Take, Append, Fill, Scatter, CountKeys, PlaceKeys, OrderKeys, WriteBytes,
-        CudaSorting.Sort, .. CudaHashing.All, .. CudaGrowing.All, .. CudaFlowing.All, .. CudaClosing.All, .. CudaComponents.All, .. CudaLeaping.All, .. CudaShortcuts.All,
+        Publish, CudaSorting.Sort, .. CudaHashing.All, .. CudaGrowing.All, .. CudaFlowing.All, .. CudaClosing.All, .. CudaComponents.All, .. CudaLeaping.All, .. CudaShortcuts.All,
     ];
 }

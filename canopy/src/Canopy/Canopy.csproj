@@ -11,6 +11,21 @@
     <EmbeddedResource Include="WebGpu/canopy-webgpu.js" LogicalName="canopy-webgpu.js" />
     <EmbeddedResource Include="WebGpu/probe.wgsl" LogicalName="probe.wgsl" />
   </ItemGroup>
+  <!-- Section 3.5 of CANOPY.md: the kernels of the commands are written when Canopy is built, and lie in it. -->
+  <ItemGroup>
+    <ProjectReference Include="../Canopy.Kernels/Canopy.Kernels.csproj" ReferenceOutputAssembly="false" OutputItemType="CanopyKernelWriter"
+                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PublishAot;PublishTrimmed;PublishReadyToRun" />
+  </ItemGroup>
+  <Target Name="WriteCudaKernels" AfterTargets="ResolveReferences" BeforeTargets="PrepareResources">
+    <PropertyGroup>
+      <CanopyKernels>$(IntermediateOutputPath)cuda-kernels</CanopyKernels>
+    </PropertyGroup>
+    <Exec Command="&quot;$(DOTNET_HOST_PATH)&quot; &quot;@(CanopyKernelWriter)&quot; &quot;$(CanopyKernels)&quot;" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(CanopyKernels)" LogicalName="cuda-kernels" />
+      <FileWrites Include="$(CanopyKernels)" />
+    </ItemGroup>
+  </Target>
   <ItemGroup>
     <InternalsVisibleTo Include="Canopy.Compiler" />
     <InternalsVisibleTo Include="Canopy.Tests" />
