@@ -407,7 +407,7 @@ public static class CarryTelling
 /// What the kernel that finds the classes of rows does for a row: it says what each cut is, with the parameters of the functions that they are
 /// in given what the rows give them, and writes the number that has a bit for each.
 /// </summary>
-[Stage(Reads = [typeof(ClassBody), typeof(ClassedBy), typeof(Cut), typeof(CutsBefore), typeof(CutCount), typeof(PassedTo), typeof(Moves), typeof(Node)])]
+[Stage(Reads = [typeof(Partition), typeof(Owner), typeof(Inside), typeof(GoingAlong), typeof(ClassBody), typeof(ClassedBy), typeof(Cut), typeof(CutsBefore), typeof(CutCount), typeof(PassedTo), typeof(Moves), typeof(Node)])]
 public static class ClassTelling
 {
     // Marks of a cut, and of the solution the numbers that the first cuts make together.

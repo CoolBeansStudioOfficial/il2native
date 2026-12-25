@@ -274,8 +274,6 @@ public static class MachineTabling
 
     [Rule] static Facts<NeedsMore> UnfitColumn(Table<Unfit> all) => from one in all select new NeedsMore(one.State);
 
-    [Rule] static Facts<Refused> UnfitClasses(Table<Unfit> all) => from one in all select new Refused(one.State);
-
     [Rule]
     static Facts<Unfit> Totals(Table<Inside> states, Table<Inside> totals) =>
         from state in states.Rows
@@ -339,9 +337,9 @@ public static class MachineTabling
 
     // Where one column of a byte does, the table is for its bytes and no kernel finds classes.
     [Rule]
-    static Facts<ClassedBy> ByClasses(Table<Cut> cuts, Table<Inside> parts, Table<TabledBy> columns) =>
+    static Facts<ClassedBy> ByClasses(Table<Cut> cuts, Table<Inside> parts) =>
         from one in cuts
-        where !one.State.Refused
+        where !one.State.Refused && !one.State.Unfit
         join part in parts.Rows on one.State equals part.Part
         where !part.Of.IsTabledByColumn
         from rows in part.Of.First
