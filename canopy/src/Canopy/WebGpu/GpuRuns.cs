@@ -311,8 +311,10 @@ sealed partial class GpuSession
                 state[recording.Slot(column)] = (uint)next;
                 state[recording.Slot(column) + 1] = (uint)size;
                 var place = recording.PlacesStart + GpuState.WordsPerPlace * placed++;
-                (state[place], state[place + 1], state[place + 2]) = ((uint)recording.Slot(column), (uint)next, (uint)size);
-                next += size;
+                // Each column begins at a multiple of four words, which kernels that read four at a time need.
+                var taken = (size + 3) & ~3L;
+                (state[place], state[place + 1], state[place + 2]) = ((uint)recording.Slot(column), (uint)next, (uint)taken);
+                next += taken;
             }
         }
 
@@ -321,7 +323,8 @@ sealed partial class GpuSession
     }
 
     static long WordsOf(Schedule schedule, InputColumns input) =>
-        input.Tables.Sum(t => Enumerable.Range(0, t.Count).Sum(i => t[i] is long[] ? 2L * t.Rows : t[i] is byte[] ? (t.Rows + 3L) / 4 : t.Rows)) + (schedule.BytesWithTexts(input.Bytes?.Length ?? 0) + 3L) / 4;
+        input.Tables.Sum(t => Enumerable.Range(0, t.Count).Sum(i => (t[i] is long[] ? 2L * t.Rows : t[i] is byte[] ? (t.Rows + 3L) / 4 : t.Rows) + 3 & ~3L))
+        + ((schedule.BytesWithTexts(input.Bytes?.Length ?? 0) + 3L) / 4 + 3 & ~3L);
 
     /// <summary>The columns of the outputs, which follow one another.</summary>
     static unsafe Dictionary<int, Array> Outputs(Schedule schedule, GpuRecording recording, ReadOnlySpan<uint> state, nint start)

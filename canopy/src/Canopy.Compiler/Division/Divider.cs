@@ -43,6 +43,9 @@ sealed partial class Divider
 
     /// <summary>The kernels for a graphics card, in the language of the one back end that this is for.</summary>
     readonly CardKernels card;
+
+    /// <summary>The back end of the target.</summary>
+    readonly TargetKernels own;
     readonly CudaKernels? cuda;
     int counts = 1;
 
@@ -63,6 +66,7 @@ sealed partial class Divider
         cpu = new(recorder, depth);
         cuda = target == Target.Cuda ? new(recorder) : null;
         card = cuda ?? (CardKernels)new WgslKernels(recorder);
+        own = isGpu ? card : cpu;
         never = Count();
         uses = divided.UsesOf(plan, target);
     }
@@ -222,7 +226,7 @@ sealed partial class Divider
             body(writer);
         }
 
-        var (reads, looked) = isGpu ? card.Add(Bound, writes, rows.Rows) : cpu.Add(Bound, writes);
+        var (reads, looked) = own.Add(Bound, writes, rows.Rows);
         if (scales?.Any(s => s != scale) == true) Command(CommandKind.Apply, kernels++, rows.Rows, scale, reads, looked, writes, scales);
         else Command(CommandKind.Apply, kernels++, rows.Rows, scale, reads, looked, writes);
     }

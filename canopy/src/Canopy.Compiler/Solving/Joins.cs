@@ -1,3 +1,4 @@
+using Target = Canopy.Compiler.Division.Target;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Rules;
 
@@ -8,8 +9,7 @@ sealed class Joins
 {
     Looked looked = null!;
     Walked walked = null!;
-    bool mayMeet;
-    Dictionary<string, TypeDeclaration> types = null!;
+    Target target;
 
     /// <summary>The expressions that keys have on the left side, by their numbers.</summary>
     readonly Dictionary<Expr, int> shapes = [];
@@ -50,6 +50,9 @@ sealed class Joins
 
         /// <summary>The rules, by their numbers, whose steps have an order to be found.</summary>
         public HashSet<int> NeedsPlacing { get; } = [];
+
+        /// <summary>The expressions whose values are ordered by one word.</summary>
+        public HashSet<object> OneWord { get; } = [];
     }
 
     static Looked Look(IReadOnlyList<(Rule Rule, bool IsCounted, Seq<string>? Grows)> rules, Library contents, Func<string, RowFunction> functions)
@@ -80,6 +83,7 @@ sealed class Joins
         foreach (var one in said.StepReadsMore)
             if (numbers.TryGetValue(one.Rule.Index, out var rule)) looked.StepReadsMore.Add((rule, flat.Parts[one.Step.Index]));
         foreach (var one in said.NeedsPlacing) looked.NeedsPlacing.Add(numbers[one.Rule.Index]);
+        foreach (var one in said.IsOneWordKey) looked.OneWord.Add(flat.Parts[one.Node.Index]);
         return looked;
     }
 
@@ -95,20 +99,20 @@ sealed class Joins
     /// more, so nothing is asked of rows ahead of time there, and each stays one rule. Its tests and values come as early as they can.
     /// </param>
     /// <param name="functions">The row functions by name.</param>
-    /// <param name="mayMeet">Whether joins may meet, which they may on processors. See <see cref="Join.Meets"/>.</param>
-    public static IReadOnlyList<IReadOnlyList<Rule>> Plan(IReadOnlyList<(Rule Rule, bool IsCounted, Seq<string>? Grows)> rules, Library contents, Func<string, RowFunction> functions, bool mayMeet = false)
+    /// <param name="target">What the rules are placed for, which says whether joins may meet. See <see cref="Join.Meets"/>.</param>
+    public static IReadOnlyList<IReadOnlyList<Rule>> Plan(IReadOnlyList<(Rule Rule, bool IsCounted, Seq<string>? Grows)> rules, Library contents, Func<string, RowFunction> functions, Target target)
     {
         var result = rules.Select(r => (IReadOnlyList<Rule>)[r.Rule]).ToArray();
         if (rules.Count == 0) return result;
         var looked = Look(rules, contents, functions);
         var joining = rules.Index().Where(r => looked.NeedsPlacing.Contains(r.Index)).ToList();
         if (joining.Count == 0) return result;
-        var first = Placed([.. joining.Select(r => (r.Item, r.Index))], looked, isFirstRound: true, mayMeet, contents);
+        var first = Placed([.. joining.Select(r => (r.Item, r.Index))], looked, isFirstRound: true, target, contents);
 
         // Where some rows had better take joins the other way round there are several rules, each for some of the rows.
         var turned = joining.Zip(first).Where(r => r.Second.Turned.Count > 0).ToList();
         List<(Rule Rule, bool IsCounted, Seq<string>? Grows)> ways = [.. turned.SelectMany(r => r.Second.Turned.Select(rule => (rule, r.First.Item.IsCounted, r.First.Item.Grows)))];
-        var second = turned.Count == 0 ? [] : Placed([.. ways.Select((w, i) => (w, i))], Look(ways, contents, functions), isFirstRound: false, mayMeet, contents);
+        var second = turned.Count == 0 ? [] : Placed([.. ways.Select((w, i) => (w, i))], Look(ways, contents, functions), isFirstRound: false, target, contents);
         var next = 0;
         foreach (var ((index, _), (placed, turns)) in joining.Zip(first))
         {
@@ -119,9 +123,9 @@ sealed class Joins
         return result;
     }
 
-    static List<(Rule Rule, IReadOnlyList<Rule> Turned)> Placed(IReadOnlyList<((Rule Rule, bool IsCounted, Seq<string>? Grows) Given, int Number)> rules, Looked looked, bool isFirstRound, bool mayMeet, Library contents)
+    static List<(Rule Rule, IReadOnlyList<Rule> Turned)> Placed(IReadOnlyList<((Rule Rule, bool IsCounted, Seq<string>? Grows) Given, int Number)> rules, Looked looked, bool isFirstRound, Target target, Library contents)
     {
-        var joins = new Joins { looked = looked, mayMeet = mayMeet, types = contents.Types.ToDictionary(t => t.Name) };
+        var joins = new Joins { looked = looked, target = target };
         var all = rules.Select(r =>
         {
             var (rule, isCounted, grows) = r.Given;
@@ -155,7 +159,7 @@ sealed class Joins
 
         isInner |= walkPlace == WalkPlace.Inner;
         var at = input.Walk.Add(new(
-            inside, walkPlace, walked.IsEmitted, walked.IsCounted, walked.IsFirstRound, walked.IsRepeated && !isInner, !isInner && looked.ReadsMore.Contains((walked.Number, relation)), mayMeet));
+            inside, walkPlace, walked.IsEmitted, walked.IsCounted, walked.IsFirstRound, walked.IsRepeated && !isInner, !isInner && looked.ReadsMore.Contains((walked.Number, relation)), target, walked.IsRepeated));
         foreach (var variable in looked.Offered.GetValueOrDefault(relation) ?? []) variables[variable] = input.WalkVariable.Add(new(at, null));
         var rows = new Rows(at, FirstOf(relation), []);
         while (steps.TryPop(out var step)) rows.Steps.Add(Add(step, at, rows.Steps.Count, variables, isInner));
@@ -206,7 +210,7 @@ sealed class Joins
         if (step is Join { LeftKeys: var all })
         {
             input.JoinKey.AddRange([.. Enumerable.Range(0, all.Count).Select(k => new JoinKey(place, k))]);
-            if (mayMeet) input.KeyShape.AddRange([.. all.Select((key, k) => new KeyShape(place, k, IsOneWord(key.Type) ? Shape(key) : -1))]);
+            input.KeyShape.AddRange([.. all.Select((key, k) => new KeyShape(place, k, looked.OneWord.Contains(key) ? Shape(key) : -1))]);
         }
         input.WalkStep[place] = new(of, number, over, other?.At, used.Count, readsGrowing);
         if (step switch { Let let => let.Variable, Present present => present.Value, Expand expand => expand.Row, Members members => members.Member, _ => null } is { } given)
@@ -224,13 +228,6 @@ sealed class Joins
         links.Add(link);
         return link;
     }
-
-    bool IsOneWord(PlanType type) => type switch
-    {
-        PrimitiveType { Kind: <= Primitive.U32 } or RefType => true,
-        NamedType named => types.GetValueOrDefault(named.Name) is EnumDeclaration { Underlying: <= Primitive.U32 },
-        _ => false,
-    };
 
     int Shape(Expr key) => shapes.TryGetValue(key, out var number) ? number : shapes[key] = shapes.Count;
 

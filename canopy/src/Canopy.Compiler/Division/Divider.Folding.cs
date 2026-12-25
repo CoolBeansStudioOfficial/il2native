@@ -38,13 +38,13 @@ sealed partial class Divider
     }
 
     /// <summary>Adds the kernels of a fold.</summary>
-    KernelReads AddFold(int partition, PlanDivision.Folded folded, PlanDivision.Told told, Solved solved, int rows, IReadOnlyList<int> writes)
+    (KernelReads Reads, int Kernels) AddFold(int partition, PlanDivision.Folded folded, PlanDivision.Told told, Solved solved, int rows, IReadOnlyList<int> writes)
     {
         var stored = folded.Results.Where(r => r.Goes != Landing.Place).ToList();
         var types = solved.Parts.OfType<CarriedTotal>().Select(t => t.Before.Type).ToList();
         Value Number(Leaf leaf) => new(new PrimitiveType(Primitive.I32), [leaf]);
         return card.AddFold(
-            rows, divided.StatesIn[solved], [.. types.Select(_ => true), .. stored.Where(r => r.IsCounted).Select(_ => false)], writes,
+            [.. divided.FoldPasses[partition]], rows, divided.StatesIn[solved], [.. types.Select(_ => true), .. stored.Where(r => r.IsCounted).Select(_ => false)], writes,
             [.. stored.Select(r => r.IsCounted ? types.Count + stored.Count(o => o.IsCounted && o.Number < r.Number) : -1)], w => Tell(w, partition, told, 0)[0],
             (w, state) => Apart(Tell(w, partition, told, 1, Number(state))),
             (w, state, before) => Apart(Tell(w, partition, told, 2, [Number(state), .. before.Select((leaf, i) => i < types.Count ? new Value(types[i], [leaf]) : Number(leaf))])));

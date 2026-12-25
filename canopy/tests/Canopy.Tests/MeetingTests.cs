@@ -86,6 +86,12 @@ public class MeetingTests
             Assert.Equal(one.Sum(v => theirs.GetValueOrDefault(v)), meeting.Count());
         }
 
+        // More pairs than 32 bits hold, from a value that is in one list so often and in the other often enough.
+        var (often, also) = (Enumerable.Repeat(5, 100_000).ToArray(), Enumerable.Repeat(5, 30_000).ToArray());
+        var kept = new Meeting(2);
+        kept.Keep(0, often, 0, often.Length);
+        Assert.Equal(3_000_000_000, kept.Look(1, also, 0, also.Length));
+
         static int[] Run(Random random, int values) => [.. Enumerable.Range(0, random.Next(random.Next(2) == 0 ? 40 : 600)).Select(_ => random.Next(values)).Order()];
     }
 

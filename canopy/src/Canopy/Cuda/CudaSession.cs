@@ -99,6 +99,9 @@ sealed unsafe class CudaSession : IDisposable
     /// <summary>For tests: what the card has, as if it had no more.</summary>
     public ulong MostBytes { get; set; } = ulong.MaxValue;
 
+    /// <summary>What the heap is filled with before a run.</summary>
+    public HeapLeft Left { get; set; }
+
     /// <summary>How long the last run had kernels translated and graphs made.</summary>
     public TimeSpan Preparing { get; set; }
 
@@ -495,6 +498,13 @@ sealed unsafe class CudaSession : IDisposable
 
         // What a kernel reads that nobody wrote is often right by chance. So checked runs begin with something else each time.
         if (checks is not null) Check(Driver.Clear(heap.Address, checks.NextRest(), (nuint)heap.Size));
+        if (Left != HeapLeft.AsItIs)
+        {
+            var words = HeapFill.Of(Left);
+            fixed (uint* from = words)
+                for (var done = 0UL; done < (ulong)heap.Size; done += HeapFill.Words * 4)
+                    Check(Driver.CopyToDevice(heap.Address + done, from, (nuint)Math.Min(HeapFill.Words * 4UL, (ulong)heap.Size - done)));
+        }
         var (initial, places) = (new ulong[recording.PlacesStart], new ulong[placed.Count * CudaPreparing.NumbersOfPlace]);
         initial[recording.NodesAt] = prepared.Nodes;
         (initial[CudaState.Used], initial[CudaState.Most], initial[CudaState.Room]) = (used, used, room);

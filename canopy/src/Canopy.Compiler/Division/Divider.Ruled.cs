@@ -225,12 +225,12 @@ sealed partial class Divider
             if (command.Do == CommandKind.Loop)
             {
                 // On a processor whose rounds grow one fact, a closure can be found as bits before them.
-                if (!isGpu && command.At.Inside == 0 && divided.Closures.ContainsKey((partition, now))) CloseBefore(step, partition);
+                if (command.At.Inside == 0 && divided.Closures.TryGetValue((partition, now), out var closure) && closure.At == ClosureAt.BeforeLoop) CloseBefore(step, partition);
                 commands.Add(new(CommandKind.Loop, rule, now, arguments[..2], loops[command.At.At] = []));
             }
             else
             {
-                if (command.Do == CommandKind.Flow) arguments[^1] = closing.ToList();
+                if (command.Do is CommandKind.Flow or CommandKind.Advance) arguments[^1] = closing.ToList();
                 Command(command.Do, arguments);
             }
 
@@ -267,6 +267,7 @@ sealed partial class Divider
             List<PlanDivision.Does> tasks = [.. divided!.Bodies[(partition, kernel.Label)]];
             var told = divided.Tells.GetValueOrDefault((partition, kernel.Label));
             atHand = part;
+            var inFold = 0;
             IReadOnlyList<Leaf> Give(KernelWriter w) => Tell(w, partition, told!);
             IReadOnlyList<int> Writes(Command of) => [.. step.Arguments[of.At].Where(a => a.Value.Is == Giving.NewColumn && a.Place > 0).Select(a => named[NameOf(a)])];
             var writes = Writes(command);
@@ -279,14 +280,14 @@ sealed partial class Divider
                 if (Give(w) is { Count: > 0 } given) w.StoreAt(writes, given, w.Current);
             }
 
-            var (columns, counts) = (KernelForm)kernel.Number switch
+            var form = divided.MadeAs[(partition, (KernelForm)kernel.Number)];
+            var (columns, counts) = form switch
             {
-                _ when tasks is [{ Do: Task.Solve }] => Climb(),
-                _ when tasks is [{ Do: Task.Spread }] => AddSpread(step, command, tasks[0], kernel.Label, rows, writes, (KernelForm)kernel.Number),
-                KernelForm.Fold => AddFold(partition, divided!.Folds[(partition, now)], told!, (Solved)tasks[0].Node, rows, Stored()),
+                KernelForm.Climb or KernelForm.Ascend or KernelForm.Rise => Solve((Relation)tasks[0].Node, partition, told!, tasks[0].Of, form, writes),
+                KernelForm.SpreadCount or KernelForm.SpreadFirst or KernelForm.Spread or KernelForm.SpreadInRounds or KernelForm.Link => AddSpread(step, command, kernel.Label, rows, form),
+                KernelForm.Fold => Folding(),
                 KernelForm.Along or KernelForm.Measure => Along(kernel.Number == (int)KernelForm.Measure),
-                KernelForm.Each when isGpu => card.Add(Store, writes, rows),
-                KernelForm.Each => cpu.Add(Store, writes),
+                KernelForm.Each => own.Add(Store, writes, rows),
                 KernelForm.Bytes => cpu.AddAlong([], _ => [], (w, _) =>
                 {
                     Give(w);
@@ -303,20 +304,20 @@ sealed partial class Divider
                     }
                 }, writes, rows),
                 KernelForm.Stage => card.AddStage(Store, writes, rows),
-                KernelForm.Some when isGpu => card.AddStage(StoreSome, writes, rows),
-                KernelForm.Some => cpu.Add(StoreSome, writes, isUpdate: true),
+                KernelForm.Some => card.AddStage(StoreSome, writes, rows),
+                KernelForm.SomeInPlace => cpu.AddUpdate(StoreSome, writes),
                 KernelForm.Stream => cpu.AddStream(w => Give(w), writes, changes),
-                KernelForm.SharedChange when !isGpu => cpu.Add(w => Give(w), changes, isUpdate: true),
+                KernelForm.Update => cpu.AddUpdate(w => Give(w), changes),
+                KernelForm.Change => card.AddStage(w => Give(w), [], rows, changes),
                 KernelForm.SharedChange => card.AddStage(w => Give(w), [], rows, changes, isShared: true),
-                KernelForm.Count when told is not null => CountInto(w => Give(w)[0], rows, named[new(Parameter.CountNumbers, command.At.At, 0)]),
+                KernelForm.Count when told is not null => CountInto(w => Give(w)[0], rows, Own(Parameter.CountNumbers)),
                 KernelForm.Count => CountParts(partition, kernel.Label, named[new(Parameter.CountNumbers, kernel.Label.Of, 0)], rows),
-                KernelForm.Chain when isGpu => card.AddChain(w => Give(w), writes, Own(Parameter.ChainHeads), Own(Parameter.ChainNext)),
-                KernelForm.Chain => cpu.Add(Store, writes),
-                KernelForm.Compact => cuda!.AddCompact(w => Give(w), writes, rows),
+                KernelForm.Chain => card.AddChain(w => Give(w), writes, Own(Parameter.ChainHeads), Own(Parameter.ChainNext)),
+                KernelForm.Compact => card.AddCompact(w => Give(w), writes, rows),
                 KernelForm.Counting => Emplace(writes[0]),
                 KernelForm.CountingAndStoring => EmplaceAtOnce(),
                 KernelForm.Storing => storing[kernel.Label],
-                _ => throw new NotSupportedException(((KernelForm)kernel.Number).ToString()),
+                _ => throw new NotSupportedException(form.ToString()),
             };
             reads = reads.Columns is null ? new(columns, counts) : new(reads.Columns.With(columns), reads.Counts.With(counts));
             // A kernel that counts is made together with the one that stores, which gets the number after it, however many others
@@ -324,18 +325,17 @@ sealed partial class Divider
             if ((KernelForm)kernel.Number == KernelForm.Storing) return storingAt[kernel.Label];
             var first = kernels;
             if ((KernelForm)kernel.Number == KernelForm.Counting) storingAt.Add(kernel.Label, first + 1);
-            kernels += kernel.Number == (int)KernelForm.Fold ? card.KernelsInFold : kernel.Number is (int)KernelForm.Counting or (int)KernelForm.CountingAndStoring ? 2 : 1;
+            kernels += kernel.Number == (int)KernelForm.Fold ? inFold : kernel.Number is (int)KernelForm.Counting or (int)KernelForm.CountingAndStoring ? 2 : 1;
             return first;
 
-            // What says which rows have a result comes after the columns of all.
-            IReadOnlyList<int> Stored() => [.. step.Arguments[command.At].Where(a => a.Value.Is == Giving.NewColumn).OrderBy(a => a.As == Parameter.FoldResults && a.Field == 4).Select(a => named[NameOf(a)])];
+            IReadOnlyList<int> Stored() => [.. step.Arguments[command.At].Where(a => a.Value.Is == Giving.NewColumn).OrderBy(a => a.As == Parameter.FoldResults && step.Last.Contains((a.Item, a.Field))).Select(a => named[NameOf(a)])];
 
             IReadOnlyList<int> Changes(Parameter of) => [.. step.Arguments[command.At].Where(a => a.As == of && a.Place > 0).Select(a => NumberOf(partition, a.Value.Label))];
 
-            KernelReads Climb()
+            KernelReads Folding()
             {
-                var (_, tree, at, number) = tasks[0];
-                return Solve((Relation)tree, partition, told!, at, number, command.Do, rows, writes, Changes(Parameter.UpdateChanges), command.Do == CommandKind.Count ? named[new(Parameter.CountNumbers, kernel.Label.Of, 0)] : -1);
+                (var made, inFold) = AddFold(partition, divided!.Folds[(partition, now)], told!, (Solved)tasks[0].Node, rows, Stored());
+                return made;
             }
 
             KernelReads Along(bool isMeasure) => AddAlong(
@@ -373,7 +373,7 @@ sealed partial class Divider
     KernelReads CountInto(Func<KernelWriter, Leaf> isSo, int rows, int numbers)
     {
         IReadOnlyList<(int, Action<KernelWriter>)> parts = [(rows, w => w.CountRow(isSo(w), numbers, 0))];
-        return isGpu ? card.AddCount(parts, numbers, rows) : cpu.AddSweep(parts, [numbers], isCount: true);
+        return own.AddCount(parts, numbers, rows);
     }
 
     /// <summary>Finishes the facts that nothing makes after a step, and says where their tables are.</summary>
@@ -406,7 +406,7 @@ sealed partial class Divider
             var (isThere, places) = isDirect ? PlacesOf(fact) : (-1, []);
             layouts.Tables[fact.Name] = new(fact, Of(Parameter.TableRows), [.. fact.Columns.Select((_, i) => (IReadOnlyList<int>)[.. layouts.Storage(fact, i).Select(_ => columns[next++])])])
             {
-                Direct = isDirect ? new(isThere, [.. places], IsWord: fact.Combine != Combining.Only) : null,
+                Direct = isDirect ? new(isThere, [.. places], IsWord: uses.Of(fact.Name).IsKeptAsWord) : null,
                 Index = Of(Parameter.TableIndex), First = Of(Parameter.TableFirst), Count = Of(Parameter.TableCount), Nesting = nestings.TryGetValue(fact.Name, out var depths) ? depths : Of(Parameter.TableNesting),
                 UnknownRows = Math.Max(0, Of(Parameter.TableUnknownRows)),
                 Unknown = fact.Limit > 0 ? [.. fact.Columns.Take(fact.Keys).SelectMany((_, column) => layouts.Storage(fact, column).Select((_, leaf) => Of(Parameter.TableUnknown, Labels.PartOf(column, leaf))))] : [],

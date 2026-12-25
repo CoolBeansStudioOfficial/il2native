@@ -13,7 +13,9 @@ sealed partial class CudaKernels
     /// <param name="arranged">Where records have what, and which numbers the parts have, as rules say.</param>
     /// <param name="given">The row counts of all there is to begin with.</param>
     /// <param name="sizes">How many tasks a block keeps and can have, and how many words each has.</param>
-    public KernelReads AddFlow(
+    public override (KernelReads Reads, int Kernels) AddFlow(FlowCall flow) => (AddFlow(flow.Facts, flow.First, flow.Rules, flow.Control(), flow.Arranged, flow.Sizes!.Value, out _), 1);
+
+    KernelReads AddFlow(
         IReadOnlyList<FlowFact> facts, IReadOnlyList<(int Rows, IReadOnlyList<FlowStage> Stages)> first, int rules, int control,
         PlanDivision.FlowArrangement arranged, FlowTasks sizes, out IReadOnlyList<int> given)
     {
