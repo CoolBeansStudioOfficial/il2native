@@ -138,6 +138,52 @@ public abstract class RandomPrograms
         }
     }
 
+    /// <summary>
+    /// Runs programs with an allowance that is only just what they hold at most, so that columns find no stretch and are pushed together,
+    /// and once more with a push after every preparation, which finds whatever keeps the address of a column that moved.
+    /// </summary>
+    static void RunTight(int first, int count)
+    {
+        for (var seed = first; seed < first + count; seed++)
+        {
+            var pipeline = Build.Load(new Writer(new Random(seed), flat: true).Program()).GetType("P")!;
+            Devices.WithOwn(library =>
+            {
+                foreach (var rows in (int[])[90, 3000])
+                {
+                    var size = rows > 90 ? Fitting(pipeline, 1, rows) : rows;
+                    var input = Input(pipeline, new Random(rows), size);
+                    var expected = Agreement.Run(pipeline, input, Device.SingleCore);
+                    foreach (var card in Devices.On(library).OfType<Canopy.Cuda.CudaDevice>())
+                        foreach (var always in (bool[])[false, true])
+                        {
+                            card.Bounds = Canopy.Cuda.CudaBounds.Usual with { PushesAlways = always };
+
+                            // The first guess of a run is small, and the one after it gets what the host allows.
+                            (object Result, RunStatus Status, string? Problem) Twice(long memory)
+                            {
+                                var one = Agreement.TryRun(pipeline, input, card, memory);
+                                return one.Status == RunStatus.NeedsMoreRoom ? Agreement.TryRun(pipeline, input, card, memory) : one;
+                            }
+
+                            var where = $"seed {seed}, {size} rows, {card.Name}, pushes always: {always}";
+                            var (ample, status, problem) = Twice(1L << 30);
+                            Assert.True(status == RunStatus.Done, $"{where}: {status} {problem}");
+                            var needed = (long)ample.GetType().GetProperty("MemoryNeeded")!.GetValue(ample)!;
+                            Agreement.Same(pipeline, expected, ample, where);
+
+                            // A column whose gap is less than a 64th of it stays, and every column begins at a multiple of 16 bytes.
+                            var (tight, second, why) = Twice(needed + needed / 32 + 4096);
+                            Assert.True(second == RunStatus.Done, $"{where}, {needed} bytes: {second} {why}");
+                            Agreement.Same(pipeline, expected, tight, $"{where}, {needed} bytes");
+                        }
+                }
+            });
+        }
+    }
+
+    public class Tight { [Fact] public void Agree() => RunTight(3000, 6); }
+
     public class FlatA { [Fact] public void Agree() => RunFlat(1000); }
     public class FlatB { [Fact] public void Agree() => RunFlat(1100); }
     public class FlatC { [Fact] public void Agree() => RunFlat(1200); }

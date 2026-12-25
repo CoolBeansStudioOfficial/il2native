@@ -337,7 +337,7 @@ sealed class CudaRecording
     /// <param name="isApart">Whether the preparation before must not do this one too.</param>
     void Prepare(IReadOnlyList<Launch> launches, bool isApart = false)
     {
-        foreach (var part in CudaPreparing.Compile(preparation, launches, NodesAt, FirstSlot..TemporaryCounts, TemporaryCounts + counts, bounds.CarriesOutFew))
+        foreach (var part in CudaPreparing.Compile(preparation, launches, NodesAt, FirstSlot..TemporaryCounts, TemporaryCounts + counts, bounds.CarriesOutFew, bounds.PushesAlways))
         {
             // One that follows another in the same round, or both in none, can be done by that. If it decides about a loop after it, that is for itself to say.
             var node = -1;

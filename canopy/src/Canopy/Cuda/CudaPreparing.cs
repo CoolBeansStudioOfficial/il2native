@@ -65,9 +65,10 @@ static class CudaPreparing
 
     /// <summary>
     /// The numbers that a script begins with: its words, the numbers of the state it names, how many of these change, how many groups of steps
-    /// and how many launches there are, and where the state has the list of places and the times.
+    /// and how many launches there are, where the state has the list of places and the times, and where the numbers of the slots begin and
+    /// end. The first of these two has its highest bit set if the heap is to be pushed together after every preparation, which tests do.
     /// </summary>
-    const int Beginning = 7, PlacesAt = 5, TimesAt = 6;
+    const int Beginning = 9, PlacesAt = 5, TimesAt = 6;
 
     /// <summary>How many numbers of the state a kernel can name at once, because it has where they are with its launch.</summary>
     const int NamedAtOnce = PtxWriter.NumbersGiven - Beginning;
@@ -159,11 +160,11 @@ static class CudaPreparing
     /// <param name="nodes">Where the state has the address of the list of kernels that can be left out.</param>
     /// <param name="slots">Which numbers of the state belong to a column, two to each.</param>
     /// <param name="end">Where the numbers of the state end that commands work with.</param>
-    public static IEnumerable<uint[]> Compile(IReadOnlyList<uint> steps, IReadOnlyList<Launch> launches, int nodes, Range slots, int end, bool carriesOutFew)
+    public static IEnumerable<uint[]> Compile(IReadOnlyList<uint> steps, IReadOnlyList<Launch> launches, int nodes, Range slots, int end, bool carriesOutFew, bool pushesAlways)
     {
         var all = steps.Chunk(6).Where(s => (Step)s[0] != Step.End).ToList();
         for (var first = 0; first == 0 || first < all.Count; first += MostSteps)
-            yield return Compile(all.GetRange(first, Math.Min(MostSteps, all.Count - first)), first + MostSteps < all.Count ? [] : launches, nodes, slots, end, carriesOutFew);
+            yield return Compile(all.GetRange(first, Math.Min(MostSteps, all.Count - first)), first + MostSteps < all.Count ? [] : launches, nodes, slots, end, carriesOutFew, pushesAlways);
     }
 
     /// <summary>Says in a script where the lists are, which is known when all are written.</summary>
@@ -193,7 +194,7 @@ static class CudaPreparing
         (script[end - NextFromEnd], script[end - NextNodeFromEnd]) = ((uint)(next - at), (uint)node);
     }
 
-    static uint[] Compile(List<uint[]> steps, IReadOnlyList<Launch> launches, int nodes, Range slots, int end, bool carriesOutFew)
+    static uint[] Compile(List<uint[]> steps, IReadOnlyList<Launch> launches, int nodes, Range slots, int end, bool carriesOutFew, bool pushesAlways)
     {
         foreach (var step in steps)
             if ((Step)step[0] == Step.Divide && BitOperations.IsPow2(step[3]))
@@ -280,7 +281,7 @@ static class CudaPreparing
 
         body.AddRange(few);
         body.AddRange([(uint)changedInFew, (uint)few.Count, 0, 0, near[(uint)nodes]]);
-        uint[] result = [(uint)(start + body.Count), (uint)index.Count, (uint)written, (uint)groups.Count, (uint)launches.Count, 0, 0, .. index, .. places, .. body];
+        uint[] result = [(uint)(start + body.Count), (uint)index.Count, (uint)written, (uint)groups.Count, (uint)launches.Count, 0, 0, (uint)slots.Start.Value | (pushesAlways ? 0x80000000u : 0u), (uint)slots.End.Value, .. index, .. places, .. body];
         if (result.Length > MostWords || index.Count + Fixed > MostNumbers) throw new InvalidOperationException("A preparation is too long.");
         return result;
 
@@ -358,6 +359,7 @@ static class CudaPreparing
         ulong place_size(uint i) { return near_sizes[i]; }
         void set_place_slot(uint i, uint slot) { near_slots[i] = slot; }
         void set_place_size(uint i, ulong size) { near_sizes[i] = size; }
+        void set_place_start(uint i, ulong start) { near_starts[i] = start; }
         void set_place(uint i, uint slot, ulong start, ulong size) {
             near_slots[i] = slot;
             near_starts[i] = start;
@@ -370,6 +372,7 @@ static class CudaPreparing
         ulong place_size(uint i) { return list[3u * i + 2u]; }
         void set_place_slot(uint i, uint slot) { list[3u * i] = slot; }
         void set_place_size(uint i, ulong size) { list[3u * i + 2u] = size; }
+        void set_place_start(uint i, ulong start) { list[3u * i + 1u] = start; }
         void set_place(uint i, uint slot, ulong start, ulong size) {
             list[3u * i] = slot;
             list[3u * i + 1u] = start;
@@ -449,11 +452,63 @@ static class CudaPreparing
             sync();
         }
 
+        // All threads: an address that lies in what has moved goes along.
+        ulong moved(ulong address, ulong from, ulong size, ulong to) { return address >= from && address < from + size ? address - (from - to) : address; }
+
+        // All threads: pushes the columns down, in the order of their places, so that what is free is in one piece behind them. A column
+        // whose gap is less than a 64th of it stays, so that none is copied in more than 64 pieces. Whatever has an address has it in a
+        // slot: the column it is of, the slot that a column which got longer where it is lent its address to, and the slots of parts of a
+        // column. So every slot whose address lies in what moved moves with it, in the state and near by. A column of no bytes is at the
+        // start of one that it moves with, or nobody reads it.
+        void push_together() {
+            var count = (uint)near[5];
+            var first_slot = orders[7] & 0x7fffffffu;
+            var last_slot = orders[8];
+            var held_near = orders[1];
+            var at_ = near[7];
+            for (uint i = 0u; i < count; i++) {
+                var from = place_start(i);
+                var size = place_size(i);
+                var gap = from - at_;
+                sync();
+                if (gap == 0ul || gap < size / 64ul) {
+                    at_ = from + taken(size);
+                    continue;
+                }
+
+                // A piece is no longer than the gap, so what it reads and what it writes lie apart.
+                var bytes_ = taken(size);
+                for (ulong done = 0ul; done < bytes_; done += gap) {
+                    var piece = min(gap, bytes_ - done) / 8ul;
+                    var source = (ulong*)(from + done);
+                    var target = (ulong*)(at_ + done);
+                    for (ulong w = tid; w < piece; w += 256ul) { target[w] = source[w]; }
+                    sync();
+                }
+
+                for (uint s = first_slot + 2u * tid; s < last_slot; s += 512u) {
+                    var held = state[s];
+                    var now_ = moved(held, from, size, at_);
+                    if (now_ != held) { state[s] = now_; }
+                }
+                for (uint k = tid; k < held_near; k += 256u) {
+                    var number = orders[NUMBERS + k];
+                    if (number >= first_slot && number < last_slot && (number - first_slot) % 2u == 0u) { near[{{Fixed}}u + k] = moved(near[{{Fixed}}u + k], from, size, at_); }
+                }
+                if (tid == 0u) { set_place_start(i, at_); }
+                sync();
+                at_ = at_ + bytes_;
+            }
+        }
+
         // Every gap between two columns is looked at by one thread, and the first that is large enough is taken.
         // Without room the run ends, but not if others can do without the column and the host allows no more.
         void place_column(uint column, ulong size, ulong allowed, bool counts, bool grows) {
             var count = (uint)near[5];
             var needs = taken(size);
+            // Where no gap is long enough but all that is free together would be, the columns are pushed together and the gaps looked at again.
+            // What others can do without is not worth that.
+            for (uint attempt = 0u; attempt < 2u; attempt++) {
             if (tid == 0u) {
                 found[0] = none;
                 found[1] = none;
@@ -476,6 +531,9 @@ static class CudaPreparing
                 if (grows && end - start >= left_ + 2ul * needs) { atomicMin(&roomy, i); }
             }
             sync();
+            if (attempt != 0u || found[0] != none || !counts || allowed != 0ul || near[4] - near[2] < needs) { break; }
+            push_together();
+            }
             var at_ = found[0];
             var keeps = false;
             var atEnd = false;
@@ -829,6 +887,8 @@ static class CudaPreparing
                     }
                 }
                 sync();
+
+                if ((script_[7] >> 31) != 0u && !is_over()) { push_together(); }
 
                 // Kernels without rows are not launched. Whatever they would have written then is.
                 var isIdle = is_over();
