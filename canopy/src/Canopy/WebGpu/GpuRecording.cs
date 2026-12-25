@@ -42,6 +42,9 @@ sealed class GpuRecording
     readonly List<uint> preparation = [];
     readonly List<GpuStep> waiting = [];
     readonly List<int> finished = [];
+
+    /// <summary>For each grouping, where the state says how many of its rows went by the table.</summary>
+    public List<int> ByTable { get; } = [];
     int counts;
     int slots;
 
@@ -59,7 +62,7 @@ sealed class GpuRecording
     /// <param name="digitsFrom">From how many doublings on rows are sorted by digits.</param>
     /// <param name="digits">What sorts by digits on this device.</param>
     /// <param name="doublings">How many rounds a loop needs that doubles a distance until it is as long as the longest input.</param>
-    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, uint result, IReadOnlyList<int> rounds, int mostRounds, int doublings, int digitsFrom, GpuCommands.Digits digits, int atOnceFrom)
+    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, uint result, IReadOnlyList<int> rounds, int mostRounds, int doublings, int digitsFrom, GpuCommands.Digits digits, int atOnceFrom, int tableFrom)
     {
         (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits) = (schedule, alignment, room, rounds, mostRounds, doublings, digitsFrom, digits);
         this.atOnceFrom = atOnceFrom;
@@ -70,7 +73,7 @@ sealed class GpuRecording
         // Sorting rows takes two words for each, and there is at least one word to sort by.
         while ((long)GpuCommands.RowsInRun << merges < room / 3) merges++;
 
-        var levels = Levels.Of(doublings >= GpuHashing.LeastDoublings ? Grouping.FoundIn(schedule.Commands) : schedule.Commands);
+        var levels = Levels.Of(doublings >= tableFrom ? Grouping.FoundIn(schedule.Commands) : schedule.Commands);
         var liveness = new Liveness(schedule, capture, [.. levels.SelectMany(l => l)]);
         var position = 0;
         foreach (var level in levels)
@@ -1651,6 +1654,7 @@ sealed class GpuRecording
         var (over, used) = (NewCount(), NewCount());
         Add(Step.Hear, over, counted, 1);
         Add(Step.IfNot, found, hashed, over);
+        ByTable.Add(found);
         Add(Step.IfNot, sorted, rows, found);
         Add(Step.If, used, places, found);
 

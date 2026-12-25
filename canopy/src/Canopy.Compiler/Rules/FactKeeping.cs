@@ -201,7 +201,7 @@ public static class FactKeeping
     [Rule]
     static Facts<IsOfPairs> PairsKnown(Table<PlanKnown> all, Table<PlanFact> facts) =>
         from one in all.Rows
-        where one.Kind == KnownKind.Sorted && one.First == 0 && one.Count == 2
+        where one.Kind == KnownKind.AtMostOnce && one.First == 0 && one.Count == 2
         join fact in facts.Rows on new { one.In, one.Table } equals new { fact.In, fact.Table }
         select new IsOfPairs(fact);
 

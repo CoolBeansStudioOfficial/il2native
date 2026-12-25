@@ -19,8 +19,11 @@ static class GpuHashing
     /// <summary>From how many rows on a table is tried, as a power of two.</summary>
     const int LeastRows = 17;
 
-    /// <summary>The fewest and the most groups for which a table is faster. Many rows would want the same place at fewer, and more do not fit in the card's cache.</summary>
-    const int LeastGroups = 64, MostGroups = 1 << 20;
+    /// <summary>
+    /// The fewest and the most groups for which a table is faster. Many rows would want the same place at fewer. At a million the table and the sort
+    /// are about level on an RTX 4070 SUPER, and the sort is ahead on an RTX 5070 Laptop.
+    /// </summary>
+    const int LeastGroups = 64, MostGroups = 1 << 19;
 
     /// <summary>The most places a table has. If more than half of them are taken it is given up.</summary>
     const int MostPlaces = 2 * MostGroups;

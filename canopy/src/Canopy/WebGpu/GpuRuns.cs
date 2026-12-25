@@ -39,7 +39,7 @@ sealed partial class GpuSession
     /// </summary>
     sealed record Attempt(DeviceResult? Result, uint[]? Fetch = null);
 
-    readonly Dictionary<(ParallelProgram, bool, string, int, int, uint, int, int, int), Prepared> programs = [];
+    readonly Dictionary<(ParallelProgram, bool, string, int, int, uint, int, int, int, int), Prepared> programs = [];
     readonly Dictionary<(ParallelProgram, bool), uint> results = [];
 
     /// <summary>How many rounds to record of each loop of a program, if a run has shown it.</summary>
@@ -62,7 +62,10 @@ sealed partial class GpuSession
     /// <summary>Whether the run that is going on takes the time of each rule.</summary>
     bool isTimedByRule;
 
-    async ValueTask<Prepared> Prepare(ParallelProgram program, bool capture, int longest, long room, int digitsFrom, int atOnceFrom)
+    /// <summary>For tests: how many rows the last run that finished its passes grouped by a table.</summary>
+    internal long RowsByTable { get; private set; }
+
+    async ValueTask<Prepared> Prepare(ParallelProgram program, bool capture, int longest, long room, int digitsFrom, int atOnceFrom, int tableFrom)
     {
         var (recorded, most) = (rounds.GetValueOrDefault(program, []), granted.GetValueOrDefault(program, firstRounds));
 
@@ -71,7 +74,7 @@ sealed partial class GpuSession
         var windows = WindowsOf(room);
         room = (long)BitOperations.RoundUpToPowerOf2((ulong)room);
         var given = results.GetValueOrDefault((program, capture), FewestResults);
-        var key = (program, capture, string.Join(' ', recorded.Append(most)), doublings, BitOperations.Log2((ulong)room), given, digitsFrom, windows, atOnceFrom);
+        var key = (program, capture, string.Join(' ', recorded.Append(most)), doublings, BitOperations.Log2((ulong)room), given, digitsFrom, windows, atOnceFrom, tableFrom);
         uses++;
         if (programs.TryGetValue(key, out var known))
         {
@@ -80,7 +83,7 @@ sealed partial class GpuSession
         }
 
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, given, recorded, most, doublings, digitsFrom, hasSubgroups ? GpuCommands.WideDigits : GpuCommands.NarrowDigits, atOnceFrom);
+        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, given, recorded, most, doublings, digitsFrom, hasSubgroups ? GpuCommands.WideDigits : GpuCommands.NarrowDigits, atOnceFrom, tableFrom);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Recording.Steps.Count) + recording.Steps.Count > MostSteps)
         {
             var oldest = programs.MinBy(p => p.Value.LastUse);
@@ -102,21 +105,21 @@ sealed partial class GpuSession
         return made;
     }
 
-    public async ValueTask<DeviceResult> RunAsync(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, int atOnceFrom, Action? afterSubmit)
+    public async ValueTask<DeviceResult> RunAsync(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, int atOnceFrom, int tableFrom, Action? afterSubmit)
     {
         (Submissions, isTimedByRule) = (0, options.TimeRules);
 
         // Again while only a guess of the memory or the rounds was too small, and not what the host allows. Such an attempt leaves
         // nothing behind.
         while (true)
-            if (await Try(program, input, options, digitsFrom, atOnceFrom, afterSubmit) is { } result)
+            if (await Try(program, input, options, digitsFrom, atOnceFrom, tableFrom, afterSubmit) is { } result)
                 return result;
     }
 
     string WhyOneWindow =>
         seesWindows == false ? $" On this card a run has at most {4L << windowBits} bytes: its driver computed a kernel wrong that saw more through several bindings." : "";
 
-    async ValueTask<DeviceResult?> Try(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, int atOnceFrom, Action? afterSubmit)
+    async ValueTask<DeviceResult?> Try(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, int atOnceFrom, int tableFrom, Action? afterSubmit)
     {
         var schedule = program.WebGpuSchedule;
         var longest = input.Tables.Select(t => t.Rows).Append(input.Bytes?.Length ?? 0).Max();
@@ -132,7 +135,7 @@ sealed partial class GpuSession
         }
 
         if (words > room) return new(RunStatus.NeedsMoreRoom, $"The input alone needs {words * 4} bytes.{WhyOneWindow}", words * 4, []);
-        var prepared = await Prepare(program, options.Capture, longest, room, digitsFrom, atOnceFrom);
+        var prepared = await Prepare(program, options.Capture, longest, room, digitsFrom, atOnceFrom, tableFrom);
         var recording = prepared.Recording;
 
         var initial = new uint[recording.StateSize];
@@ -156,6 +159,8 @@ sealed partial class GpuSession
         var times = new ReadOnlySpan<ulong>(bytes + stateBytes, passes.Count * 2);
         var outputs = bytes + stateBytes + MostPasses * 16;
         var costs = Costs(schedule, final, passes, times);
+        RowsByTable = 0;
+        foreach (var at in recording.ByTable) RowsByTable += final[at];
 
         // A run that stopped short took time too.
         var computation = times.Length > 0 && times[^1] > times[0] ? TimeSpan.FromMicroseconds((times[^1] - times[0]) / 1000.0) : default;

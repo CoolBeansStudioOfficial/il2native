@@ -247,7 +247,8 @@ public static class Claiming
 
     [Rule] static Facts<KnownOf> PairsOnceEach(Table<PairsGiven> all) => from one in all select new KnownOf(one.Table, KnownKind.AtMostOnce, 0, 2);
 
-    [Rule] static Facts<KnownOf> PairsInOrder(Table<PairsGiven> all) => from one in all select new KnownOf(one.Table, KnownKind.Sorted, 0, 2);
+    // Their order is not claimed. A processor meets the rows of both sides in order, but a card only those of the first, and gives the second in
+    // order where it is asked to (see PairOrder.cs). Sorted is said only where every back end gives that order.
 
     // Of a group: a rule that has all its keys as the first columns, in their order, gives the table's rows each once. Groups come in the order of
     // their keys on every device, whatever the order of the rows that are grouped.

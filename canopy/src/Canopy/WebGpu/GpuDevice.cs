@@ -30,6 +30,12 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
     /// </summary>
     internal int AtOnceFrom { get; set; } = vendor == 0x10DE ? 17 : 0;
 
+    /// <summary>For tests: how many rows the last run grouped by a table.</summary>
+    internal long RowsByTable => session?.RowsByTable ?? 0;
+
+    /// <summary>For tests: from how many doublings of the longest input on graphs can group by a table. Set it before the first run.</summary>
+    internal int TableFrom { get; set; } = GpuHashing.LeastDoublings;
+
     /// <summary>For tests: the most words of the heap that a kernel may see through one binding, as a power of two. Set it before the first run.</summary>
     internal int WindowBits { get; set; } = 30;
 
@@ -161,7 +167,7 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
             }
 
             (session.Preparing, session.MostBytes, session.FailsProbe) = (default, MostBytes, FailsProbe);
-            var result = await session.RunAsync(program, input, options, DigitsFrom, AtOnceFrom, AfterSubmit);
+            var result = await session.RunAsync(program, input, options, DigitsFrom, AtOnceFrom, TableFrom, AfterSubmit);
             Submissions = session.Submissions;
             ready[program] = true;
             return result with { Preparation = opened + session.Preparing, Submissions = Submissions };

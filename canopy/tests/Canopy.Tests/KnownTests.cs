@@ -37,6 +37,8 @@ public class KnownTests
         // Each group once, in the order of its keys, whether the keys are rows or values, one or several.
         [Fact(Combine.Only)] public readonly partial record struct PerKey(int Key, long Sum);
         [Fact(Combine.Only)] public readonly partial record struct PerPair(Ref<Def> Def, int Key, long Sum);
+        // Pairs of a join, each once: several rows of one definition give several of the other side, and no device need meet those in order.
+        [Fact(Combine.Any)] public readonly partial record struct Pairs(Ref<Use> Use, Ref<Use> Other);
         // Not by the first column.
         [Fact(Combine.Any)] public readonly partial record struct Turned(long Sum, int Key);
 
@@ -52,6 +54,7 @@ public class KnownTests
             [Rule] static Facts<Used> Blocks(Table<Use> uses) => from u in uses.Rows select new Used(u.Def, u.Def.Block);
             [Rule] static Facts<Met> Meet(Table<Use> uses) => from u in uses.Rows select new Met(u.Def, u.Key);
             [Rule] static Facts<Count> Counted(Table<Use> uses) => from u in uses.Rows select new Count(u.Def, u.Def.Block, 1);
+            [Rule] static Facts<Pairs> SameDef(Table<Use> uses) => from u in uses.Rows join o in uses.Rows on u.Def equals o.Def select new Pairs(u, o);
             [Rule] static Facts<PerKey> SumOfKey(Table<Use> uses) => from u in uses.Rows group u by u.Key into g select new PerKey(g.Key, g.Sum(x => (long)x.Def.Key));
             [Rule] static Facts<PerPair> SumOfPair(Table<Use> uses) => from u in uses.Rows group u by new { u.Def, u.Key } into g where g.Count() > 1 select new PerPair(g.Key.Def, g.Key.Key, g.Sum(x => 1L));
             [Rule] static Facts<Turned> SumFirst(Table<Use> uses) => from u in uses.Rows group u by u.Key into g select new Turned(g.Sum(x => (long)x.Def.Key), g.Key);
@@ -71,7 +74,7 @@ public class KnownTests
 
         [Pipeline(
             Inputs = [typeof(Block), typeof(Def), typeof(Use)], Stages = [typeof(Rules), typeof(Growing)],
-            Outputs = [typeof(Keyed), typeof(Kept), typeof(MaybeOf), typeof(Backwards), typeof(Twice), typeof(Used), typeof(Met), typeof(Count), typeof(Maybes), typeof(Grown), typeof(PerKey), typeof(PerPair), typeof(Turned)])]
+            Outputs = [typeof(Keyed), typeof(Kept), typeof(MaybeOf), typeof(Backwards), typeof(Twice), typeof(Used), typeof(Met), typeof(Count), typeof(Maybes), typeof(Grown), typeof(PerKey), typeof(PerPair), typeof(Turned), typeof(Pairs)])]
         public static partial class P;
 
         public static class Host
@@ -106,6 +109,7 @@ public class KnownTests
             "MaybeOf AtMostOnce 0", "MaybeOf Sorted 0", "MaybeOf Complete 0",
             "Maybes AtMostOnce 1", "Maybes Sorted 1", "Maybes Complete 1",
             "Used Unique 0",
+            "Pairs AtMostOnce 0,1",
             "PerKey AtMostOnce 0", "PerKey Sorted 0",
             "PerPair AtMostOnce 0,1", "PerPair Sorted 0,1",
         }.Order(StringComparer.Ordinal),
