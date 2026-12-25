@@ -151,24 +151,17 @@ sealed partial class Divider
     void Add(PlanDivision.Step step)
     {
         var partition = step.Partition;
-        var begun = new List<string>();
-        foreach (var table in step.Searched)
-        {
-            if (layouts.Tables[table] is not { First: < 0 } layout) continue;
-            Begin(layout, KeyRows((FactTable)layout.Table));
-            begun.Add(table);
-        }
-
-        // Rules say which tables a step begins. Until they say the commands too, the two have to agree.
-        var said = divided.Begun.Where(b => b.Partition == partition && b.Step == now).Select(b => b.Table).Order(StringComparer.Ordinal).ToList();
-        if (!said.SequenceEqual(begun.Order(StringComparer.Ordinal)))
-            throw new InvalidOperationException($"Begun at step {now} for {target}: the rules say [{string.Join(", ", said)}], the steps [{string.Join(", ", begun)}].");
-
-        // Everything gets its number first, because a kernel may be for several commands.
         foreach (var argument in step.Commands.SelectMany(c => step.Arguments[c.At]))
             if (argument.Value.Is is Giving.NewColumn or Giving.NewCount)
                 named.Add(NameOf(argument), argument.Value.Is == Giving.NewCount ? Count() : Column(argument.Value.Stored switch { Stored.Wide => 'w', Stored.Text => 'b', _ => 'n' }));
         PlaceSpreading(step);
+
+        // The tables that this step is the first to look rows up in have where those begin from now on.
+        foreach (var table in divided.Begun.Where(b => b.Partition == partition && b.Step == now).Select(b => b.Table))
+        {
+            var (layout, number) = (layouts.Tables[table], divided.NumberOf(table));
+            (layout.First, layout.Count) = (NumberOf(partition, new(Parameter.TableFirst, number, 0)), NumberOf(partition, new(Parameter.TableCount, number, 0)));
+        }
         PlaceUnited(step);
         isAtOnce = step.Flows.Count > 0;
         if (isAtOnce) PlaceFlow(step);
