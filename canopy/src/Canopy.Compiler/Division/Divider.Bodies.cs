@@ -130,6 +130,7 @@ sealed partial class Divider
                     break;
                 case Happening.SetBit: w.SetBit(Of(one.A), NumberOf(partition, one.Column), Of(one.B)); break;
                 case Happening.SetWord: w.SetWord(Of(one.A), NumberOf(partition, one.Column), Of(one.B), w.Words(ValueOf(one))[0]); break;
+                case Happening.Start: w.Start(Of(one.A), Of(one.C), Of(one.B), w.Words(ValueOf(one))[0]); break;
                 case Happening.Count: w.CountRow(Of(one.A), NumberOf(partition, one.Column), one.Number); break;
                 case Happening.Make or Happening.MakeIf:
                     var emitted = ((Emit)divided.Parts[one.Node!.Index]).Columns;

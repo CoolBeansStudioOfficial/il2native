@@ -207,9 +207,12 @@ sealed class GpuRecording
     /// <param name="least">The fewest workgroups there are otherwise.</param>
     void Run(string? command, int rows, int[] numbers, int kernel = -1, int group = 64, int above = 0, int least = 0)
     {
+        if (command is not null) arguments.Check(command, numbers.Length);
         Add(Step.Work, Works, rows, group, above, least);
         waiting.Add(new(kernel, command, Write(numbers.Select(n => (uint)n)), Works++, rule));
     }
+
+    readonly KernelArguments arguments = new();
 
     int Write(IEnumerable<uint> numbers)
     {

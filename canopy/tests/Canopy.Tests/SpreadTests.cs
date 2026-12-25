@@ -83,6 +83,18 @@ public class SpreadTests
         [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Gets)])] static class GetStage;
         [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(GetStage)], Outputs = [typeof(Got)])] public static partial class GetRun;
 
+        // The same without anything else that is asked.
+        [Fact(Combine.Any)] public readonly partial record struct Held(Ref<N> N);
+        [Repeat(BoundedBy = "paths")]
+        static class Holds
+        {
+            [Rule] static Facts<Held> First(Table<N> ns) => from n in ns.Rows where n.Start select new Held(n);
+            [Rule] static Facts<Held> Next(Table<L> ls) => from l in ls.Rows where l.From.Held select new Held(l.To);
+        }
+
+        [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Holds)])] static class HoldStage;
+        [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(HoldStage)], Outputs = [typeof(Held)])] public static partial class HoldRun;
+
         // Links that a value goes along both ways, if they count, and what only looks like it.
         [Fact(Combine.Min)] public readonly partial record struct First(Ref<N> N, int V);
         [Fact(Combine.Max)] public readonly partial record struct Last(Ref<N> N, uint V);
@@ -268,22 +280,26 @@ public class SpreadTests
     [InlineData("at random")]
     [InlineData("a way against the order of its links")]
     [InlineData("a start that leads nowhere")]
+    [InlineData("a short way beside many links among few")]
     public void Facts_spread_alike_where_links_are_many(string shape)
     {
-        const int Size = 9000, Way = 2000, Many = 200_000;
+        const int Size = 9000, Way = 2000, Many = 200_000, Few = 16;
         var random = new Random(7);
         var links = shape switch
         {
             "at random" => Enumerable.Range(0, Many).Select(_ => (random.Next(Size), random.Next(Size))),
             "a way against the order of its links" => Enumerable.Range(0, Way - 1).Reverse().Select(i => (i, i + 1))
                 .Concat(Enumerable.Range(0, Many).Select(_ => (random.Next(Size / 2, Size), random.Next(Size / 2, Size)))),
+            "a short way beside many links among few" => Enumerable.Range(0, Few / 2).Reverse().Select(i => (i, i + 1))
+                .Concat(Enumerable.Range(0, 20 * Few).Select(_ => (random.Next(Few / 2 + 1, Few), random.Next(Few / 2 + 1, Few)))),
             _ => Enumerable.Range(0, Many).Select(_ => (random.Next(1, Size), random.Next(Size))),
         };
         var all = links.ToArray();
-        foreach (var pipeline in new[] { "GetRun", "ReachRun" })
+        var size = shape.EndsWith("few", StringComparison.Ordinal) ? Few : Size;
+        foreach (var pipeline in new[] { "GetRun", "ReachRun", "HoldRun" })
         {
             var type = Program.Value.GetType(pipeline)!;
-            var input = Program.Value.GetType("Fill")!.GetMethod("Of")!.Invoke(null, [type.GetNestedType("Input")!, Size, all, 5, 1 << 20, -1])!;
+            var input = Program.Value.GetType("Fill")!.GetMethod("Of")!.Invoke(null, [type.GetNestedType("Input")!, size, all, 5, 1 << 20, -1])!;
             var expected = Agreement.Run(type, input, Device.SingleCore);
             foreach (var device in Devices.Parallel) Agreement.SameSolved(type, input, expected, device, $"{pipeline}, {shape}, {device.Name}");
         }

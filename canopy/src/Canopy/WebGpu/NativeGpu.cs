@@ -330,6 +330,17 @@ sealed unsafe class NativeGpu : GpuApi
         native.CommandBufferRelease(finished);
     }
 
+    public override Func<ValueTask> Mark()
+    {
+        var future = native.QueueOnSubmittedWorkDone(queue, Native.Comes());
+        return () =>
+        {
+            library.Wait(future);
+            ThrowIfLost();
+            return default;
+        };
+    }
+
     public override ValueTask<T> Read<T>(nint buffer, ulong size, Func<nint, T> look)
     {
         var completions = library.Complete(1, handle => library.Wait(native.BufferMapAsync(buffer, 1, 0, (nuint)size, Native.Finishes(handle))));

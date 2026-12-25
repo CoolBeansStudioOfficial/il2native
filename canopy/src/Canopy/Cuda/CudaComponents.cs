@@ -111,10 +111,20 @@ static class CudaComponents
         """);
 
     /// <summary>
-    /// Links, links left, from, to, how many lead out of each row and in, where those begin, and the rows at their other ends. Last,
-    /// for those that lead out, the row each leads out of. The counts are zero afterwards.
+    /// Links, links left, from, to, how many lead out of each row and in, where those begin, and the rows at their other ends. The
+    /// counts are zero afterwards.
     /// </summary>
     public static readonly string PlaceEnds = CudaLibrary.ForEach("""
+        var link = words(1u)[row];
+        var a = words(2u)[link];
+        var b = words(3u)[link];
+        var place = words(6u)[a] + atomicAdd(&words(4u)[a], none) - 1u;
+        words(8u)[place] = b;
+        words(9u)[words(7u)[b] + atomicAdd(&words(5u)[b], none) - 1u] = a;
+        """);
+
+    /// <summary>The same, and last, for those that lead out, the row each leads out of.</summary>
+    public static readonly string PlaceEndsFrom = CudaLibrary.ForEach("""
         var link = words(1u)[row];
         var a = words(2u)[link];
         var b = words(3u)[link];
@@ -123,6 +133,7 @@ static class CudaComponents
         words(10u)[place] = a;
         words(9u)[words(7u)[b] + atomicAdd(&words(5u)[b], none) - 1u] = a;
         """);
+
 
     /// <summary>
     /// After what every queue has: rows, where the links out of each row begin and where they lead, the same for those that lead
@@ -441,5 +452,5 @@ static class CudaComponents
     /// <summary>Rows, group, first.</summary>
     public static readonly string Name = ForEach("words(1u)[row] = words(2u)[row_of(words(1u)[row])];");
 
-    public static IReadOnlyList<string> All { get; } = [Marked, Alone, Unite, Shorten, United, Exists, CountEnds, PlaceEnds, Peel, PickEnds, Pick, PeelPicked, CountGone, Pivot, Reach, Settle, Remain, Begin, Spread, Stays, Assign, Finish, First, Name];
+    public static IReadOnlyList<string> All { get; } = [Marked, Alone, Unite, Shorten, United, Exists, CountEnds, PlaceEnds, PlaceEndsFrom, Peel, PickEnds, Pick, PeelPicked, CountGone, Pivot, Reach, Settle, Remain, Begin, Spread, Stays, Assign, Finish, First, Name];
 }
