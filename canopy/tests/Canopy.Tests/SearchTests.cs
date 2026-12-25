@@ -1,4 +1,6 @@
 using Canopy;
+using Canopy.Cpu;
+using Canopy.Reference;
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Rules;
