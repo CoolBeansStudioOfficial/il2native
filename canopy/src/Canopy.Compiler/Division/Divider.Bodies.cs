@@ -250,6 +250,7 @@ sealed partial class Divider
             {
                 Reckoned.Leaf => w.Evaluate((Expr)divided.Parts[one.Node!.Index]).Leaves[one.Number],
                 Reckoned.Column => w.ColumnAt(NumberOf(partition, one.Column), Of(one.A)),
+                Reckoned.SharedOwner => w.OwnerAt(NumberOf(partition, one.Column), Of(one.A)),
                 Reckoned.ColumnOrNothing => w.ColumnAtOrNothing(NumberOf(partition, one.Column), Of(one.A)),
                 Reckoned.WideColumn => w.ColumnAt(NumberOf(partition, one.Column), Of(one.A), Primitive.I64),
                 Reckoned.Flag => w.ColumnAt(NumberOf(partition, one.Column), Of(one.A), Primitive.Bool),

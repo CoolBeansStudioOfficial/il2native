@@ -226,6 +226,9 @@ sealed class KernelWriter
     /// <summary>A column at another row.</summary>
     public Leaf ColumnAt(int column, Leaf row, Primitive kind = Primitive.I32) => Load(column, row, kind, mayBeMissing: false);
 
+    /// <summary>Which owner a row belongs to, where the column says where each owner's rows begin, and has one more entry than there are owners.</summary>
+    public Leaf OwnerAt(int column, Leaf row) => new(Add(QuantityKind.Load, Primitive.I32, 3, kept: KeptIn([column]), a: Of(row)), 0, Primitive.I32);
+
     /// <summary>A column at a row that may not exist. It then has no meaning.</summary>
     public Leaf ColumnAtOrNothing(int column, Leaf row) => Load(column, row, Primitive.I32, mayBeMissing: true);
 

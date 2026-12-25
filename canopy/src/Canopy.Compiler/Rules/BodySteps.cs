@@ -134,6 +134,9 @@ public enum Reckoned
     /// where buckets begin and the other the rows in them.
     /// </summary>
     KeyFirst, KeyAfter,
+
+    /// <summary>Which owner the row, the first operand, belongs to, among rows of which the column says where each owner's begin.</summary>
+    SharedOwner,
 }
 
 /// <summary>Something that a body computes.</summary>
@@ -326,6 +329,9 @@ public enum Happening
 /// <param name="Part">0 for the task itself.</param>
 [Fact(Combine.Any)] public readonly partial record struct BodyTask(Ref<Partition> In, Label Body, int Place, int Part, Task Do, Ref<Node> Node, int Number);
 
+/// <summary>That a task comes from pairs that nobody stores. See <see cref="SharedPairs"/>.</summary>
+[Fact(Combine.Any)] public readonly partial record struct ReadsSharedPairs(Ref<Doing> Of);
+
 /// <summary>For the rows that a body begins with, or a step that has given the row at hand: the next step of which the latter is said.</summary>
 [Fact(Combine.Min)] public readonly partial record struct NextCame(Ref<Doing> Of, int Place);
 
@@ -499,7 +505,7 @@ public static class NestingOfBodies
         typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(Keeps),
         typeof(NextCame), typeof(BodyTask), typeof(Seek), typeof(SideKey), typeof(SideRows), typeof(FactRead), typeof(IsSearched), typeof(IsLookedFor), typeof(StillGrows), typeof(IsChainJoin), typeof(IsChainSide), typeof(WordsOfSide), typeof(BucketsAt), typeof(OrderKey), typeof(NeededTotal), typeof(GoesToGroup),
         typeof(MetWith), typeof(IsMeeting), typeof(MetPlace), typeof(MetSides), typeof(MetOrder), typeof(OnlyCounted),
-        typeof(HandedTo), typeof(TableColumn), typeof(NestedHanded), typeof(NestedHandedBefore), typeof(LastNestedHanded), typeof(GrownOf), typeof(GrownFact), typeof(IsOnlyGoneThrough), typeof(ReferenceList), typeof(IsInFlow), typeof(IsFlowTask), typeof(MetBefore), typeof(RootRow), typeof(SetSource), typeof(IsListSet), typeof(CutSet)])]
+        typeof(HandedTo), typeof(TableColumn), typeof(NestedHanded), typeof(NestedHandedBefore), typeof(LastNestedHanded), typeof(GrownOf), typeof(GrownFact), typeof(IsOnlyGoneThrough), typeof(ReferenceList), typeof(IsInFlow), typeof(IsFlowTask), typeof(MetBefore), typeof(RootRow), typeof(SetSource), typeof(IsListSet), typeof(CutSet), typeof(SharedPairs), typeof(ReadsSharedPairs)])]
 public static class BodyTelling
 {
     // The order of what is said for one step.
@@ -514,9 +520,55 @@ public static class BodyTelling
     static Mark HandOf(Ref<Doing> one) => one.IsInFlow ? Marks.Kernel() : one.NextCame is { } next ? new Mark(next, Marks.Owner) : Marks.Kernel();
 
     [Rule]
+    static Facts<ReadsSharedPairs> OfSharedPairs(Table<Doing> all, Table<SharedPairs> shared) =>
+        from one in all.Rows
+        where Arrivals.HasCome(one.Do)
+        join pairs in shared.Rows on new { one.In, Place = Arrivals.PlaceOf(one.Number) } equals new { pairs.In, pairs.Place }
+        select new ReadsSharedPairs(one);
+
+    // Where nobody stores the pairs, the row's owner is found by where each owner's rows begin, and its row from where the owner's members do.
+
+    static Label PlacesAt(Ref<Doing> one) => new(Parameter.ExpandPlaces, Arrivals.PlaceOf(one.Number), 0);
+
+    // The starts are the second column that the command before the Expand wrote.
+    static Label StartsAt(Ref<Doing> one) => new(Parameter.ApplyWrites, Arrivals.PlaceOf(one.Number) - 1, 1);
+
+    const int BeginsAt = 60, FirstAt = 61, Further = 62;
+
+    [Rule]
+    static Facts<Reckoning> CameShared(Table<Doing> all) =>
+        from one in all.Rows
+        where Arrivals.HasCome(one.Do) && !one.IsInFlow && one.ReadsSharedPairs
+        select new Reckoning(one.In, one.Body, Of(one.Node, Marks.Owner), Reckoned.SharedOwner, 0, PlacesAt(one), Nowhere(), null, HandOf(one), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Reckoning> SharedBegins(Table<Doing> all) =>
+        from one in all.Rows
+        where Arrivals.HasCome(one.Do) && !one.IsInFlow && one.ReadsSharedPairs
+        select new Reckoning(one.In, one.Body, Of(one.Node, BeginsAt), Reckoned.Column, 0, PlacesAt(one), Nowhere(), null, Of(one.Node, Marks.Owner), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Reckoning> SharedFirst(Table<Doing> all) =>
+        from one in all.Rows
+        where Arrivals.HasCome(one.Do) && !one.IsInFlow && one.ReadsSharedPairs
+        select new Reckoning(one.In, one.Body, Of(one.Node, FirstAt), Reckoned.Column, 0, StartsAt(one), Nowhere(), null, Of(one.Node, Marks.Owner), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Reckoning> SharedFurther(Table<Doing> all) =>
+        from one in all.Rows
+        where Arrivals.HasCome(one.Do) && !one.IsInFlow && one.ReadsSharedPairs
+        select new Reckoning(one.In, one.Body, Of(one.Node, Further), Reckoned.Operation, (int)BinaryKind.Subtract, Nowhere(), Nowhere(), null, HandOf(one), Of(one.Node, BeginsAt), Marks.Kernel());
+
+    [Rule]
+    static Facts<Reckoning> SharedRow(Table<Doing> all) =>
+        from one in all.Rows
+        where Arrivals.HasCome(one.Do) && !one.IsInFlow && one.ReadsSharedPairs
+        select new Reckoning(one.In, one.Body, Of(one.Node, Marks.Member), Reckoned.Operation, (int)BinaryKind.Add, Nowhere(), Nowhere(), null, Of(one.Node, FirstAt), Of(one.Node, Further), Marks.Kernel());
+
+    [Rule]
     static Facts<Reckoning> Came(Table<Doing> all) =>
         from one in all.Rows
-        where Arrivals.HasCome(one.Do) && !one.IsInFlow
+        where Arrivals.HasCome(one.Do) && !one.IsInFlow && !one.ReadsSharedPairs
         from slot in one.In.Slots.Part(Marks.Owner, 2).Rows
         select new Reckoning(
             one.In, one.Body, Of(one.Node, slot.Number), Reckoned.Column, 0, new Label(slot.Number == Marks.Owner ? Parameter.ExpandOwner : Parameter.ExpandRow, Arrivals.PlaceOf(one.Number), 0), Nowhere(), null, HandOf(one),
