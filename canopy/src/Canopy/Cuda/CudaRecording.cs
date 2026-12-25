@@ -1586,19 +1586,20 @@ sealed class CudaRecording
                 var (rows, places, counted) = (Rows(gather.Rows), NewCount(), NewSlot());
                 Add(Step.If, places, Rows(gather.Places), Rows(gather.Places), Rows(Schedule.One));
 
-                // There is one more count than places, because each key's rows are counted one place further. See PlaceKeys.
-                var counts = NewCount();
+                // There is one more count than places, so that the last key's rows end where the total is.
+                var (counts, ranks) = (NewCount(), NewSlot());
                 Add(Step.Add, counts, places, Rows(Schedule.One));
                 Place(counted, counts);
                 Run(CudaCommands.Fill, [counts, counted, 0, 4]);
-                Run(CudaCommands.CountKeys, [rows, Slot(gather.Key), places, counted]);
+                Place(ranks, rows);
+                Run(CudaCommands.CountKeys, [rows, Slot(gather.Key), places, counted, ranks]);
                 yield return default;
                 var members = NewCount();
                 Total(counted, counts, Slot(gather.Start), members);
                 yield return default;
                 var inOrder = gather.InOrder == true;
                 PlaceColumn(gather.Members, inOrder ? rows : members);
-                Run(CudaCommands.PlaceKeys, [rows, Slot(gather.Key), places, counted, Slot(gather.Start), SlotOrNone(gather.Value), Slot(gather.Members)]);
+                Run(CudaCommands.PlaceKeys, [rows, Slot(gather.Key), places, ranks, Slot(gather.Start), SlotOrNone(gather.Value), Slot(gather.Members)]);
                 if (inOrder)
                 {
                     // Rows of a key arrive in any order. Short lists are put in order where they are. If some list is long, all rows are sorted by
@@ -1610,7 +1611,7 @@ sealed class CudaRecording
                     foreach (var pause in Sort([gather.Key], resorted, Slot(gather.Members))) yield return pause;
                 }
 
-                finished.Add(counted);
+                finished.AddRange([counted, ranks]);
                 break;
             }
 
