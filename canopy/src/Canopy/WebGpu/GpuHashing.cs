@@ -67,7 +67,7 @@ static class GpuHashing
             let rows = at(1u);
             let seen = at(2u);
             let times = seen + {{PlacesInSample}}u;
-            if (rows >= {{1u << LeastRows}}u) {
+            if (rows >= script[5u + script[4]]) {
                 for (var i = member; i < {{RowsInSample}}u; i += 256u) {
                     let row = i * (rows / {{RowsInSample}}u);
                     var hash = 0u;
@@ -105,7 +105,7 @@ static class GpuHashing
             if (once != 0.0) { about = select({{RowsInSample}}.0 * once / (2.0 * twice), f32(rows), twice == 0.0); }
             if (once != 0.0 && twice != 0.0 && {{RowsInSample}}.0 * once * 4.0 > 5.0 * (2.0 * twice * groups + once * once)) { about = max(groups, once * f32(rows) / {{2 * RowsInSample}}.0); }
             var places = 0u;
-            if (rows >= {{1u << LeastRows}}u && groups >= {{LeastGroups}}.0 && about <= min({{MostGroups}}.0, f32(rows) / 8.0)) {
+            if (rows >= script[5u + script[4]] && groups >= {{LeastGroups}}.0 && about <= min({{MostGroups}}.0, f32(rows) / 8.0)) {
                 places = 4096u;
                 while (f32(places) < about * 4.0 && places < {{MostPlaces}}u) { places *= 2u; }
             }

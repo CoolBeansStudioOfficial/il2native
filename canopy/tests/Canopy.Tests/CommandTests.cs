@@ -833,7 +833,7 @@ public partial class CommandTests
         for (var value = 0; value < End; value++)
         {
             Launch Of(string command, params int[] numbers) => new(20, 0, 0, 256) { Command = command, Numbers = numbers };
-            var script = Assert.Single(CudaPreparing.Compile([], [Of(CudaCommands.Fill, 20, 50, value, 4), Of(CudaGrowing.Rehash, 21, 60, 1, 70)], 80, FirstSlot..80, End));
+            var script = Assert.Single(CudaPreparing.Compile([], [Of(CudaCommands.Fill, 20, 50, value, 4), Of(CudaGrowing.Rehash, 21, 60, 1, 70)], 80, FirstSlot..80, End, true));
             foreach (var slot in (int[])[50, 60, 70])
             {
                 var at = CudaPreparing.FetchedFor(script, slot);

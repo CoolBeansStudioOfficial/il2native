@@ -112,6 +112,12 @@ public enum QuantityKind
     /// </summary>
     HasKey,
 
+    /// <summary>
+    /// Where the rows of a key begin among some rows that are in the order of their keys, and where they end. A is where those rows begin and end
+    /// and then the words; Number and what is kept are as in HasKey.
+    /// </summary>
+    FirstKey, AfterKey,
+
     /// <summary>The row at the place that is A among those of all buckets. Number and what is kept are the same.</summary>
     RowOf,
 

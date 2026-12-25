@@ -30,7 +30,7 @@ sealed partial class Grown(Merge start, CpuColumns columns, int[] counts, Worker
     const int AtOnce = 64;
 
     /// <summary>For how many more facts there is room at first.</summary>
-    const int FewRows = 1 << 10;
+    int FewRows => workers.Bounds.GrownRows;
 
     /// <summary>The most slots there can be. More would not fit in an array.</summary>
     const int MostSlots = 1 << 30;
@@ -122,7 +122,7 @@ sealed partial class Grown(Merge start, CpuColumns columns, int[] counts, Worker
     }
 
     /// <summary>How many slots a core's own caches hold. Where there are no more, asking memory for them ahead only costs.</summary>
-    const int NearSlots = 1 << 18;
+    int NearSlots => workers.Bounds.NearSlots;
 
     unsafe void Fetch(Span<int> places)
     {

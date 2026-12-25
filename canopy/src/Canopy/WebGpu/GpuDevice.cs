@@ -18,20 +18,33 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
     /// <summary>The PCI number of who made the card.</summary>
     internal uint Vendor => vendor;
 
-    /// <summary>How many rounds of a repeat are recorded until a run needed more. Set it before the first run.</summary>
-    internal int FirstRounds { get; set; } = 64;
 
-    /// <summary>From how many rows on, as a power of two, sorting goes by digits and not by merging.</summary>
-    internal int DigitsFrom { get; set; } = GpuRecording.UsualDigitsFrom;
+    /// <summary>From how many rows on it goes which way. Set them before the first run.</summary>
+    internal GpuBounds Bounds { get; set; } = GpuBounds.Usual(vendor);
 
-    /// <summary>
-    /// From how many rows of the longest input on, as a power of two, totals are found in one pass, see <see cref="GpuRecording"/>. NVIDIA's PCI
-    /// number is 0x10DE.
-    /// </summary>
-    internal int AtOnceFrom { get; set; } = vendor == 0x10DE ? 17 : 0;
+    internal int FirstRounds
+    {
+        get => Bounds.FirstRounds;
+        set => Bounds = Bounds with { FirstRounds = value };
+    }
 
-    /// <summary>For tests: the most words of the heap that a kernel may see through one binding, as a power of two. Set it before the first run.</summary>
-    internal int WindowBits { get; set; } = 30;
+    internal int DigitsFrom
+    {
+        get => Bounds.DigitsFrom;
+        set => Bounds = Bounds with { DigitsFrom = value };
+    }
+
+    internal int AtOnceFrom
+    {
+        get => Bounds.AtOnceFrom;
+        set => Bounds = Bounds with { AtOnceFrom = value };
+    }
+
+    internal int WindowBits
+    {
+        get => Bounds.WindowBits;
+        set => Bounds = Bounds with { WindowBits = value };
+    }
 
     /// <summary>For tests: the card is as one that computes wrong what it sees through many bindings.</summary>
     internal bool FailsProbe { get; set; }
@@ -166,7 +179,7 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
             }
 
             (session.Preparing, session.MostBytes, session.FailsProbe, session.SecondsPerSubmission) = (default, MostBytes, FailsProbe, SecondsPerSubmission);
-            var result = await session.RunAsync(program, input, options, DigitsFrom, AtOnceFrom, AfterSubmit);
+            var result = await session.RunAsync(program, input, options, Bounds, AfterSubmit);
             (Submissions, Waits) = (session.Submissions, session.Waits);
             ready[program] = true;
             return result with { Preparation = opened + session.Preparing };

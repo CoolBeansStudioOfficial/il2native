@@ -12,7 +12,9 @@ namespace Canopy.Cpu;
 // as the number of its row does, and means nothing.
 sealed partial class Grown
 {
-    const int ChunkBits = 12, ChunkRows = 1 << ChunkBits, Batch = 512;
+    int ChunkBits => workers.Bounds.ClaimChunkBits;
+    int ChunkRows => 1 << ChunkBits;
+    int Batch => workers.Bounds.ClaimBatch;
 
     /// <summary>How far apart what each core writes often is.</summary>
     const int Apart = 16;
@@ -56,7 +58,7 @@ sealed partial class Grown
     readonly Dictionary<CpuKernel, int> fans = [];
 
     /// <summary>How many times as many rows as usual a kernel has work for, at most.</summary>
-    const int MostFan = 16;
+    int MostFan => workers.Bounds.ClaimFan;
 
     /// <summary>How many times as much work a row is for a kernel as for one that only writes what it makes. Without knowing, one.</summary>
     public int FanOf(CpuKernel kernel) => fans.GetValueOrDefault(kernel, 1);
@@ -140,9 +142,9 @@ sealed partial class Grown
 
         void GoOn(CpuRows rows, int more)
         {
-            var room = Math.Max(Batch, more);
-            if (chunk is null || ChunkRows - chunk.Rows < room) chunk = table.NextChunk();
-            rows.GoOn(chunk.Columns, chunk.Rows, Math.Min(chunk.Rows + room, ChunkRows));
+            var room = Math.Max(table.Batch, more);
+            if (chunk is null || table.ChunkRows - chunk.Rows < room) chunk = table.NextChunk();
+            rows.GoOn(chunk.Columns, chunk.Rows, Math.Min(chunk.Rows + room, table.ChunkRows));
         }
 
         void Claim(int end)

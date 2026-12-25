@@ -20,16 +20,15 @@ namespace Canopy.Cpu;
 /// (Meyer and Sanders 2003, for the width of a bucket). A repeat whose kernels, table and choice are all run again each time
 /// pays much for that.
 /// </param>
-sealed class BestFirst(int facts, Func<int, int, uint> valueOf, bool isLargest, bool isOrdered, Workers workers, int few = BestFirst.Few)
+sealed class BestFirst(int facts, Func<int, int, uint> valueOf, bool isLargest, bool isOrdered, Workers workers, int few)
 {
     /// <summary>How many places say where buckets should end, and how many buckets one is divided into at a time.</summary>
     const int Samples = 1024, MostBuckets = 32;
 
     /// <summary>The fewest places for a kernel that lets facts spread, which is all that runs for them.</summary>
-    const int Few = 128;
 
     /// <summary>From how many places on other cores are worth waking.</summary>
-    const int Together = 1024;
+    readonly int Together = workers.Bounds.BestTogetherFacts;
 
     readonly int enough = workers.Count == 1 ? few : 1024 * workers.Count;
 

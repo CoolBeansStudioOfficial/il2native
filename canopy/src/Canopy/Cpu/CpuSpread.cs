@@ -58,7 +58,12 @@ public sealed class CpuSpread
     public bool Take(out int fact, out int row)
     {
         if (Queue is not null) return Queue.Take(out fact, out row);
-        if (Order is not null) return Order.Take(out fact, out row);
+        if (Order is not null)
+        {
+            Order.Looked = int.MaxValue - Left;
+            return Order.Take(out fact, out row);
+        }
+
         if (Given.Array is { } given)
         {
             var isLeft = taken < Given.Count;
@@ -102,7 +107,9 @@ public sealed class CpuSpread
         var held = Volatile.Read(ref place);
         var isBetter = word < (uint)held;
         if (isBetter) CpuColumns.Lower(ref place, word, IsShared);
-        if (IsFirst(bits, row) || isBetter) Wait(fact, row, word);
+        // A row has its bit before it waits: whoever takes it looks for the bit, and whoever gave the row what it holds may not have set it yet. So only a row
+        // that neither got better nor holds nothing is left without a look.
+        if ((isBetter || (uint)held == uint.MaxValue) && (IsFirst(bits, row) || isBetter)) Wait(fact, row, word);
     }
 
     /// <summary>The same if it is larger.</summary>
@@ -114,7 +121,9 @@ public sealed class CpuSpread
         var held = Volatile.Read(ref place);
         var isBetter = word > (uint)held;
         if (isBetter) CpuColumns.Raise(ref place, word, IsShared);
-        if (IsFirst(bits, row) || isBetter) Wait(fact, row, word);
+        // A row has its bit before it waits: whoever takes it looks for the bit, and whoever gave the row what it holds may not have set it yet. So only a row
+        // that neither got better nor holds nothing is left without a look.
+        if ((isBetter || (uint)held == 0) && (IsFirst(bits, row) || isBetter)) Wait(fact, row, word);
     }
 
     /// <summary>Sets a row's bit, and says whether it had none.</summary>

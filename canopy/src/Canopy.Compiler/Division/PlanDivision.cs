@@ -471,21 +471,56 @@ sealed class PlanDivision
     /// <summary>The step that has put the rows into buckets which another one looks for. A step that finds them in the order of their table has not.</summary>
     public (int User, int Number) BucketsOf(int user, int number) => shared.TryGetValue((user, number), out var first) ? first : (user, number);
 
-    /// <summary>Gives rows that steps look for a number, the same for those of one relation by the same keys.</summary>
+    /// <summary>
+    /// Gives rows that steps look for a number, the same for those of one relation by the same keys. Lists that are met are also in an order:
+    /// those of one table by the same columns in the order of the same column are the same, whatever the rows are called.
+    /// </summary>
     static void Number(RuleDividing.Input input, Flat flat, IReadOnlyList<Ref<Owner>> owners, IReadOnlyList<int> planOf)
     {
         var known = new Dictionary<(int Plan, Relation Relation), Dictionary<Seq<Expr>, int>>(new SameRelation());
+        var met = new Dictionary<(int Plan, string List), int>();
         var count = 0;
         for (var i = 0; i < planOf.Count; i++)
         {
             var (nodes, plan) = (input.Owner[owners[i]].Nodes, planOf[i]);
+
+            // What the rows of each join are in the order of where lists are met. All joins that meet a near one look for the same as the first.
+            var orders = new Dictionary<Join, Expr>();
+            for (var j = 0; j < nodes.Count; j++)
+                if (flat.Parts[nodes[j].Index] is Join { Meets: true } far)
+                {
+                    orders[far] = far.RightKeys[^1];
+                    var near = (Join)far.Left;
+                    while (near.Meets) near = (Join)near.Left;
+                    orders.TryAdd(near, far.LeftKeys[^1]);
+                }
+
             for (var j = 0; j < nodes.Count; j++)
                 foreach (var (number, relation, keys) in SidesOf(flat.Parts[nodes[j].Index]))
                 {
-                    if (!known.TryGetValue((plan, relation), out var all)) known.Add((plan, relation), all = []);
-                    if (!all.TryGetValue(keys, out var rows)) all.Add(keys, rows = count++);
+                    int rows;
+                    if (flat.Parts[nodes[j].Index] is Join join && orders.TryGetValue(join, out var order))
+                    {
+                        var list = ListOf(relation, join.Meets ? keys.Take(keys.Count - 1) : keys, order);
+                        if (list is null) rows = count++;
+                        else if (!met.TryGetValue((plan, list), out rows)) met.Add((plan, list), rows = count++);
+                    }
+                    else
+                    {
+                        if (!known.TryGetValue((plan, relation), out var all)) known.Add((plan, relation), all = []);
+                        if (!all.TryGetValue(keys, out rows)) all.Add(keys, rows = count++);
+                    }
+
                     input.SideOfStep.Add(new(nodes[j], number, rows));
                 }
+        }
+
+        static string? ListOf(Relation relation, IEnumerable<Expr> keys, Expr order)
+        {
+            if (relation is not Scan scan) return null;
+            string? Name(Expr key) => key is ColumnOf column && column.Row.Equals(scan.Row) && column.Table == scan.Table ? column.Name : null;
+            var names = keys.Append(order).Select(Name).ToList();
+            return names.Contains(null) ? null : $"{scan.Table} {string.Join(' ', names)}";
         }
 
         static IEnumerable<(int Number, Relation Relation, Seq<Expr> Keys)> SidesOf(object node) => node switch

@@ -12,7 +12,7 @@ partial class CpuRun
     /// <summary>What one search has found: its rows in order, and their values if the fact has any.</summary>
     readonly record struct Hits(int Parameter, int[] Rows, int[]? Words);
 
-    protected void Search(Push push)
+    void Search(Push push)
     {
         var fact = push.Spreads[0];
         var rows = counts[fact.Rows];

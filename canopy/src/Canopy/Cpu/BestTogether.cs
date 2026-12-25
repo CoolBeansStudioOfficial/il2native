@@ -7,8 +7,9 @@ namespace Canopy.Cpu;
 /// Lets several cores go on with values at the same time and without rounds, each with nearly the best that waits. Each core sorts what it finds by levels, which are narrow ranges
 /// of keys, and goes through its own levels from the best. What it has of those it is at waits in chunks, which others may take. A core that would go on to worse levels than
 /// one that another has chunks of takes those instead, and one with nothing left takes from whoever has the best (Wasp: D'Antonio and others, SC 2025). There the width of a level
-/// is chosen for each graph. Here it goes by itself: a core takes as many levels at once as it needs for a chunk for each core. So where much waits at each
-/// key it goes on with the best key alone, and where little does, with a wide range in which there is something for all of them.
+/// is chosen for each graph. Here each core finds its own, about twice what a link adds to a key on average, divided by the links that a place has,
+/// both of the first it goes along: the more links, the more places wait at each key (Meyer and Sanders 2003 choose it by the number of links as well). A core takes
+/// as many levels at once as it needs for one chunk.
 /// </summary>
 /// <remarks>
 /// An entry has the rank of a value in its high half, and in its low one the number of a place among those of all facts. What one core hands to another, and why the other one
@@ -19,12 +20,16 @@ namespace Canopy.Cpu;
 /// </remarks>
 sealed class BestTogether
 {
-    const int Chunk = 64, MostLevels = 1 << 20;
+    const int MostLevels = 1 << 20;
+    readonly int Chunk;
+
+    /// <summary>How many links say how much a link adds to a key.</summary>
+    const int Samples = 256;
 
     readonly int[][] words;
     readonly uint[] firsts;
     readonly uint flip;
-    // How wide a level is at first, as a power of two. It only grows, and only so that there are not too many levels.
+    // How wide a level is at first, as a power of two. It only grows.
     readonly int shift;
 
     // The best key at the beginning. Levels are counted from it.
@@ -34,14 +39,15 @@ sealed class BestTogether
     int taken, joined, idle;
     volatile bool isOver;
 
-    BestTogether(int[][] words, uint[] firsts, bool isLargest, ulong[] beginning, int count)
+    BestTogether(int[][] words, uint[] firsts, bool isLargest, ulong[] beginning, int count, int chunk)
     {
+        Chunk = chunk;
         (this.words, this.firsts, this.beginning) = (words, firsts, beginning);
         flip = isLargest ? uint.MaxValue : 0;
         cores = new Core?[count];
         least = beginning.Length > 0 ? (uint)(beginning[0] >> 32) : 0;
 
-        // What waits at the beginning is about as far apart as one link takes a value, so this is a small part of that.
+        // Until a core has seen links, this is a small part of how far apart the keys at the beginning are.
         var apart = beginning.Length > 0 ? (uint)(beginning[^1] >> 32) - least : 0;
         shift = Math.Max(0, BitOperations.Log2(apart | 1) - 10);
     }
@@ -49,7 +55,7 @@ sealed class BestTogether
     /// <summary>Gets everything ready, or null if there are too many places to number.</summary>
     /// <param name="rows">How many rows each fact has.</param>
     /// <param name="waiting">What to begin with, as <see cref="BestFirst.Entry"/> makes it.</param>
-    public static BestTogether? Of(int[][] words, int[] rows, bool isLargest, List<long>[] waiting, int count)
+    public static BestTogether? Of(int[][] words, int[] rows, bool isLargest, List<long>[] waiting, Workers workers)
     {
         var (firsts, total) = (new uint[rows.Length], 0L);
         for (var f = 0; f < rows.Length; total += rows[f++]) firsts[f] = (uint)Math.Min(total, uint.MaxValue);
@@ -60,7 +66,7 @@ sealed class BestTogether
         for (var f = 0; f < waiting.Length; f++)
             foreach (var entry in waiting[f]) beginning[at++] = (ulong)((uint)entry ^ flip) << 32 | (firsts[f] + (uint)BestFirst.PlaceOf(entry));
         Array.Sort(beginning);
-        return new(words, firsts, isLargest, beginning, count);
+        return new(words, firsts, isLargest, beginning, workers.Count, workers.Bounds.TogetherChunk);
     }
 
     /// <summary>What one core takes part with.</summary>
@@ -75,9 +81,9 @@ sealed class BestTogether
     /// <summary>Lets all others stop, because one of them cannot go on.</summary>
     public void Stop() => isOver = true;
 
-    sealed class List
+    sealed class List(int chunk)
     {
-        public ulong[] Entries = new ulong[Chunk];
+        public ulong[] Entries = new ulong[chunk];
         // Entries from Read to Count wait. They are taken in the order in which they came, which is about that of their keys.
         public int Count, Read;
         public List? Next;
@@ -87,9 +93,17 @@ sealed class BestTogether
     {
         // Levels that are worse than the one it is at, each a chain of chunks.
         List?[] levels = new List?[1024];
+        // The key it goes on from, what the links that it went along added to keys, and how many of them it has counted. How many places it has gone on with.
+        uint now;
+        long added;
+        int samples, taken;
+
+        /// <summary>How many links it has looked at.</summary>
+        public int Looked { get; set; }
+
         // The levels it is at, the best and the worst level that has anything, and the width of its levels.
         int first = int.MaxValue, last = -1, lowest = int.MaxValue, highest = -1, shift = all.shift;
-        List active = new(), free = null!;
+        List active = new(all.Chunk), free = null!;
 
         // Chunks of the level it is at that are full, for itself and for others.
         readonly Lock gate = new();
@@ -101,7 +115,18 @@ sealed class BestTogether
         public void Add(int fact, int row, uint word)
         {
             var key = word ^ all.flip;
+            if (samples < Samples && key > now) Sample(key - now);
             Add((ulong)key << 32 | (all.firsts[fact] + (uint)row));
+        }
+
+        /// <summary>Counts what one link added to a key, and after enough of them makes the levels as wide as that.</summary>
+        void Sample(uint step)
+        {
+            added += step;
+            if (++samples < Samples) return;
+            var degree = Math.Max(1, (double)Looked / Math.Max(1, taken));
+            var width = (int)Math.Round(Math.Log2(Math.Max(1, 2.0 * added / Samples / degree)));
+            while (shift < width) Coarsen();
         }
 
         void Add(ulong entry)
@@ -117,14 +142,14 @@ sealed class BestTogether
             var at = (int)level;
             if (at >= first && at <= last)
             {
-                if (active.Count == Chunk) Share();
+                if (active.Count == all.Chunk) Share();
                 active.Entries[active.Count++] = entry;
                 return;
             }
 
             if (at >= levels.Length) Array.Resize(ref levels, Math.Min(MostLevels, Math.Max(2 * levels.Length, at + 1)));
             var list = levels[at];
-            if (list is null || list.Count == Chunk)
+            if (list is null || list.Count == all.Chunk)
             {
                 var next = Fresh();
                 next.Next = list;
@@ -172,7 +197,7 @@ sealed class BestTogether
         List Fresh()
         {
             var list = free;
-            if (list is null) return new();
+            if (list is null) return new(all.Chunk);
             free = list.Next!;
             (list.Count, list.Read, list.Next) = (0, 0, null);
             return list;
@@ -215,6 +240,7 @@ sealed class BestTogether
                 }
 
                 var entry = active.Entries[active.Read++];
+                now = (uint)(entry >> 32);
                 if (active.Read == active.Count) active.Read = active.Count = 0;
                 var place = (uint)entry;
                 fact = all.firsts.Length - 1;
@@ -223,7 +249,11 @@ sealed class BestTogether
 
                 // A better one has come since, which waits for itself.
                 var held = all.words[fact];
-                if (held.Length == 0 || ((uint)Volatile.Read(ref held[row]) ^ all.flip) == (uint)(entry >> 32)) return true;
+                if (held.Length == 0 || ((uint)Volatile.Read(ref held[row]) ^ all.flip) == (uint)(entry >> 32))
+                {
+                    taken++;
+                    return true;
+                }
             }
         }
 
@@ -279,10 +309,10 @@ sealed class BestTogether
             if (Steal(isLeft ? KeyOf(lowest) : long.MaxValue)) return true;
             if (isLeft)
             {
-                // Levels after the best one too, until there is a chunk of them. All chunks but one are for whoever has nothing better.
+                // Levels after the best one too, until there is a chunk. All chunks but one are for whoever has nothing better.
                 var (list, end, count) = ((List?)null, (List?)null, 0);
                 first = lowest;
-                for (var level = lowest; level <= highest && count < Chunk * all.cores.Length; level++)
+                for (var level = lowest; level <= highest && count < all.Chunk; level++)
                 {
                     if (levels[level] is not { } chunks) continue;
                     levels[level] = null;
@@ -306,8 +336,8 @@ sealed class BestTogether
 
             while (Volatile.Read(ref all.taken) < all.beginning.Length)
             {
-                var from = Interlocked.Add(ref all.taken, Chunk) - Chunk;
-                for (var i = from; i < Math.Min(from + Chunk, all.beginning.Length); i++) Add(all.beginning[i]);
+                var from = Interlocked.Add(ref all.taken, all.Chunk) - all.Chunk;
+                for (var i = from; i < Math.Min(from + all.Chunk, all.beginning.Length); i++) Add(all.beginning[i]);
                 // What is of the levels it is at has gone into the chunk that it goes through, which must not be put aside.
                 if (active.Count > 0) return true;
                 if (lowest <= highest) return Refill();
