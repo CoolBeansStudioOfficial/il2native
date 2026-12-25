@@ -8,14 +8,12 @@ namespace Canopy.WebGpu;
 static class GpuClosing
 {
     /// <summary>
-    /// The least links, links for each place, and facts that there could be, for which rows of bits are taken, and random programs vary all three. Links: numbering the
-    /// places goes over every end of every link, and by a sort if they are far apart, and there are kernels and a loop of their own, which cost 0.2 to 0.6 ms on sparse
-    /// graphs that were then left to lists. For each place: lists take one step for each fact that a link passes on, a row of bits one for each 32 starts whether they are
-    /// there or not, so with few links the rows are mostly empty words and the lists short. Facts: bits for few facts save little. All three are on the safe side of where
-    /// the two cross on random graphs: on an RTX 4070 SUPER, 2026-12-25, bits were faster already with 8 links for each of 100 places (lists 4.3 ms, bits 3.6) and with 2 for
-    /// each of 1,000 (10.5 and 6.8). Graphs of other shapes near these numbers were not measured.
+    /// The least links, links for each place, and starts times places for which rows of bits are taken. They are where rows of bits and lists crossed, or the smallest
+    /// graph measured if bits won there too, on random graphs on an RTX 4070 SUPER, 2026-12-25, lists and then bits: 8 links for each of 100 places, the least links and
+    /// pairs measured, 4.3 ms and 3.6; 2 links for each of 1,000 places, the fewest for each place measured, 10.5 and 6.8. Not measured: fewer than 800 links, fewer than 2
+    /// for each place, other shapes of graphs. Random programs vary all three.
     /// </summary>
-    public const int FewestLinks = 1 << 12, LinksForPlace = 4, FewestFacts = 1 << 18;
+    public const int FewestLinks = 800, LinksForPlace = 2, FewestFacts = 10_000;
 
     /// <summary>
     /// How many words all links together may cost: each is one operation, and a row of each node is as many words as there are 32 starts. Larger closures are often sparse,

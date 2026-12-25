@@ -9,12 +9,13 @@ namespace Canopy.Cuda;
 static class CudaClosing
 {
     /// <summary>
-    /// The least links, and links for each place, and facts that there could be, for which rows of bits are taken. A graph with several links for each place leads from
-    /// most places to most, so its lists get about as many facts as there are starts times places, each of at least 16 bytes against a bit. With fewer links the lists stay
-    /// short, and on fewer facts they are done before the bits are set up. Measured on an RTX 4070 SUPER: 9 to 25 million facts from 30,000 to 50,000 links took the bits
-    /// 0.6 to 0.9 times as long as lists; 360,000 facts from 60,000 links 6 times as long; chains and graphs with one link or so for each place as long or longer.
+    /// The least links, links for each place, and facts that there could be, for which rows of bits are taken. A graph with several links for each place leads from
+    /// most places to most, so its lists get about as many facts as there are starts times places, each of at least 16 bytes against a bit. Links and facts are where the two
+    /// crossed on random graphs with 8 links for each place on an RTX 4070 SUPER, 2026-12-25, lists and then bits: 200 places 1.23 ms and 1.34, 300 places 1.54 and 1.33.
+    /// How the two compare with fewer than 8 links for each place was not measured at this size, so that number is as it was: with one link or so, chains and trees take
+    /// bits as long or longer.
     /// </summary>
-    public const int FewestLinks = 1 << 12, LinksForPlace = 4, FewestFacts = 1 << 20;
+    public const int FewestLinks = 2000, LinksForPlace = 4, FewestFacts = 90_000;
 
     /// <summary>How many words all links together may cost. Larger closures are often sparse, and then most of these words would be empty.</summary>
     const uint MostWork = 1u << 27;
