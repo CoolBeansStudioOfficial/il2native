@@ -320,7 +320,7 @@ public static class Routing
     /// total, those of a Min or Max fact no more than the smallest or largest, and those of an Any fact without a value no more than one of
     /// them, so only that need be kept (CANOPY.md 8.4, tables exist only when needed). Whole numbers give the same in any order.
     /// </summary>
-    internal static int FoldOf(Ref<Declared> fact)
+    static int FoldOf(Ref<Declared> fact)
     {
         if (fact.Nesting != 0 || fact.Limit != 0) return 0;
         if (fact.Combine == Combining.Any) return fact.Columns.Count == fact.Keys ? 4 : 0;
@@ -343,11 +343,8 @@ public static class Routing
     /// its place.
     /// </summary>
     static bool IsAddedUp(Ref<Ending> one) =>
-        one.In.Target == Target.Cpu && one.Makes == Purpose.Fact && one.Loop == 0 && one.Output.Declared is { } fact && FoldOf(fact) != 0 && IsKeyedByValues(fact);
-
-    /// <summary>Whether neither of the first two columns of the key is a row.</summary>
-    internal static bool IsKeyedByValues(Ref<Declared> fact) =>
-        fact.Columns.At(0) is { } first && first.Type.Form != TypeForm.Ref && (fact.Keys < 2 || (fact.Columns.At(1) is { } second && second.Type.Form != TypeForm.Ref));
+        one.In.Target == Target.Cpu && one.Makes == Purpose.Fact && one.Loop == 0 && one.Output.Declared is { } fact && FoldOf(fact) != 0
+        && fact.Columns.At(0) is { } first && first.Type.Form != TypeForm.Ref && (fact.Keys < 2 || (fact.Columns.At(1) is { } second && second.Type.Form != TypeForm.Ref));
 
     [Rule]
     static Facts<Argument> Given(Table<Running> runs) =>

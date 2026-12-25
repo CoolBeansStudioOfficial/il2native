@@ -340,8 +340,7 @@ static class CpuCode
         Act.AddTo => Texts.Indent(depth) + Name(line) + Write.Text(".Add(") + Of(line, 0) + Write.Text(", ") + Of(line, 1) + Write.Text(");\n"),
         Act.CountRow => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") number++;\n"),
         Act.Grow => Texts.Indent(depth) + Write.Text("if (made") + ResultNumber(line) + Write.Text(" == ") + ResultName(line) + Write.Text(".Size) { ") + ResultName(line) + Write.Text(".Grow(); ")
-            // Where rows are folded, there are fewer of them afterwards.
-            + Write.Text("made") + ResultNumber(line) + Write.Text(" = ") + ResultName(line) + Write.Text(".Count; "),
+            + (line.A < 0 ? Write.Text("made = o.Count; ") : Write.Nothing),
         Act.GrowColumn => ResultColumn(line) + Write.Text(" = ") + ResultName(line) + Write.Text(".") + Storage(line.From) + Write.Text("(") + Number(line.B) + Write.Text("); "),
         Act.EndOfGrow => Write.Text("}\n"),
         Act.StoreMade => Texts.Indent(depth) + ResultColumn(line) + Write.Text("[made") + ResultNumber(line) + Write.Text("] = ") + AsStored(line, 0, line.From == Primitive.I64) + Write.Text(";\n"),

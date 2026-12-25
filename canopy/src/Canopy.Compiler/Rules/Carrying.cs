@@ -53,8 +53,7 @@ public enum Landing
 /// <param name="Number">Its place among all results of its solution.</param>
 /// <param name="Item">Its place among those that its command gives.</param>
 /// <param name="IsFinal">Whether its facts are in their order, and nothing else makes any.</param>
-/// <param name="Folds">What each core keeps of its rows with the same key, as <see cref="Parallel.Produce"/> numbers it, or zero.</param>
-[Fact(Combine.Any)] public readonly partial record struct ResultAlong(Ref<Partition> In, Time At, int Number, int Item, Ref<Node> Result, Landing Goes, bool IsFinal, int Folds);
+[Fact(Combine.Any)] public readonly partial record struct ResultAlong(Ref<Partition> In, Time At, int Number, int Item, Ref<Node> Result, Landing Goes, bool IsFinal);
 
 [Stage(
     Reads = [
@@ -151,18 +150,13 @@ public static class Carrying
         where part.Part.Kind == NodeKind.Result
         from output in part.Part.Second
         where output.Kind == NodeKind.WriteBytes && one.At.At == Times.Of(one.Solved.Number, part.Part.GivenIn ?? 0)
-        select new ResultAlong(one.In, one.At, part.Place, (int)part.Part.NumberInGroup, part.Part, Landing.Bytes, false, 0);
+        select new ResultAlong(one.In, one.At, part.Place, (int)part.Part.NumberInGroup, part.Part, Landing.Bytes, false);
 
     internal static bool IsAlways(Ref<Node>? condition) => condition is { } known && known.Kind == NodeKind.Const && known.Operator == 1;
 
-    static Landing PlaceOf(Ref<FactIn> fact, bool isOwn, Ref<Node> result, int folds) =>
+    static Landing PlaceOf(Ref<FactIn> fact, bool isOwn, Ref<Node> result) =>
         fact.IsDirect || (fact.HasPlaces && !(isOwn && fact.IsOfOneRule)) ? (isOwn && fact.IsOfOneRule ? Landing.OwnPlace : Landing.Place)
-        : isOwn && folds == 0 && IsAlways(result.First) ? Landing.Every : Landing.Next;
-
-    // Rows that are only added up are folded where they are made (CANOPY.md 8.4, tables exist only when needed): each core keeps one row
-    // for each key that it has met, as long as they are few, and so writes no column as long as the rows. So a rule that leaves none out
-    // puts them one after another and not each at the place of its row.
-    static int FoldsOf(Ref<Declared> table) => Routing.IsKeyedByValues(table) ? Routing.FoldOf(table) : 0;
+        : isOwn && IsAlways(result.First) ? Landing.Every : Landing.Next;
 
     [Rule]
     static Facts<ResultAlong> Made(Table<GoingAlong> all, Table<Inside> parts, Table<FactIn> facts, Table<Inside> columns) =>
@@ -174,10 +168,7 @@ public static class Carrying
         join fact in facts.Rows on new { one.In, Fact = table } equals new { fact.In, fact.Fact }
         join column in columns.Rows on new { Of = output, Place = 0 } equals new { column.Of, column.Place }
         let isOwn = one.Solved.RowOfAll == column.Part
-        let folds = FoldsOf(table)
-        let goes = PlaceOf(fact, isOwn, part.Part, folds)
-        select new ResultAlong(
-            one.In, one.At, part.Place, (int)part.Part.NumberInGroup, part.Part, goes, isOwn && fact.IsOfOneRule && table.Combine != Combining.Union, goes == Landing.Next ? folds : 0);
+        select new ResultAlong(one.In, one.At, part.Place, (int)part.Part.NumberInGroup, part.Part, PlaceOf(fact, isOwn, part.Part), isOwn && fact.IsOfOneRule && table.Combine != Combining.Union);
 
     // The command.
 
@@ -232,8 +223,6 @@ public static class Carrying
         1 => Hand.NewCount(),
         2 => new Handed(Giving.List, Labels.One(), Stored.Narrow, 0),
         3 => one.Goes == Landing.Bytes ? Hand.NewColumn(Stored.Text) : Hand.Number(-1),
-        // Only where it holds, so that a command without it is as before.
-        5 => one.Folds != 0 ? Hand.Number(one.Folds) : Hand.Nothing(),
         _ => one.Goes is Landing.Place or Landing.OwnPlace ? Hand.Count(Labels.One()) : one.Goes == Landing.Every ? Hand.Count(rows) : Hand.Number(-1),
     };
 
@@ -241,10 +230,8 @@ public static class Carrying
     static Facts<Argument> Results(Table<GoingAlong> all, Table<ResultAlong> results) =>
         from one in all.Rows
         join result in results.Rows on new { one.In, one.At } equals new { result.In, result.At }
-        from slot in one.In.Slots.Part(0, 6).Rows
-        let value = FieldOf(result, RowsThrough(one.Solved), slot.Number)
-        where value.Is != Giving.Nothing
-        select new Argument(one.In, one.At, Parameter.AlongResults, result.Item, slot.Number, 0, value, null);
+        from slot in one.In.Slots.Part(0, 5).Rows
+        select new Argument(one.In, one.At, Parameter.AlongResults, result.Item, slot.Number, 0, FieldOf(result, RowsThrough(one.Solved), slot.Number), null);
 
     [Rule]
     static Facts<Argument> Columns(Table<ResultAlong> results, Table<TableColumn> columns) =>

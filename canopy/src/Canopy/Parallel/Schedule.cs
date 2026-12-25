@@ -230,7 +230,7 @@ public sealed record Along(int Kernel, int Measure, int Rows, int[] Reads, int[]
 /// <param name="Rows">The row count, or the number of bytes.</param>
 /// <param name="Bytes">The column of the bytes it writes, or -1 if it makes rows.</param>
 /// <param name="Every">If there is one fact for each row of a table, that table's row count. Each fact is put where its row is. Otherwise -1.</param>
-public sealed record AlongResult(int Rows, int[] Columns, int Bytes, int Every, int Folds = 0);
+public sealed record AlongResult(int Rows, int[] Columns, int Bytes, int Every);
 
 /// <summary>
 /// Solves a tree from its roots down. From each row it climbs to the first one above that is solved, and solves everything
