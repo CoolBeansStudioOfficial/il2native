@@ -137,7 +137,7 @@ sealed class GpuRecording
 
     int FirstSlot => GpuState.FirstCount + schedule.Counts;
 
-    int TemporarySlots => FirstSlot + 2 * schedule.Columns.Length;
+    int TemporarySlots => Math.Max(FirstSlot + 2 * schedule.Columns.Length, bounds.SlotsFrom);
 
     int TemporaryCounts => TemporarySlots + 2 * MostTemporarySlots;
 
@@ -507,7 +507,7 @@ sealed class GpuRecording
             return flag;
         }).ToList();
         Flush();
-        foreach (var (push, flag) in pushes.Zip(flags)) Run(null, PushGroups(push), [int.MinValue | flag << 1], push.Kernel, group: 1);
+        foreach (var (push, flag) in pushes.Zip(flags)) Run(null, PushGroups(push), [int.MinValue, flag], push.Kernel, group: 1);
         Flush();
         foreach (var (push, flag) in pushes.Zip(flags))
         {
@@ -1469,7 +1469,7 @@ sealed class GpuRecording
                 var (first, second, more) = hubs[push];
                 var all = NewCount();
                 Add(Step.Add, all, groups, more);
-                for (var i = 0; i < push.Times; i++) Run(null, all, [(i & 1) | first << 1 | second << 16, .. numbers], push.Kernel, group: 1);
+                for (var i = 0; i < push.Times; i++) Run(null, all, [i & 1, first, second, .. numbers], push.Kernel, group: 1);
                 yield return default;
                 Add(Step.Hear, Rows(push.News), Slot(push.Changed));
                 Add(Step.Scale, Rows(push.Rounds), Rows(push.Rounds), 1, push.Times);
