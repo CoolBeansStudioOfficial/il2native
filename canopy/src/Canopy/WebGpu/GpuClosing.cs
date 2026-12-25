@@ -8,12 +8,12 @@ namespace Canopy.WebGpu;
 static class GpuClosing
 {
     /// <summary>
-    /// The least links, links for each place, and facts that there could be, for which rows of bits are taken. Each has its reason, and random programs vary all three.
-    /// Links: numbering the places goes over every end of every link, and by a sort if they are far apart, and there are kernels and a loop of their own. That cost 0.2 to
-    /// 0.6 ms on sparse graphs that were then left to lists, which fewer links take no longer than. For each place: lists take one step for each fact that a link passes
-    /// on, a row of bits one for each 32 starts whether they are there or not, so with few links the rows are mostly empty words and the lists short. The number is
-    /// CUDA's; where the two cross on WebGPU is not measured. Facts: on an RTX 4070 SUPER, 2026-12-25, rows of bits took 4.9 ms against the lists' 14 for 360,000 facts from
-    /// 60,000 links, and 4.6 against 8.2 for 640,000 from 4,100, fewer than on CUDA, whose lists need no rounds.
+    /// The least links, links for each place, and facts that there could be, for which rows of bits are taken, and random programs vary all three. Links: numbering the
+    /// places goes over every end of every link, and by a sort if they are far apart, and there are kernels and a loop of their own, which cost 0.2 to 0.6 ms on sparse
+    /// graphs that were then left to lists. For each place: lists take one step for each fact that a link passes on, a row of bits one for each 32 starts whether they are
+    /// there or not, so with few links the rows are mostly empty words and the lists short. Facts: bits for few facts save little. All three are on the safe side of where
+    /// the two cross on random graphs: on an RTX 4070 SUPER, 2026-12-25, bits were faster already with 8 links for each of 100 places (lists 4.3 ms, bits 3.6) and with 2 for
+    /// each of 1,000 (10.5 and 6.8). Graphs of other shapes near these numbers were not measured.
     /// </summary>
     public const int FewestLinks = 1 << 12, LinksForPlace = 4, FewestFacts = 1 << 18;
 
