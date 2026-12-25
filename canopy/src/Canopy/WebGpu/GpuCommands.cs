@@ -84,8 +84,11 @@ static class GpuCommands
             return i;
         }
 
+        // What a slot takes of the heap. It says its own size, and its place is as long as the next multiple of four.
+        fn rounded(size: u32) -> u32 { return add(size, 3u) & ~3u; }
+
         fn release(slot: u32) {
-            let size = state[slot + 1u];
+            let size = rounded(state[slot + 1u]);
             if (size == 0u) { return; }
             var i = find(slot);
             let count = held - 1u;
@@ -132,8 +135,9 @@ static class GpuCommands
         // Whether what is placed now may be left out.
         var<private> can_fail: bool;
         fn place(slot: u32, wanted: u32) {
-            // Kernels that read four words at a time need what has a place to begin at a multiple of four.
-            let size = add(wanted, 3u) & ~3u;
+            // Kernels that read four words at a time need what has a place to begin at a multiple of four. The slot says how long it
+            // was asked to be, which tables take as how many entries they have.
+            let size = rounded(wanted);
             state[slot] = 0u;
             state[slot + 1u] = 0u;
             if (size == 0u) { return; }
@@ -184,7 +188,7 @@ static class GpuCommands
             PLACES[own + 1u] = start;
             PLACES[own + 2u] = size;
             state[slot] = start;
-            state[slot + 1u] = size;
+            state[slot + 1u] = wanted;
             held = count + 1u;
             state[2] = used;
         }
