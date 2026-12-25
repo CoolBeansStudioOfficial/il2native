@@ -296,6 +296,8 @@ public static class Routing
         7 => run.Do == CommandKind.Emplace ? Hand.Flag(run.Form == KernelForm.CountingAndStoring) : run.Do == CommandKind.Produce ? Hand.Flag(IsSet(run)) : Hand.Nothing(),
         8 => run.Do != CommandKind.Produce ? Hand.Nothing() : IsClaimed(run) && run.For.GrownOf is { } fact ? Hand.Grown(fact.Number) : Hand.Number(-1),
         9 => run.Do != CommandKind.Produce ? Hand.Nothing() : IsClaimed(run) && run.For.GrownOf is { } grown ? Hand.KernelMade(Repeating.WordsAtFirst(grown)) : Hand.Number(-1),
+        // Said by its name, and only where it holds, so that a command without it is as before.
+        10 => run.Do == CommandKind.Produce ? Hand.Number(Folds(run)) : Hand.Nothing(),
         _ => Hand.Nothing(),
     };
 
@@ -313,10 +315,23 @@ public static class Routing
     static bool IsSet(Ref<Running> run) =>
         run.In.IsSolved && run.Makes == Purpose.Fact && (run.From.Kind == NodeKind.FactOf || (run.Route is { } route && route.LastOver is not null)) && run.For.Declared is { } fact && fact.Combine != Combining.Sum && run.At.Inside == 0;
 
+    /// <summary>
+    /// What each core keeps of the rows of a command with the same key, as <see cref="Parallel.Produce"/> numbers it. Rows of a Sum fact say
+    /// no more than their total, and those of a Min or Max fact no more than the smallest or largest, so only that need be kept (CANOPY.md
+    /// 8.4, tables exist only when needed). Whole numbers give the same in any order.
+    /// </summary>
+    static int Folds(Ref<Running> run) =>
+        run.In.IsSolved && run.Makes == Purpose.Fact && run.At.Inside == 0 && run.For.Declared is { } fact && fact.Nesting == 0 && fact.Limit == 0
+            && fact.Columns.Count == fact.Keys + 1 && fact.Columns.At(fact.Keys) is { } value && value.Type.Form == TypeForm.Primitive
+            ? fact.Combine == Combining.Sum && (value.Type.Primitive == Primitive.I64 || value.Type.Primitive == Primitive.U64) ? 1
+                : value.Type.Primitive != Primitive.I32 && value.Type.Primitive != Primitive.I64 ? 0
+                : fact.Combine == Combining.Min ? 2 : fact.Combine == Combining.Max ? 3 : 0
+            : 0;
+
     [Rule]
     static Facts<Argument> Given(Table<Running> runs) =>
         from run in runs.Rows
-        from slot in run.In.Slots.Part(0, 10).Rows
+        from slot in run.In.Slots.Part(0, 11).Rows
         let value = ArgumentOf(run, slot.Number)
         where value.Is != Giving.Nothing
         select new Argument(run.In, run.At, KernelOf(run.Do) + slot.Number, 0, 0, 0, value, null);
