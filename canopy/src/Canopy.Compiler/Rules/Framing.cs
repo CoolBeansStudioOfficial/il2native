@@ -97,6 +97,11 @@ public enum Role
 
     /// <summary>A column that has a name in a kernel, and one of which it is known how many values it has.</summary>
     Name, Size,
+
+    /// <summary>
+    /// What a kernel of the CPU asks the cache for before it works on some rows: where the rows of a lookup begin, and then where they are.
+    /// </summary>
+    Ahead,
 }
 
 /// <summary>
@@ -122,6 +127,9 @@ public enum Traits
 
     /// <summary>For a kernel: threads work with what others change, so all that it does with the heap is atomic.</summary>
     Atomic = 1024,
+
+    /// <summary>For a kernel of the CPU: it asks the cache for what rows ahead of it look up.</summary>
+    Asks = 4096,
 
     /// <summary>For the parts of rules on WebGPU: they are the first ones, some have others after them, and some give new facts.</summary>
     Gives = 2048,
@@ -237,6 +245,18 @@ public enum Filling
 
 /// <summary>That the body of a kernel has arrays or sums.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsPrepared(Ref<Filler> Kernel);
+
+/// <summary>The first line of a body of the CPU that does not compute a value from a row.</summary>
+[Fact(Combine.Min)] public readonly partial record struct FirstDoing(Ref<Filler> Body, Ref<Instruction> Line);
+
+/// <summary>The last line of the first lookup of a body, if all that comes before it may be done for rows ahead.</summary>
+[Fact(Combine.Min)] public readonly partial record struct AheadEnd(Ref<Filler> Body, Ref<Instruction> Line);
+
+/// <summary>The column of the rows that the first lookup of a body looks in.</summary>
+[Fact(Combine.Min)] public readonly partial record struct AheadMembers(Ref<Filler> Body, int Column);
+
+/// <summary>That a kernel asks ahead.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsAsking(Ref<Filler> Kernel);
 
 /// <summary>How many columns have names.</summary>
 [Fact(Combine.Sum)] public readonly partial record struct NameCount(Ref<Filler> In, int Count);
@@ -383,6 +403,63 @@ public static class Framing
         from kernel in one.Whole
         select new IsPrepared(kernel);
 
+    // The first lookup of a row whose key depends only on the row is asked for some rows ahead. So the processor waits for memory for many
+    // rows at once instead of one after another (Chen, Ailamaki, Gibbons and Mowry, ICDE 2004). A lookup that a test comes before is asked
+    // for the rows that pass the test.
+    static bool IsOfRow(Ref<Instruction> line) =>
+        line.Depth == 0 && line.Do is Act.Copy or Act.Load or Act.RowCount or Act.Choose or Act.Unary or Act.Binary or Act.Convert or Act.Word or Act.HasBit or Act.SkipUnless;
+
+    static bool Asks(Ref<Filler> kernel) => kernel.Role is Role.Stream or Role.Apply;
+
+    [Rule]
+    static Facts<FirstDoing> DoingFirst(Table<Filler> fillers) =>
+        from body in fillers.Rows
+        where body.Role == Role.Body && body.In.Target == Target.Cpu
+        from kernel in body.Whole
+        where Asks(kernel)
+        from line in body.Lines.Rows
+        where !IsOfRow(line)
+        select new FirstDoing(body, line);
+
+    [Rule]
+    static Facts<AheadEnd> EndOfAsked(Table<Filler> fillers) =>
+        from body in fillers.Rows
+        from first in body.FirstDoing
+        where first.Do == Act.Place && first.Depth == 0
+        from line in body.Lines.Rows
+        where line.Do == Act.EndOfCall && body.Lines.IndexOf(line) > body.Lines.IndexOf(first)
+        select new AheadEnd(body, line);
+
+    [Rule]
+    static Facts<AheadMembers> MembersOfAsked(Table<Filler> fillers) =>
+        from body in fillers.Rows
+        from first in body.FirstDoing
+        where first.Do == Act.Place
+        from line in body.Lines.Rows
+        where line.Do is Act.HasKey or Act.RowOf && line.A == first.A
+        select new AheadMembers(body, line.B);
+
+    [Rule]
+    static Facts<IsAsking> Asking(Table<Filler> fillers) =>
+        from body in fillers.Rows where body.AheadEnd is not null from kernel in body.Whole select new IsAsking(kernel);
+
+    [Rule]
+    static Facts<Repeated> AsksStarts(Table<Filler> fillers) =>
+        from body in fillers.Rows
+        where body.AheadEnd is not null
+        from first in body.FirstDoing
+        from kernel in body.Whole
+        select new Repeated(kernel, Role.Ahead, 0, body, 0, first.A, 0, 0, 0);
+
+    [Rule]
+    static Facts<Repeated> AsksMembers(Table<Filler> fillers) =>
+        from body in fillers.Rows
+        where body.AheadEnd is not null
+        from first in body.FirstDoing
+        from members in body.AheadMembers
+        from kernel in body.Whole
+        select new Repeated(kernel, Role.Ahead, 1, body, 0, first.A, members, 0, 0);
+
     static int Told(Ref<Filler> part) => If(true, Traits.Shared) | If(part.IsToldList, Traits.Follows) | If(part.B >= 0, Traits.Leads);
 
     // A part that stands for others is told where it goes on.
@@ -466,7 +543,7 @@ public static class Framing
 
     static int ValueIn(Repeated item, int field) => field switch { 0 => item.A, 1 => item.B, 2 => item.C, 3 => item.D, _ => ValueOf(item.Filler, field, item.Place) };
 
-    static long TraitsOf(Ref<Filler>? filler) => filler is { } one ? (long)(AllTraits(one) | If(one.IsPrepared, Traits.Prepares)) : 0;
+    static long TraitsOf(Ref<Filler>? filler) => filler is { } one ? (long)(AllTraits(one) | If(one.IsPrepared, Traits.Prepares) | If(one.IsAsking, Traits.Asks)) : 0;
 
     static bool IsThere(Ref<Spot> spot, long traits) => (traits & spot.Mask) == spot.Value;
 
