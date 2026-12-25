@@ -204,13 +204,13 @@ public static class Carrying
     [Rule]
     static Facts<Argument> ClassesOfTable(Table<GoingAlong> all, Table<ClassedBy> classed) =>
         from one in all.Rows
-        join by in classed on one.Solved equals by.Solved
+        join found in classed on one.Solved equals found.Solved
         select new Argument(one.In, one.At, Parameter.AlongClass, 0, 0, 0, Hand.NewColumn(Stored.Text), null);
 
     [Rule]
     static Facts<Argument> ClassKernel(Table<GoingAlong> all, Table<ClassedBy> classed) =>
         from one in all.Rows
-        join by in classed on one.Solved equals by.Solved
+        join found in classed on one.Solved equals found.Solved
         select new Argument(one.In, one.At, Parameter.AlongClassify, 0, 0, 0, Hand.Kernel(KernelForm.Classify, new Label(Parameter.AlongClassify, one.At.At, 0)), null);
 
     [Rule]
@@ -279,5 +279,5 @@ public static class Carrying
 
     [Rule]
     static Facts<Doing> Classified(Table<GoingAlong> all, Table<ClassedBy> classed) =>
-        from one in all.Rows join by in classed on one.Solved equals by.Solved select new Doing(one.In, new Label(Parameter.AlongClassify, one.At.At, 0), -1, Task.Carry, one.Solved, 0);
+        from one in all.Rows join found in classed on one.Solved equals found.Solved select new Doing(one.In, new Label(Parameter.AlongClassify, one.At.At, 0), -1, Task.Carry, one.Solved, 0);
 }

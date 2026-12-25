@@ -1,4 +1,6 @@
-﻿namespace Canopy.Compiler.Rules;
+﻿using Canopy.Compiler.Plan;
+
+namespace Canopy.Compiler.Rules;
 
 // Where the next value sees a row only through bools that depend on the row alone, of at most 8 of them, a kernel first writes what they say into a
 // byte for each row, and the table is for those classes. It is filled from a row of each class that there is.
@@ -36,10 +38,13 @@
 [Fact(Combine.Any)] public readonly partial record struct MadeOf(Ref<Node> State, Ref<Node> Node, Ref<Node> Part);
 
 /// <summary>What a parameter of a function that a step calls is given.</summary>
-[Fact(Combine.Any)] public readonly partial record struct GivenTo(Ref<Node> State, Ref<Node> Parameter, Ref<Node> Argument);
+[Fact(Combine.Any)] public readonly partial record struct PassedTo(Ref<Node> State, Ref<Node> Parameter, Ref<Node> Argument);
 
 /// <summary>That a value depends on the state before the row.</summary>
-[Fact(Combine.Any)] public readonly partial record struct Moves(Ref<Node> State, Ref<Node> Node);
+[Fact(Combine.Union)] public readonly partial record struct Moves(Ref<Node> State, Ref<Node> Node);
+
+/// <summary>That a value is a bool.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsTruth(Ref<Node> Node);
 
 /// <summary>A bool that depends on the row alone and that a value of the state is made of: the classes of rows are what these say.</summary>
 [Fact(Combine.Any)] public readonly partial record struct Cut(Ref<Node> State, Ref<Node> Node);
@@ -96,7 +101,7 @@ static class Machines
 }
 
 /// <summary>Follows the next value of a state into the functions that it calls, and finds what of it depends on the state.</summary>
-[Stage(Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(SolutionStates)], Rules = [typeof(Stepping)])]
+[Stage(Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(SolutionStates)], Rules = [typeof(StepFollowing)])]
 public static class StepFinding
 {
     static bool IsStatement(NodeKind kind) => kind is NodeKind.Assign or NodeKind.If or NodeKind.Loop or NodeKind.Break or NodeKind.Continue;
@@ -117,7 +122,7 @@ public static class StepFinding
 }
 
 [Repeat(BoundedBy = "how deep expressions and calls are")]
-static class Stepping
+static class StepFollowing
 {
     [Rule]
     static Facts<InStep> Whole(Table<SolutionStates> all, Table<Inside> parts, Table<Inside> nexts) =>
@@ -157,16 +162,16 @@ static class Stepping
     [Rule] static Facts<InStep> Further(Table<MadeOf> all) => from one in all select new InStep(one.State, one.Part);
 
     [Rule]
-    static Facts<GivenTo> Arguments(Table<InStep> all, Table<Owner> owners, Table<Inside> arguments, Table<Inside> parameters) =>
+    static Facts<PassedTo> Arguments(Table<InStep> all, Table<Owner> owners, Table<Inside> arguments, Table<Inside> parameters) =>
         from one in all
         where one.Node.Kind == NodeKind.Call
         join argument in arguments.Rows on one.Node equals argument.Of
         join function in owners.Rows on new { one.Node.Name, one.Node.Owner.In, Kind = OwnerKind.Function } equals new { function.Name, function.In, function.Kind }
         join parameter in parameters.Rows on new { Of = function.Root, argument.Place, Kind = NodeKind.Local } equals new { parameter.Of, parameter.Place, parameter.Part.Kind }
-        select new GivenTo(one.State, parameter.Part, argument.Part);
+        select new PassedTo(one.State, parameter.Part, argument.Part);
 
     [Rule]
-    static Facts<MadeOf> ByParameter(Table<GivenTo> all, Table<InStep> steps) =>
+    static Facts<MadeOf> ByParameter(Table<PassedTo> all, Table<InStep> steps) =>
         from one in all
         join step in steps on new { one.State, Node = one.Parameter } equals new { step.State, step.Node }
         select new MadeOf(one.State, one.Parameter, one.Argument);
@@ -182,25 +187,27 @@ static class Stepping
 }
 
 /// <summary>Finds the classes of rows that the next value of a state can tell apart.</summary>
-[Stage(Reads = [typeof(Node), typeof(SolutionStates), typeof(Inside), typeof(InStep), typeof(MadeOf), typeof(Moves), typeof(NotSimple), typeof(GivenTo), typeof(Owner)])]
+[Stage(Reads = [typeof(Node), typeof(SolutionStates), typeof(Inside), typeof(InStep), typeof(MadeOf), typeof(Moves), typeof(NotSimple), typeof(PassedTo), typeof(Owner), typeof(Typed)])]
 public static class Cutting
 {
-    static bool IsBool(Ref<Typed>? type) => type is { } t && t.Form == TypeForm.Primitive && t.Primitive == Primitive.Bool;
-
     static bool IsPlain(NodeKind kind) =>
         kind is NodeKind.Local or NodeKind.Const or NodeKind.Unary or NodeKind.Binary or NodeKind.Convert or NodeKind.Choose or NodeKind.HasValue
             or NodeKind.ValueOf or NodeKind.Some or NodeKind.None or NodeKind.Call or NodeKind.Items or NodeKind.Append or NodeKind.Absent;
 
     [Rule]
+    static Facts<IsTruth> Truths(Table<Node> nodes) =>
+        from node in nodes.Rows from type in node.Type where type.Form == TypeForm.Primitive && type.Primitive == Primitive.Bool select new IsTruth(node);
+
+    [Rule]
     static Facts<Cut> Found(Table<MadeOf> all) =>
         from one in all
-        where one.State.Moves.Contains(one.Node) && !one.State.Moves.Contains(one.Part) && one.Part.Kind != NodeKind.Const && IsBool(one.Part.Type)
+        where one.State.Moves.Contains(one.Node) && !one.State.Moves.Contains(one.Part) && one.Part.Kind != NodeKind.Const && one.Part.IsTruth
         select new Cut(one.State, one.Part);
 
     [Rule]
     static Facts<Refused> Unseen(Table<MadeOf> all) =>
         from one in all
-        where one.State.Moves.Contains(one.Node) && !one.State.Moves.Contains(one.Part) && one.Part.Kind != NodeKind.Const && !IsBool(one.Part.Type)
+        where one.State.Moves.Contains(one.Node) && !one.State.Moves.Contains(one.Part) && one.Part.Kind != NodeKind.Const && !one.Part.IsTruth
         select new Refused(one.State);
 
     [Rule]
@@ -216,7 +223,7 @@ public static class Cutting
 
     // A parameter has one value in the kernel that finds the classes.
     [Rule]
-    static Facts<Refused> Twice(Table<GivenTo> all, Table<GivenTo> others) =>
+    static Facts<Refused> Twice(Table<PassedTo> all, Table<PassedTo> others) =>
         from one in all
         join other in others on new { one.State, one.Parameter } equals new { other.State, other.Parameter }
         where one.Argument != other.Argument

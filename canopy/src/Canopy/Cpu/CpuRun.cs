@@ -1020,7 +1020,7 @@ partial class CpuRun
 
         // With classes of rows, a kernel says which each is, and the table is filled from the first row of each class that there is. Without
         // them the classes are the bytes of a column, and it is filled from a column that has every byte once.
-        object held;
+        Array held;
         int[] of;
         if (along.Classify >= 0)
         {
