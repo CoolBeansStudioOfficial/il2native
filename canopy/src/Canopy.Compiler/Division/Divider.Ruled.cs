@@ -164,6 +164,7 @@ sealed partial class Divider
         if (isAtOnce) PlaceFlow(step);
         foreach (var command in step.Commands.Where(c => c is { Do: CommandKind.Merge, At.Inside: 0 } && step.Arguments[c.At].Any(a => a.Value.Is == Giving.Grown))) PlaceGrown(step.Arguments[command.At].ToLookup(a => a.As));
         var storing = new Dictionary<Label, KernelReads>();
+        var made = new Dictionary<Label, int>();
         var storingAt = new Dictionary<Label, int>();
         var (all, one, loops) = (commands, rule, new Dictionary<int, List<MadeCommand>>());
         foreach (var (command, part) in step.Commands.SelectMany(PartsOf))
@@ -179,6 +180,9 @@ sealed partial class Divider
 
             // What all kernels of a command read has to be known first.
             var kernelsOf = step.Arguments[command.At].Where(a => a.Value.Is == Giving.Kernel).ToDictionary(a => (a.As, a.Item, a.Field), a => Kernel(command, a.Value, part, ref reads));
+            foreach (var argument in step.Arguments[command.At])
+                if (argument.Value.Is == Giving.Kernel)
+                    made.TryAdd(argument.Value.Label, kernelsOf[(argument.As, argument.Item, argument.Field)]);
             foreach (var argument in step.Arguments[command.At])
             {
                 var (value, place) = (argument.Value, (int)argument.As % 32);
@@ -200,6 +204,7 @@ sealed partial class Divider
                     Giving.False => false,
                     Giving.Null => null,
                     Giving.Kernel => kernelsOf[(argument.As, argument.Item, argument.Field)],
+                    Giving.KernelMade => made[value.Label],
                     Giving.States => ValuesOf((Solved)divided.Bodies[(partition, new(Parameter.AlongKernel, command.At.At, 0))].Single().Node),
                     Giving.Rounds => (Parallel.Rounds)value.Number,
                     Giving.Combine => (Parallel.GrownCombine)value.Number,
