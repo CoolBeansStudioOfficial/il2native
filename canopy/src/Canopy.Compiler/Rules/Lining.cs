@@ -78,7 +78,7 @@ public enum LineRank { Value, Effect, Choice, Result }
     Reads = [
         typeof(Slot), typeof(Digits), typeof(SaidBody), typeof(SaidBlock), typeof(SaidEffect), typeof(Body), typeof(Block), typeof(Effect), typeof(Holds), typeof(Listing), typeof(HasTurns), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
         typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(SaidSetting), typeof(Setting),
-        typeof(Deed), typeof(Takes), typeof(Given), typeof(Effort), typeof(IsFlat), typeof(Zone), typeof(ZoneOf), typeof(AllOf), typeof(FirstOf), typeof(SecondOf), typeof(Home), typeof(Outer), typeof(Above), typeof(IsWanted),
+        typeof(Deed), typeof(Takes), typeof(Given), typeof(Effort), typeof(Zone), typeof(ZoneOf), typeof(AllOf), typeof(FirstOf), typeof(SecondOf), typeof(Home), typeof(Outer), typeof(Above), typeof(IsWanted),
         typeof(Due), typeof(Site), typeof(IsCovered), typeof(IsSiteCovered), typeof(IsShared), typeof(Seen), typeof(SeenSite), typeof(IsRemembered), typeof(Memory), typeof(IsBranching), typeof(IsSingle)],
     Rules = [typeof(Nesting), typeof(AreasIn)])]
 public static class Lining

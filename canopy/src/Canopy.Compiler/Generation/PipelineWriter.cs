@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Reading;
@@ -56,8 +56,9 @@ static class PipelineWriter
         var plans = program.Pipelines.Select(p =>
         {
             Pipeline? forCards = null;
-            var solved = isMerged ? Solving.Solver.Solve(p.Plan, out forCards) : null;
-            return (p.Plan, Solved: solved, ForCards: hasCards ? forCards : null, Depth: DepthOf(p));
+            var plan = Solving.Chains.Apply(p.Plan);
+            var solved = isMerged ? Solving.Solver.Solve(plan, out forCards) : null;
+            return (Plan: plan, Solved: solved, ForCards: hasCards ? forCards : null, Depth: DepthOf(p));
         }).ToList();
         var byRules = new PlanDivision(
             [.. plans.SelectMany(p => new[] { (p.Plan, false), (p.Solved!, true), (p.ForCards!, true) }.Where(one => one.Item1 is not null))], isMerged, hasCards);
