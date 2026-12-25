@@ -109,7 +109,8 @@ partial class CpuRun
         public int Start = -1, Left;
     }
 
-    Grouped? grouped;
+    /// <summary>By the order that they are instead of. The sorts of several tables may all come before what wants their groups.</summary>
+    readonly Dictionary<int, Grouped> grouped = [];
 
     bool AreNone(int[] rows)
     {
@@ -300,20 +301,20 @@ partial class CpuRun
             case Sort sort:
                 if (!ByTable(sort)) Execute(sort);
                 break;
-            case Divide divide when grouped is { } found && divide.Order == found.Order:
+            case Divide divide when grouped.TryGetValue(divide.Order, out var found):
                 (found.Start, counts[divide.Groups]) = (divide.Start, found.Firsts.Length);
                 break;
             case Divide divide: Execute(divide); break;
-            case Pick pick when grouped is { } found && pick.Order == found.Order && pick.Start == found.Start:
+            case Pick pick when grouped.TryGetValue(pick.Order, out var found) && pick.Start == found.Start:
                 if (pick.Last) Best(pick.Row, [], true, found);
                 else found.Firsts.CopyTo(NewNarrow(pick.Row, found.Firsts.Length), 0);
                 Used(found);
                 break;
-            case PickBest best when grouped is { } found && best.Order == found.Order && best.Start == found.Start:
+            case PickBest best when grouped.TryGetValue(best.Order, out var found) && best.Start == found.Start:
                 Best(best.Row, [.. best.Words.Select(columns.Narrow)], best.Last, found);
                 Used(found);
                 break;
-            case GroupTotal total when grouped is { } found && total.Order == found.Order && total.Start == found.Start:
+            case GroupTotal total when grouped.TryGetValue(total.Order, out var found) && total.Start == found.Start:
                 Total(total, found);
                 Used(found);
                 break;
@@ -1693,8 +1694,7 @@ partial class CpuRun
     bool ByTable(Sort sort)
     {
         Forget();
-        if (grouped is { } left) Return(left.Ids);
-        grouped = null;
+        if (grouped.Remove(sort.Order, out var left)) Return(left.Ids);
         if (!groupable.TryGetValue(sort, out var found)) groupable[sort] = found = Grouping.PartsOf(list, sort, lasts: true);
         var rows = counts[sort.Rows];
         if (found is not var (_, parts) || rows < Hashing.LeastRows) return false;
@@ -1706,7 +1706,7 @@ partial class CpuRun
             return false;
         }
 
-        grouped = new(sort.Order, sort.Rows, ids, firsts) { Left = parts.Count };
+        grouped[sort.Order] = new(sort.Order, sort.Rows, ids, firsts) { Left = parts.Count };
         return true;
     }
 
@@ -1714,7 +1714,7 @@ partial class CpuRun
     {
         if (--found.Left > 0) return;
         Return(found.Ids);
-        grouped = null;
+        grouped.Remove(found.Order);
     }
 
     /// <summary>Each core has totals of its own where there are few groups, and otherwise all add to the same ones.</summary>

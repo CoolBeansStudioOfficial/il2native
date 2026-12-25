@@ -177,16 +177,16 @@ public sealed class RunResult<O> where O : class
     public long MemoryNeeded { get; }
 
     /// <summary>
+    /// Set with <see cref="RunStatus.NeedsMoreRoom"/> when this device can never hold the run, whatever the host allows. Running it
+    /// again there is of no use.
+    /// </summary>
+    public bool IsBeyondDevice { get; internal init; }
+
+    /// <summary>
     /// The time from the first step to the last, without moving inputs and outputs. Zero if the device cannot tell, and on WebGPU
     /// without <see cref="RunOptions.TimeRules"/>.
     /// </summary>
     public TimeSpan Computation { get; internal init; }
-
-    /// <summary>
-    /// How often the work was given to the device before this result was there: more than once if a guess of the memory or the rounds
-    /// was too small, or the outputs were larger than what comes back with the run. Nobody can know the size of an answer before it.
-    /// </summary>
-    public int Submissions { get; internal init; } = 1;
 
     /// <summary>
     /// How long kernels were translated for the device before this run could use them. Zero once they are, and on processors.

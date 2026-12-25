@@ -1,3 +1,4 @@
+using Canopy.Parallel;
 using System.Runtime.InteropServices;
 
 namespace Canopy.WebGpu;
@@ -130,14 +131,17 @@ public sealed class WebGpuLibrary : IDisposable
     /// <summary>Is called before each wait, so that a test can let one fail.</summary>
     internal Action? BeforeWait { get; set; }
 
+    /// <summary>For tests: every wait ends as that for a device that is gone.</summary>
+    internal bool FailsWaits { get; set; }
+
     internal unsafe void Wait(ulong future)
     {
         BeforeWait?.Invoke();
         var info = new Native.FutureWaitInfo { Future = future };
-        var status = native.InstanceWaitAny(instance, 1, &info, waitsInPlace ? ulong.MaxValue : 0);
-        for (var spin = new SpinWait(); !waitsInPlace && (status == Native.TimedOut || (status == Native.Success && info.Completed == 0)); spin.SpinOnce())
+        var status = FailsWaits ? Native.TimedOut : native.InstanceWaitAny(instance, 1, &info, waitsInPlace ? ulong.MaxValue : 0);
+        for (var spin = new SpinWait(); !waitsInPlace && !FailsWaits && (status == Native.TimedOut || (status == Native.Success && info.Completed == 0)); spin.SpinOnce())
             status = native.InstanceWaitAny(instance, 1, &info, 0);
-        if (status != Native.Success || info.Completed == 0) throw new InvalidOperationException($"WebGPU could not wait for its device (status {status}).");
+        if (status != Native.Success || info.Completed == 0) throw new DeviceLostException($"WebGPU could not wait for its device (status {status}).");
     }
 
     public unsafe void Dispose()

@@ -56,7 +56,9 @@ sealed partial class CudaKernels
 
         var writers = parts.ConvertAll(p => recorder.Record(w => p.Stage.Body(w, [.. Enumerable.Range(0, p.Number).Select(m => w.Named($"g{m}", Primitive.I32))])));
         List<List<KernelWriter>> indexes = [.. facts.Select(f => f.Indexes.ConvertAll(index => recorder.Record(w => [w.StoreKey(index.Columns, index.Words(w))])))];
-        return kernels.Add(Flow, [.. writers, .. indexes.SelectMany(i => i)], given);
+        // The column that leads on along a list is named by the frame, not by a line of a part, so it is said here: see AddAdvance for WebGPU.
+        var reads = kernels.Add(Flow, [.. writers, .. indexes.SelectMany(i => i)], given);
+        return reads with { Columns = reads.Columns.With(uses.SelectMany(u => u).Select(stage => stage.Next).Where(c => c >= 0)) };
 
         Fill Flow()
         {
