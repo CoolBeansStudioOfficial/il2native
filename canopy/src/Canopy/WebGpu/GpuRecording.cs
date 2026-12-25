@@ -396,14 +396,25 @@ sealed class GpuRecording
 
     /// <summary>Room for what the workgroups of a kernel that does it all in one pass say, zero at first. It is free to use after a pause.</summary>
     /// <param name="words">How many words say a total.</param>
-    int Said(int rows, int words)
+    Saying Said(int rows, int words)
     {
-        var (said, count, blocks) = (NewSlot(), NewCount(), NewCount());
+        var (total, two, count, blocks) = (NewSlot(), NewCount(), NewCount(), NewCount());
         Add(Step.Divide, blocks, rows, GpuCommands.RowsAtOnce);
         Add(Step.Scale, count, blocks, words, words);
-        Place(said, count);
-        Run(GpuCommands.Fill, count, [count, said, 0]);
-        return said;
+        Add(Step.Scale, two, Rows(Schedule.One), 2);
+        Place(total, two);
+        Run(GpuCommands.Fill, two, [two, total, 0]);
+        return new(total, count);
+    }
+
+    /// <summary>A place for the total of all rows, in its second word, and where the state says how much workgroups say.</summary>
+    readonly record struct Saying(int Total, int Words);
+
+    /// <summary>Adds a kernel that does it all in one pass, after what its workgroups say has been cleared.</summary>
+    void RunAtOnce(Saying said, string command, int rows, int[] numbers, int least = 0)
+    {
+        Run(GpuCommands.ClearSaid, said.Words, [said.Words]);
+        Run(command, rows, numbers, group: GpuCommands.RowsAtOnce, least: least);
     }
 
     /// <summary>Writes the totals of a column of small numbers before each row into the places, one entry more than there are rows.</summary>
@@ -417,8 +428,8 @@ sealed class GpuRecording
 
         var said = Said(rows, 2);
         yield return default;
-        Run(GpuCommands.TotalsAtOnce, rows, [rows, source, said, places], group: GpuCommands.RowsAtOnce, least: 1);
-        finished.Add(said);
+        RunAtOnce(said, GpuCommands.TotalsAtOnce, rows, [rows, source, said.Total, places], least: 1);
+        finished.Add(said.Total);
     }
 
     /// <summary>A new place for those totals.</summary>
@@ -721,23 +732,27 @@ sealed class GpuRecording
     {
         rule = collapse.Rule;
         Flush();
-        var (links, rows) = (Rows(collapse.Links), Rows(collapse.Rows));
-        var (from, to, group) = (Slot(collapse.From), Slot(collapse.To), Slot(collapse.Group));
-        if (collapse.IsEitherWay)
+        CollapseSlots(Slot(collapse.From), Slot(collapse.To), Rows(collapse.Links), Rows(collapse.Rows), Slot(collapse.Group), collapse.IsEitherWay);
+        rule = -1;
+    }
+
+    /// <summary>Records a <see cref="Canopy.Parallel.Collapse"/> of links and groups in places of the state.</summary>
+    void CollapseSlots(int from, int to, int links, int rows, int group, bool isEitherWay)
+    {
+        if (isEitherWay)
         {
-            PlaceColumn(collapse.Group, rows);
+            Place(group, rows);
             Run(GpuCommands.Number, rows, [rows, group]);
             Run(GpuComponents.Unite, links, [links, from, to, rows, group]);
             Run(GpuComponents.Shorten, rows, [rows, group]);
             Run(GpuComponents.United, rows, [rows, group]);
             Flush();
-            rule = -1;
             return;
         }
 
         var (above, below, mates, flags, left, next, changed) = (NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot());
         var (count, ends, vertices) = (NewCount(), NewCount(), NewCount());
-        PlaceColumn(collapse.Group, rows);
+        Place(group, rows);
         foreach (var slot in new[] { above, below, mates }) Place(slot, rows);
         foreach (var slot in new[] { flags, left, next }) Place(slot, links);
         Place(changed, Rows(Schedule.One));
@@ -807,7 +822,6 @@ sealed class GpuRecording
         Run(GpuComponents.Name, rows, [rows, group, lowest]);
         finished.AddRange([above, below, mates, flags, left, next, changed, outFrom, outTo]);
         Flush();
-        rule = -1;
 
         // Takes out rows that are in no group with others, because nothing leads to them or they lead nowhere. Whoever has one link in or out follows it, over doubling distances. So
         // whole chains go at once, and a tree of them in a few times.
@@ -858,6 +872,7 @@ sealed class GpuRecording
     {
         rule = advance.Rule;
         Flush();
+        if (advance.Closure.Length > 0) Close(advance);
         var (one, facts, sources, stride) = (Rows(Schedule.One), advance.Facts, advance.Uses.Length, advance.RecordWords);
         var (before, first, rows) = (NewCounts(sources + 1), NewCounts(sources), NewCounts(sources));
 
@@ -1065,6 +1080,250 @@ sealed class GpuRecording
                 Add(Step.Add, total, total, made + 2);
                 list.Add((column, spare, how, made));
             }
+        }
+    }
+
+    /// <summary>
+    /// Records a closure as rows of bits, if there is room for them and they do not cost too much, as <c>CudaRecording.Close</c> does it. Then what was found before
+    /// counts as nothing, so that the rounds find nothing.
+    /// </summary>
+    void Close(Advance advance)
+    {
+        var closure = advance.Closure;
+        var (isKeptFirst, allBefore, allLinks) = (closure[0] == 0, Rows(advance.Facts[0].Candidates), Rows(closure[4]));
+        var (starts, ends, from, to) = (Slot(closure[2]), Slot(closure[3]), Slot(closure[5]), Slot(closure[6]));
+        var (one, zero, fewest) = (Rows(Schedule.One), NewCount(), NewCount());
+        Add(Step.Subtract, zero, one, one);
+
+        // With few links the lists are done before rows of bits are set up, so nothing is numbered then.
+        var (links, before) = (NewCount(), NewCount());
+        Add(Step.Scale, fewest, one, 0, bounds.CloseLinks);
+        Add(Step.IfAtMost, links, fewest, allLinks, allLinks);
+        Add(Step.IfAtMost, before, fewest, allLinks, allBefore);
+        var quarter = NewCount();
+        Add(Step.Divide, quarter, links, Math.Max(bounds.CloseLinksForPlace, 1));
+        var (startCount, startValues, starting) = Numbered(before, closure[7], (before, starts));
+        var (placeCount, placeValues, placed) = Numbered(quarter, closure[8], (links, from), (links, to), (before, ends));
+
+        // Now that starts and places are counted, rows of bits are taken or not. Without them there is nothing to do from here on.
+        var (verdict, isChosen) = (NewSlot(), NewCount());
+        Place(verdict, one);
+        Run(GpuClosing.Choose, one, [one, placeCount, startCount, links, before, Allowed, isKeptFirst ? 1 : 0, bounds.CloseFacts, verdict, bounds.CloseLinksForPlace]);
+        Flush();
+        Add(Step.Hear, isChosen, verdict, 0);
+        (links, before, placeCount, startCount) = (Chosen(links), Chosen(before), Chosen(placeCount), Chosen(startCount));
+        int Chosen(int count)
+        {
+            var chosen = NewCount();
+            Add(Step.IfAtMost, chosen, one, isChosen, count);
+            return chosen;
+        }
+
+        finished.Add(verdict);
+        Flush();
+
+        // Places that lead to each other are one node.
+        var (group, groups) = (NewSlot(), NewCount());
+        CollapseSlots(placed[0], placed[1], links, placeCount, group, false);
+        Flush();
+        var (heads, numbered, groupOf) = (NewSlot(), PlaceTotals(placeCount), NewSlot());
+        Place(heads, placeCount);
+        Run(GpuClosing.Firsts, placeCount, [placeCount, group, heads]);
+        foreach (var _ in Totals(heads, placeCount, numbered)) Flush();
+        Flush();
+        Add(Step.Read, groups, numbered, placeCount);
+        Place(groupOf, placeCount);
+        Run(GpuCommands.Take, placeCount, [placeCount, group, 1, numbered, groupOf, 1]);
+        Flush();
+        finished.AddRange([group, heads, numbered]);
+        List<int> Grouped(params (int Rows, int Places)[] all) => all.Select(a =>
+        {
+            var result = NewSlot();
+            Place(result, a.Rows);
+            Run(GpuCommands.Take, a.Rows, [a.Rows, a.Places, 1, groupOf, result, 1]);
+            return result;
+        }).ToList();
+        var ofGroups = Grouped((links, placed[0]), (links, placed[1]), (before, placed[2]));
+        Flush();
+
+        // Whoever begins with a value of the first column needs others. If that is a place, it can be reached from the starts of all before it. If it is a start, that is a node of
+        // its own, which leads where its places do.
+        var (nodes, all) = (NewCount(), NewCount());
+        var (needs, needed, items) = (NewSlot(), NewSlot(), NewSlot());
+        Add(Step.Add, nodes, groups, isKeptFirst ? startCount : zero);
+        Add(Step.Add, all, links, isKeptFirst ? before : zero);
+        Place(needs, all);
+        Place(needed, all);
+        Copy(links, ofGroups[isKeptFirst ? 0 : 1], needs, zero, zero);
+        Copy(links, ofGroups[isKeptFirst ? 1 : 0], needed, zero, zero);
+        if (isKeptFirst)
+        {
+            Copy(before, starting[0], needs, links, groups);
+            Copy(before, ofGroups[2], needed, links, zero);
+            Place(items, startCount);
+            Run(GpuClosing.Count, startCount, [startCount, groups, items]);
+        }
+        else
+        {
+            Place(items, placeCount);
+            Copy(placeCount, groupOf, items, zero, zero);
+        }
+
+        // Which bits are there at first: each place itself, or the starts that were found with it.
+        var (own, ownNode, ownBit) = (isKeptFirst ? placeCount : before, NewSlot(), NewSlot());
+        Place(ownNode, own);
+        Place(ownBit, own);
+        Copy(own, isKeptFirst ? groupOf : ofGroups[2], ownNode, zero, zero);
+        if (isKeptFirst) Run(GpuClosing.Count, own, [own, zero, ownBit]);
+        else Copy(own, starting[0], ownBit, zero, zero);
+        var (itemCount, itemValues, bitCount, bitValues) = isKeptFirst ? (startCount, startValues, placeCount, placeValues) : (placeCount, placeValues, startCount, startValues);
+        var (planned, words, whole, used, began, some, parts, isUsed) = (NewSlot(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
+        Place(planned, Scaled(one, 7));
+        Run(GpuClosing.Plan, one, [one, nodes, bitCount, all, itemCount, own, Allowed, planned]);
+        Flush();
+        foreach (var (count, word) in new[] { words, whole, used, began, some, parts, isUsed }.Select((c, i) => (c, i))) Add(Step.Hear, count, planned, word);
+        finished.AddRange([.. ofGroups, .. placed, .. starting, groupOf, planned]);
+        Flush();
+
+        // The links between different nodes, in both directions.
+        var (between, left, kept) = (NewSlot(), NewSlot(), NewCount());
+        Place(between, some);
+        Run(GpuComponents.Exists, some, [some, needed, needs, used, between]);
+        var places = PlacesOf(between, some, out var blocks);
+        Flush();
+        Add(Step.Read, kept, places, blocks);
+        Place(left, some);
+        RunPlaced(GpuCommands.Keep, some, [some, between, places, left]);
+        var (outs, ins, outStart, inStart, outTo, inFrom, unused, unused2) = (NewSlot(), NewSlot(), PlaceTotals(used), PlaceTotals(used), NewSlot(), NewSlot(), NewSlot(), NewSlot());
+        foreach (var slot in new[] { outs, ins })
+        {
+            Place(slot, used);
+            Run(GpuCommands.Fill, used, [used, slot, 0]);
+        }
+
+        Flush();
+        Run(GpuComponents.CountOut, kept, [kept, left, needed, outs]);
+        Run(GpuComponents.CountOut, kept, [kept, left, needs, ins]);
+        Flush();
+        Total(outs, 0, used, outStart, isWide: false);
+        Total(ins, 0, used, inStart, isWide: false);
+        foreach (var slot in new[] { outTo, inFrom, unused, unused2 }) Place(slot, kept);
+        Flush();
+        Run(GpuComponents.PlaceOut, kept, [kept, left, needed, needs, outs, outStart, unused, outTo]);
+        Run(GpuComponents.PlaceOut, kept, [kept, left, needs, needed, ins, inStart, unused2, inFrom]);
+        finished.AddRange([between, left, places, outs, ins, needs, needed, unused, unused2]);
+        Flush();
+
+        var (bits, gone, queue, counter, stamps) = (NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot());
+        var (single, twice) = (Scaled(one, 1), Scaled(used, 2));
+        foreach (var (slot, rows) in new[] { (bits, whole), (gone, used), (counter, single), (stamps, twice) })
+        {
+            Place(slot, rows);
+            Run(GpuCommands.Fill, rows, [rows, slot, 0]);
+        }
+
+        Place(queue, used);
+        Flush();
+        Run(GpuClosing.Begin, began, [began, ownNode, ownBit, words, bits]);
+        Run(GpuClosing.Ready, used, [used, inStart, queue, counter]);
+        Flush();
+
+        // Level by level, as far as a workgroup does not go on by itself.
+        var (start, end, size, round) = (NewCount(), NewCount(), NewCount(), NewCount());
+        Add(Step.Subtract, end, one, one);
+        Add(Step.Subtract, round, one, one);
+        Flush();
+        isInLoop = true;
+        var first = steps.Count;
+        Add(Step.Scale, start, end, 1);
+        Add(Step.Read, end, counter, zero);
+        Add(Step.Subtract, size, end, start);
+        Add(Step.Add, round, round, one);
+        Add(Step.Break, size);
+        Run(GpuClosing.Walk, size, [size, queue, start, words, inStart, inFrom, outStart, outTo, gone, queue, counter, bits, stamps, round, used], group: 1);
+        Repeat(first, RoundsHere(), 1);
+
+        // How many facts each part of a row gives, and where they go.
+        var (counted, begins, found) = (NewSlot(), PlaceTotals(parts), Rows(closure[9]));
+        Place(counted, parts);
+        Run(GpuClosing.CountBits, parts, [parts, words, items, bits, counted]);
+        foreach (var _ in Totals(counted, parts, begins)) Flush();
+        Flush();
+        Add(Step.Read, found, begins, parts);
+        PlaceColumn(closure[10], found);
+        PlaceColumn(closure[11], found);
+        Run(GpuClosing.Give, parts, [parts, words, items, bits, begins, itemValues, bitValues, Slot(closure[10]), Slot(closure[11])]);
+        Flush();
+        finished.AddRange([ownNode, ownBit, outStart, inStart, outTo, inFrom, gone, queue, counter, stamps, counted, begins, bits, items, startValues, placeValues]);
+        Add(Step.IfNot, allBefore, allBefore, isUsed);
+        Flush();
+
+        void Copy(int rows, int source, int target, int targetFrom, int add) => Run(GpuClosing.Copy, rows, [rows, source, zero, target, targetFrom, add]);
+
+        // Every value of some columns gets a number, in the order of the values: its distance to the least one, if there are at most as many such numbers as the limit says, and
+        // otherwise its place among the values that there are. Gives how many numbers there are, the value of each, and the numbers of each column.
+        (int Count, int Values, List<int> Numbers) Numbered(int limit, int isSigned, params (int Rows, int Values)[] columns)
+        {
+            var (bounds_, decided, isDirect, range, total) = (NewSlot(), NewSlot(), NewCount(), NewCount(), NewCount());
+            var (two, three) = (Scaled(one, 2), Scaled(one, 3));
+            Place(bounds_, two);
+            Place(decided, three);
+            Run(GpuCommands.Fill, two, [two, bounds_, 0]);
+            Flush();
+            foreach (var (rows, column) in columns) Run(GpuClosing.Range, rows, [rows, column, isSigned, bounds_]);
+            Flush();
+            Run(GpuClosing.Decide, one, [one, bounds_, limit, decided]);
+            Flush();
+            Add(Step.Hear, isDirect, decided, 0);
+            Add(Step.Hear, range, decided, 1);
+            Add(Step.Scale, total, zero, 1);
+            var (offsets, sorted) = (new List<int>(), new List<int>());
+            var numbers = new List<int>();
+            foreach (var (rows, _) in columns)
+            {
+                var (offset, mine, next) = (total, NewCount(), NewCount());
+                Add(Step.IfNot, mine, rows, isDirect);
+                Add(Step.Add, next, total, mine);
+                offsets.Add(offset);
+                sorted.Add(mine);
+                total = next;
+                numbers.Add(NewSlot());
+                Place(numbers[^1], rows);
+            }
+
+            var all = NewSlot();
+            Place(all, total);
+            for (var i = 0; i < columns.Length; i++)
+            {
+                var (rows, column) = columns[i];
+                var direct = NewCount();
+                Add(Step.IfNot, direct, rows, sorted[i]);
+                Run(GpuClosing.Direct, direct, [direct, column, isSigned, decided, numbers[i]]);
+                Run(GpuClosing.Turned, sorted[i], [sorted[i], column, offsets[i], all, isSigned]);
+            }
+
+            var (order, flags) = (NewSlot(), NewSlot());
+            Place(order, total);
+            Place(flags, total);
+            var before = PlaceTotals(total);
+            Flush();
+            foreach (var _ in Sort([all], total, order, areSlots: true)) Flush();
+            Flush();
+            Run(GpuClosing.Heads, total, [total, all, order, flags]);
+            foreach (var _ in Totals(flags, total, before)) Flush();
+            Flush();
+            var (distinct, count, values, place) = (NewCount(), NewCount(), NewSlot(), NewSlot());
+            Add(Step.Read, distinct, before, total);
+            Add(Step.Add, count, distinct, range);
+            Place(values, count);
+            Place(place, total);
+            Run(GpuClosing.Number, total, [total, all, order, flags, before, place, values, isSigned]);
+            Run(GpuClosing.DirectValues, range, [range, decided, isSigned, values]);
+            Flush();
+            for (var i = 0; i < columns.Length; i++) Run(GpuClosing.Copy, sorted[i], [sorted[i], place, offsets[i], numbers[i], zero, zero]);
+            Flush();
+            finished.AddRange([bounds_, decided, all, order, flags, before, place]);
+            return (count, values, numbers);
         }
     }
 
@@ -1325,10 +1584,10 @@ sealed class GpuRecording
                 var said = Said(Rows(keep.Rows), 2);
                 yield return default;
                 PlaceColumn(keep.Index, Rows(keep.Rows));
-                Run(GpuCommands.KeepAtOnce, Rows(keep.Rows), [Rows(keep.Rows), Slot(keep.Flags), said, Slot(keep.Index)], group: GpuCommands.RowsAtOnce);
+                RunAtOnce(said, GpuCommands.KeepAtOnce, Rows(keep.Rows), [Rows(keep.Rows), Slot(keep.Flags), said.Total, Slot(keep.Index)]);
                 yield return default;
-                finished.Add(said);
-                Add(Step.Read, Rows(keep.Kept), said, Rows(Schedule.One));
+                finished.Add(said.Total);
+                Add(Step.Read, Rows(keep.Kept), said.Total, Rows(Schedule.One));
                 break;
             }
 
@@ -1369,10 +1628,10 @@ sealed class GpuRecording
                     var said = Said(rows, 2);
                     yield return default;
                     PlaceColumn(divide.Start, rows, more: 1);
-                    Run(GpuCommands.StartsAtOnce, rows, [rows, flags, said, Slot(divide.Start)], group: GpuCommands.RowsAtOnce, least: 1);
+                    RunAtOnce(said, GpuCommands.StartsAtOnce, rows, [rows, flags, said.Total, Slot(divide.Start)], least: 1);
                     yield return default;
-                    finished.AddRange([flags, said]);
-                    Add(Step.Read, Rows(divide.Groups), said, Rows(Schedule.One));
+                    finished.AddRange([flags, said.Total]);
+                    Add(Step.Read, Rows(divide.Groups), said.Total, Rows(Schedule.One));
                     break;
                 }
 
@@ -1410,8 +1669,8 @@ sealed class GpuRecording
                 PlaceColumn(running.Before, Rows(running.Rows));
                 var said = Said(Rows(running.Rows), 4);
                 yield return default;
-                Run(GpuCommands.RunningAtOnce, Rows(running.Rows), [Rows(running.Rows), Slot(running.Amount), said, Slot(running.Before)], group: GpuCommands.RowsAtOnce);
-                finished.Add(said);
+                RunAtOnce(said, GpuCommands.RunningAtOnce, Rows(running.Rows), [Rows(running.Rows), Slot(running.Amount), said.Total, Slot(running.Before)]);
+                finished.Add(said.Total);
                 break;
             }
 
@@ -1501,9 +1760,9 @@ sealed class GpuRecording
                 var places = PlaceTotals(words);
                 var said = Said(words, 2);
                 yield return default;
-                Run(GpuCommands.BitTotalsAtOnce, words, [words, Slot(unpack.Bits), said, places], group: GpuCommands.RowsAtOnce, least: 1);
+                RunAtOnce(said, GpuCommands.BitTotalsAtOnce, words, [words, Slot(unpack.Bits), said.Total, places], least: 1);
                 yield return default;
-                finished.AddRange([said, places]);
+                finished.AddRange([said.Total, places]);
                 Add(Step.Read, Rows(unpack.Kept), places, words);
                 PlaceColumn(unpack.Index, Rows(unpack.Kept));
                 Run(GpuCommands.UnpackEach, words, [words, Slot(unpack.Bits), places, Slot(unpack.Index)]);

@@ -14,9 +14,6 @@ namespace Canopy.Compiler.Rules;
 /// <summary>A join whose second side has to have the rows of each bucket in order.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsOrderedJoin(Ref<Partition> In, Ref<Node> Join);
 
-/// <summary>A target whose buckets can be put in the order of their rows, so that the pairs of a join come in order.</summary>
-[Table] public readonly partial record struct OrdersPairs(Target Target);
-
 /// <summary>A relation that gives what comes out of a join: the join itself, or a step behind it.</summary>
 [Fact(Combine.Any)] public readonly partial record struct BehindJoin(Ref<Node> Relation, Ref<Node> Join);
 
@@ -43,11 +40,13 @@ public static class OrderedPairs
     // What one rule makes of a fact that nothing asks about, and that has two references as its key and nothing else, is in order if the rows
     // are.
 
+    // A card with CUDA can put buckets in the order of their rows, so that the pairs of a join come in order.
+    static bool OrdersPairs(Target target) => target == Target.Cuda;
+
     [Rule]
-    static Facts<CanBeInOrder> Candidates(Table<FactIn> facts, Table<OrdersPairs> targets) =>
+    static Facts<CanBeInOrder> Candidates(Table<FactIn> facts) =>
         from fact in facts.Rows
-        join target in targets.Rows on fact.In.Target equals target.Target
-        where fact.In.IsMerged && fact.IsOfPairs
+        where OrdersPairs(fact.In.Target) && fact.In.IsMerged && fact.IsOfPairs
         where fact.Way == FinishingWay.Sorted && !fact.IsRead && fact.HasTable
         where fact.Fact.Keys == 2 && fact.Fact.Columns.Count == 2
         where fact.Fact.Nesting == 0 && fact.Fact.Limit == 0 && fact.Fact.Combine != Combining.Sum
@@ -73,5 +72,5 @@ public static class OrderedPairs
 }
 
 /// <summary>Finds which facts are pairs that come in order.</summary>
-[Stage(Reads = [typeof(Node), typeof(FactIn), typeof(DividedRule), typeof(Declared), typeof(Partition), typeof(Owner), typeof(OrdersPairs)], Rules = [typeof(PassingJoins), typeof(OrderedPairs)])]
+[Stage(Reads = [typeof(Node), typeof(FactIn), typeof(DividedRule), typeof(Declared), typeof(Partition), typeof(Owner)], Rules = [typeof(PassingJoins), typeof(OrderedPairs)])]
 public static class PairOrder;

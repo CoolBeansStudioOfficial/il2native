@@ -111,6 +111,10 @@ sealed class PlanDivision
     public IReadOnlyDictionary<(int Partition, Label Body), Told> Tells { get; } = new Dictionary<(int, Label), Told>();
 
     /// <summary>For a step that is a repeat: the closure that it is.</summary>
+    /// <summary>The form as which the back end of a partition makes a kernel of a form.</summary>
+    public IReadOnlyDictionary<(int Partition, KernelForm Form), KernelForm> MadeAs { get; } = new Dictionary<(int, KernelForm), KernelForm>();
+    /// <summary>The bodies of the passes of a fold on a target that has several.</summary>
+    public ILookup<int, FoldPass> FoldPasses { get; } = Array.Empty<FoldPass>().ToLookup(_ => 0);
     public IReadOnlyDictionary<(int Partition, int Step), Closure> Closures { get; } = new Dictionary<(int, int), Closure>();
 
     /// <summary>For the parts that walk from one row to the next: which column says which is next.</summary>
@@ -255,7 +259,6 @@ sealed class PlanDivision
         var repeated = repeats.Sum(r => r.Repeat.Rules.Count);
         List<Ref<Owner>> owners = [.. divided.Select((_, at) => places[at < ruled ? at : at + repeated])];
         var slots = input.Slot.AddRange([.. Enumerable.Range(0, 256).Select(i => new Slot(i))]);
-        input.OrdersPairs.Add(new(Target.Cuda));
         var rules = new Dictionary<(int Partition, int Step), int>();
         var grown = new List<Range<GrownFact>>();
         foreach (var (repeat, number) in repeats.Select((r, i) => (r.Repeat, i)))
@@ -409,6 +412,8 @@ sealed class PlanDivision
             b => b, b => new Told(about.GetValueOrDefault(b, -1), reckoned[b].ToDictionary(k => k.Is), supposed[b].ToLookup(s => s.Of), [.. bound[b].OrderBy(v => WhenIs(v.At))], [.. happens[b].OrderBy(h => WhenIs(h.At))]));
         Bodies = output.Doing.Select(d => (d.In, d.Body, Does: new Does(d.Do, Parts[d.Node.Index], d.Node.Index, d.Number))).ToLookup(d => (d.In.Index, d.Body), d => d.Does);
         Closures = output.Closure.ToDictionary(x => (x.In.Index, x.Step));
+        MadeAs = output.MadeAs.ToDictionary(m => (m.In.Index, m.Form), m => m.As);
+        FoldPasses = output.FoldPass.OrderBy(p => p.Number).ToLookup(p => p.In.Index);
         Walks = output.Walks.ToDictionary(w => (w.In.Index, w.Body), w => w.Next);
         Quick = output.IsQuickAlong.Select(q => (q.In.Index, q.Solved.Index)).ToHashSet();
         Tabled = output.TabledBy.Select(t => t.Solved.Index).ToHashSet();
@@ -481,14 +486,17 @@ sealed class PlanDivision
     public (int User, int Number) BucketsOf(int user, int number) => shared.TryGetValue((user, number), out var first) ? first : (user, number);
 
     /// <summary>
-    /// Gives rows that steps look for a number, the same for those of one relation by the same keys. Lists that are met are also in an order:
-    /// those of one table by the same columns in the order of the same column are the same, whatever the rows are called.
+    /// Gives the rows that steps look for numbers, which <see cref="SideNumbering"/> says: it is told of each side what relation and keys it
+    /// has, by numbers that are equal where those are the same, and whether its lists are met.
     /// </summary>
     static void Number(RuleDividing.Input input, Flat flat, IReadOnlyList<Ref<Owner>> owners, IReadOnlyList<int> planOf)
     {
-        var known = new Dictionary<(int Plan, Relation Relation), Dictionary<Seq<Expr>, int>>(new SameRelation());
-        var met = new Dictionary<(int Plan, string List), int>();
-        var count = 0;
+        var said = new SideNumbering.Input();
+        var (relations, expressions) = (new Dictionary<Relation, int>(ReferenceEqualityComparer.Instance), new Dictionary<Expr, int>());
+        var (tables, columns) = (new Dictionary<string, int>(), new Dictionary<string, int>());
+        var sides = new List<(Ref<Node> Node, int Number)>();
+        static int Of<T>(Dictionary<T, int> numbers, T one) where T : notnull => numbers.TryGetValue(one, out var known) ? known : numbers[one] = numbers.Count;
+
         for (var i = 0; i < planOf.Count; i++)
         {
             var (nodes, plan) = (input.Owner[owners[i]].Nodes, planOf[i]);
@@ -507,30 +515,31 @@ sealed class PlanDivision
             for (var j = 0; j < nodes.Count; j++)
                 foreach (var (number, relation, keys) in SidesOf(flat.Parts[nodes[j].Index]))
                 {
-                    int rows;
-                    if (flat.Parts[nodes[j].Index] is Join join && orders.TryGetValue(join, out var order))
+                    var join = flat.Parts[nodes[j].Index] as Join;
+                    Expr? order = null;
+                    var isMet = join is not null && orders.TryGetValue(join, out order);
+                    List<Expr> by = [.. keys];
+                    if (isMet)
                     {
-                        var list = ListOf(relation, join.Meets ? keys.Take(keys.Count - 1) : keys, order);
-                        if (list is null) rows = count++;
-                        else if (!met.TryGetValue((plan, list), out rows)) met.Add((plan, list), rows = count++);
-                    }
-                    else
-                    {
-                        if (!known.TryGetValue((plan, relation), out var all)) known.Add((plan, relation), all = []);
-                        if (!all.TryGetValue(keys, out rows)) all.Add(keys, rows = count++);
+                        if (join!.Meets) by.RemoveAt(by.Count - 1);
+                        by.Add(order!);
                     }
 
-                    input.SideOfStep.Add(new(nodes[j], number, rows));
+                    var scan = isMet ? relation as Scan : null;
+                    var side = said.SideSaid.Add(new(sides.Count, plan, Of(relations, relation), scan is null ? -1 : Of(tables, scan.Table), by.Count, isMet));
+                    sides.Add((nodes[j], number));
+                    for (var k = 0; k < by.Count; k++)
+                    {
+                        var column = scan is not null && by[k] is ColumnOf of && of.Row.Equals(scan.Row) && of.Table == scan.Table ? Of(columns, of.Name) : -1;
+                        said.SideKeySaid.Add(new(side, k, Of(expressions, by[k]), column, k == by.Count - 1));
+                    }
                 }
         }
 
-        static string? ListOf(Relation relation, IEnumerable<Expr> keys, Expr order)
-        {
-            if (relation is not Scan scan) return null;
-            string? Name(Expr key) => key is ColumnOf column && column.Row.Equals(scan.Row) && column.Table == scan.Table ? column.Name : null;
-            var names = keys.Append(order).Select(Name).ToList();
-            return names.Contains(null) ? null : $"{scan.Table} {string.Join(' ', names)}";
-        }
+        var result = OwnRules.Finish(options => SideNumbering.Run(said, Device.SingleCore, options));
+        var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        var rows = output.NumberOfSide.ToDictionary(n => n.Side.Index, n => n.Rows);
+        foreach (var (place, side) in sides.Index()) input.SideOfStep.Add(new(side.Node, side.Number, rows[place]));
 
         static IEnumerable<(int Number, Relation Relation, Seq<Expr> Keys)> SidesOf(object node) => node switch
         {
@@ -539,13 +548,6 @@ sealed class PlanDivision
             Fewer fewer => [(0, fewer.One, fewer.KeysOfOne), (1, fewer.Two, fewer.KeysOfTwo)],
             _ => [],
         };
-    }
-
-    sealed class SameRelation : IEqualityComparer<(int Plan, Relation Relation)>
-    {
-        public bool Equals((int Plan, Relation Relation) x, (int Plan, Relation Relation) y) => x.Plan == y.Plan && ReferenceEquals(x.Relation, y.Relation);
-
-        public int GetHashCode((int Plan, Relation Relation) obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj.Relation) ^ obj.Plan;
     }
 
     static Stored StoredAs(char kind) => kind switch { 'w' => Stored.Wide, 's' => Stored.Small, 'b' => Stored.Text, _ => Stored.Narrow };

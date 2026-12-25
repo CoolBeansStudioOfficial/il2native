@@ -44,7 +44,7 @@ sealed partial class Divider
 
     /// <summary>Adds a kernel of such a repeat, of which rules have said all that it does.</summary>
     /// <param name="body">The name of its body.</param>
-    KernelReads AddSpread(PlanDivision.Step step, Command command, PlanDivision.Does task, Label body, int rows, IReadOnlyList<int> writes, KernelForm form)
+    KernelReads AddSpread(PlanDivision.Step step, Command command, Label body, int rows, KernelForm form)
     {
         var (partition, first) = (step.Partition, step.Grows[0]);
         var told = divided.Tells[(partition, body)];
@@ -55,31 +55,23 @@ sealed partial class Divider
             return new(reads, counts.With([NumberOf(partition, parts[0].Rows)]));
         }
 
-        switch (task.Number)
+        switch (form)
         {
-            case Spread.Waiting or Spread.Counts:
+            case KernelForm.SpreadCount:
                 var numbers = named[new(Parameter.CountNumbers, body.Of, 0)];
                 var counted = parts.Select(p => (NumberOf(partition, p.Rows), (Action<KernelWriter>)(w => Tell(w, partition, told, p.Part)))).ToList();
-                return isGpu ? card.AddCount(counted, numbers, rows) : cpu.AddSweep(counted, [numbers], isCount: true);
+                return own.AddCount(counted, numbers, rows);
 
             // Some parts are there once for each of those that have made a fact before.
-            case Spread.Mark:
+            case KernelForm.SpreadFirst:
                 var marked = parts.SelectMany(p => p.Earlier < 0
                     ? [(NumberOf(partition, p.Rows), Marks(p.Part, -1))]
                     : produced[divided.Tables[p.Earlier]].Select((made, i) => (made.Rows, Marks(p.Part, i)))).ToList();
-                return isGpu ? card.AddFirst(marked, Facts(), named[Spread.ChangedIn(first)], rows) : cpu.AddFirst(marked, Facts());
-
-            case Spread.Push:
-                var passed = step.Arguments[command.At].Count(a => a.As == Parameter.PushLinks && a.Value.Is == Giving.Kernel);
-                return isGpu ? card.AddPush(Facts(), named[Spread.ChangedIn(first)], passed, divided.SpreadVariants[(partition, command.At.Step)], form == KernelForm.SpreadInRounds) : cpu.AddPush(Facts());
+                return own.AddFirst(marked, Facts(), named[Spread.ChangedIn(first)], rows);
 
             default:
-                void Give(KernelWriter w)
-                {
-                    if (Tell(w, partition, told) is { Count: > 0 } given) w.StoreAt(writes, given, w.Current);
-                }
-
-                return isGpu ? card.Add(Give, writes, rows) : cpu.Add(Give, writes);
+                var passed = step.Arguments[command.At].Count(a => a.As == Parameter.PushLinks && a.Value.Is == Giving.Kernel);
+                return own.AddPush(Facts(), named[Spread.ChangedIn(first)], passed, divided.SpreadVariants.GetValueOrDefault((partition, command.At.Step)), form == KernelForm.SpreadInRounds);
         }
 
         Action<KernelWriter> Marks(int part, int of) => w =>

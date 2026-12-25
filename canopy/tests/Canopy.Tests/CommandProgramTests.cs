@@ -277,6 +277,25 @@ public class CommandProgramTests
         Check(name, name is "Everything" or "Flat" ? [65, 257] : [65, 1025, 4097], Devices.On(library).Where(d => d.Backend == Backend.WebGpu));
     });
 
+    /// <summary>No run depends on what the heap of a card holds when it begins, whatever a run before may have left there.</summary>
+    [Theory, MemberData(nameof(Names))]
+    [Trait("Needs", "Cards")]
+    public void Agrees_whatever_the_heap_held(string name) => Devices.WithOwn(library =>
+    {
+        if (library is null) return;
+        var cards = Devices.On(library).Where(d => d.Backend != Backend.Cpu).ToList();
+        foreach (var left in (HeapLeft[])[HeapLeft.Ones, HeapLeft.One, HeapLeft.Random])
+        {
+            foreach (var card in cards)
+            {
+                if (card is Canopy.WebGpu.GpuDevice gpu) gpu.Left = left;
+                if (card is Canopy.Cuda.CudaDevice cuda) cuda.Left = left;
+            }
+
+            Check(name, Cheap.Contains(name) ? [.. Sizes, 65537] : [.. Sizes.Where(s => s <= (Small.FirstOrDefault(p => p.Name == name) is (not null, var most) ? most : int.MaxValue))], cards);
+        }
+    });
+
     /// <summary>Sections 6 and 8: a run tells what it took, on every device that can, however small it is.</summary>
     [Theory, MemberData(nameof(Names))]
     public void Tells_how_long_it_computed(string name)

@@ -482,7 +482,9 @@ public static class Climbing
         CommandKind.Apply => KernelForm.Each,
         CommandKind.Update => number is Tree.UpClimb or Tree.FreeKids or Tree.FreeClimb ? KernelForm.SharedChange : KernelForm.Change,
         CommandKind.Count => KernelForm.Count,
-        _ => KernelForm.Tree,
+        CommandKind.Climb => KernelForm.Climb,
+        CommandKind.Ascend => KernelForm.Ascend,
+        _ => KernelForm.Rise,
     };
 
     /// <summary>Whether each row has an entry for each state.</summary>

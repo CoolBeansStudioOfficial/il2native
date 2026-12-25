@@ -536,7 +536,7 @@ public static class SpreadDividing
 
     static Handed WithKernel(Ref<SpreadCommand> one, int number) => (number - (one.Do == CommandKind.Apply && number > 2 ? 1 : 0)) switch
     {
-        0 => Hand.Kernel(KernelForm.Spread, BodyOf(one)),
+        0 => Hand.Kernel(one.Do switch { CommandKind.Count => KernelForm.SpreadCount, CommandKind.Mark => KernelForm.SpreadFirst, _ => KernelForm.Each }, BodyOf(one)),
         1 => Hand.Count(one.Rows),
         2 => one.Do == CommandKind.Apply && number == 2 ? Hand.Number(1) : Hand.ColumnsRead(),
         3 => Hand.CountsRead(),

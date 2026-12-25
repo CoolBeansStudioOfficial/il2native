@@ -1,3 +1,4 @@
+using Target = Canopy.Compiler.Division.Target;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Reading;
 using Canopy.Compiler.Rules;
@@ -43,7 +44,8 @@ sealed class Solver
     IReadOnlyList<(string Rule, string Fact)> atHand = [];
 
     /// <summary>Whether joins may meet, and whether some do.</summary>
-    bool mayMeet, meets;
+    Target target;
+    bool meets;
 
     /// <param name="shortest">The steps of the plan without what they do not need.</param>
     Solver(Pipeline plan, IReadOnlyList<PlanStep> shortest, General.Finding found, HashSet<(string, string)> kept)
@@ -64,14 +66,14 @@ sealed class Solver
     public static Pipeline Solve(Pipeline plan, out Pipeline? forCards)
     {
         var (shortest, cardsDiffer) = Shortest.Of(plan.Contents, plan.Outputs, forCards: false);
-        var (solved, meets) = SolveFrom(plan, shortest, mayMeet: true);
+        var (solved, meets) = SolveFrom(plan, shortest, Target.Cpu);
 
         // Graphics cards meet no lists.
-        forCards = cardsDiffer || meets ? StateMinimizing.Apply(SolveFrom(plan, cardsDiffer ? Shortest.Of(plan.Contents, plan.Outputs, forCards: true).Steps : shortest, mayMeet: false).Solved) : null;
+        forCards = cardsDiffer || meets ? StateMinimizing.Apply(SolveFrom(plan, cardsDiffer ? Shortest.Of(plan.Contents, plan.Outputs, forCards: true).Steps : shortest, Target.Cuda).Solved) : null;
         return StateMinimizing.Apply(solved);
     }
 
-    static (Pipeline Solved, bool Meets) SolveFrom(Pipeline plan, IReadOnlyList<PlanStep> shortest, bool mayMeet)
+    static (Pipeline Solved, bool Meets) SolveFrom(Pipeline plan, IReadOnlyList<PlanStep> shortest, Target target)
     {
         var found = General.Find([.. shortest.OfType<RunRule>().Select(s => s.Rule)], [.. shortest.OfType<Repeat>()], plan.Contents);
         var (solver, solved) = Solve([]);
@@ -84,7 +86,7 @@ sealed class Solver
 
         (Solver Solver, Pipeline Solved) Solve(HashSet<(string, string)> kept)
         {
-            var solver = new Solver(plan, shortest, found, kept) { mayMeet = mayMeet };
+            var solver = new Solver(plan, shortest, found, kept) { target = target };
             solver.Tile();
             solver.Eliminate();
             solver.PassThrough();
@@ -313,11 +315,11 @@ sealed class Solver
         atHand = [.. toRead.Select(i => again[i])];
 
         var single = steps.Where(s => s.General is null && s.Plan is RunRule).ToList();
-        var joined = Joins.Plan([.. single.Select(s => ((RunRule)s.Plan).Rule).Select(r => (r, r.Output is Emit emit && ((FactTable)tables[emit.Fact]).Combine == Combining.Sum, (Seq<string>?)null))], plan.Contents, name => functions[name], mayMeet)
+        var joined = Joins.Plan([.. single.Select(s => ((RunRule)s.Plan).Rule).Select(r => (r, r.Output is Emit emit && ((FactTable)tables[emit.Fact]).Combine == Combining.Sum, (Seq<string>?)null))], plan.Contents, name => functions[name], target)
             .Zip(single).ToDictionary(j => j.Second, j => j.First);
         meets = joined.Values.SelectMany(rules => rules).SelectMany(r => Nodes.All(r.Rows)).Any(part => part is Join { Meets: true });
         var repeats = steps.Where(s => s.Plan is Repeat).ToList();
-        var ordered = new Queue<Rule>(Joins.Plan([.. repeats.SelectMany(s => RulesOf(s.Plan).Select(r => (r, true, (Seq<string>?)((Repeat)s.Plan).Grows)))], plan.Contents, name => functions[name]).Select(r => r.Single()));
+        var ordered = new Queue<Rule>(Joins.Plan([.. repeats.SelectMany(s => RulesOf(s.Plan).Select(r => (r, true, (Seq<string>?)((Repeat)s.Plan).Grows)))], plan.Contents, name => functions[name], target).Select(r => r.Single()));
         foreach (var step in repeats) step.Plan = (Repeat)step.Plan with { Rules = ((Repeat)step.Plan).Rules.Select(_ => ordered.Dequeue()).ToSeq() };
 
         // Steps that are no pass stay what they are.
