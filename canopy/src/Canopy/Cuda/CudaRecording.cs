@@ -459,8 +459,10 @@ sealed class CudaRecording
         Add(Step.IfAtMost, before, fewest, allLinks, allBefore);
         Add(Step.Scale, twice, links, 2);
         Add(Step.Add, ways, twice, before);
-        var (startCount, startValues, starting) = Numbered(before, closure[7], (before, starts));
-        var (placeCount, placeValues, placed) = Numbered(ways, closure[8], (links, from), (links, to), (before, ends));
+        var quarter = NewCount();
+        Add(Step.Divide, quarter, links, CudaClosing.LinksForPlace);
+        var (startCount, startValues, starting) = Numbered(before, before, closure[7], (before, starts));
+        var (placeCount, placeValues, placed) = Numbered(ways, quarter, closure[8], (links, from), (links, to), (before, ends));
 
         // Now that starts and places are counted, rows of bits are taken or not. Without them there is nothing to do from here on.
         var isChosen = NewCount();
@@ -585,16 +587,43 @@ sealed class CudaRecording
         ReleaseFinished();
         Add(Step.IfNot, allBefore, allBefore, isUsed);
 
-        (int Count, int Values, List<int> Numbers) Numbered(int most, int turned, params (int Rows, int Values)[] columns)
+        // Every value of some columns gets a number, in the order of the values: its distance to the least one, if there are at most as many such numbers as the limit
+        // says, and otherwise its place among the values that there are, which a table and a sort find.
+        (int Count, int Values, List<int> Numbers) Numbered(int most, int limit, int turned, params (int Rows, int Values)[] columns)
         {
-            var (count, table, numbers, values, size) = (NewCount(), NewSlot(), NewSlot(), NewSlot(), Scaled(most, 2, 2));
+            var (range, two) = (NewSlot(), Scaled(one, 0, 2));
+            var (isDirect, directCount, low) = (NewCount(), NewCount(), NewCount());
+            Place(range, two);
+            Run(CudaCommands.Fill, [two, range, 0, 4]);
+            Flush();
+            foreach (var (rows, column) in columns) Run(CudaClosing.Range, [rows, column, turned, range]);
+            Flush();
+            Run(CudaClosing.Decide, [range, limit, isDirect, directCount, low], isAlone: true);
+            Flush();
+
+            // What the table and the sort go over has no rows where the distance is the number.
+            var (result, direct, hashed) = (new List<int>(), new List<int>(), new List<(int Rows, int Values)>());
+            foreach (var (rows, column) in columns)
+            {
+                var (mine, other) = (NewCount(), NewCount());
+                Add(Step.If, mine, rows, isDirect);
+                Add(Step.IfNot, other, rows, isDirect);
+                direct.Add(mine);
+                hashed.Add((other, column));
+                result.Add(NewSlot());
+                Place(result[^1], rows);
+            }
+
+            var (hashedMost, count, table, numbers, values, total) = (NewCount(), NewCount(), NewSlot(), NewSlot(), NewSlot(), NewCount());
+            Add(Step.IfNot, hashedMost, most, isDirect);
+            var size = Scaled(hashedMost, 2, 2);
             Place(table, size, 8);
             Run(CudaCommands.Fill, [size, table, 0, 8]);
             Flush();
-            foreach (var (rows, column) in columns) Run(CudaClosing.Enter, [rows, column, table]);
+            foreach (var (rows, column) in hashed) Run(CudaClosing.Enter, [rows, column, table]);
             Flush();
             Place(numbers, size);
-            Place(values, most);
+            Place(values, hashedMost);
             RunChain(CudaClosing.Number, [size, table, numbers, values, count]);
             Flush();
             var (keys, order, inOrder, places) = (NewSlot(), NewSlot(), NewSlot(), NewSlot());
@@ -604,12 +633,14 @@ sealed class CudaRecording
             Place(order, count);
             foreach (var _ in Sort([keys], count, order, areSlots: true)) Flush();
             Flush();
-            Place(inOrder, count);
+            Add(Step.Add, total, count, directCount);
+            Place(inOrder, total);
             Place(places, count);
             Run(CudaClosing.Ordered, [count, order, values, inOrder, places]);
+            Run(CudaClosing.DirectValues, [directCount, low, turned, inOrder]);
             Flush();
-            var (found, result) = (new List<int>(), new List<int>());
-            foreach (var (rows, column) in columns)
+            var found = new List<int>();
+            foreach (var (rows, column) in hashed)
             {
                 found.Add(NewSlot());
                 Place(found[^1], rows);
@@ -617,17 +648,16 @@ sealed class CudaRecording
             }
 
             Flush();
-            foreach (var ((rows, _), slot) in columns.Zip(found))
+            for (var i = 0; i < columns.Length; i++)
             {
-                result.Add(NewSlot());
-                Place(result[^1], rows);
-                Run(CudaClosing.Through, [rows, slot, places, result[^1]]);
+                Run(CudaClosing.Through, [hashed[i].Rows, found[i], places, result[i]]);
+                Run(CudaClosing.Direct, [direct[i], columns[i].Values, turned, low, result[i]]);
             }
 
             Flush();
-            finished.AddRange([table, numbers, values, keys, order, places, .. found]);
+            finished.AddRange([range, table, numbers, values, keys, order, places, .. found]);
             ReleaseFinished();
-            return (count, inOrder, result);
+            return (total, inOrder, result);
         }
     }
 

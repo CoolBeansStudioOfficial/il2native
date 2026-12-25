@@ -23,6 +23,43 @@ static class CudaClosing
     /// <summary>From how many links on that a node needs each other node puts in its own bits. Otherwise one block collects them.</summary>
     const uint Many = 64;
 
+    /// <summary>
+    /// Rows, values, whether they have a sign, two words that are 0: finds the least and the most among values as numbers without a sign that have the same order. The
+    /// first word gets the most of their complements, which is the complement of the least.
+    /// </summary>
+    public static readonly string Range = CudaLibrary.ForEach("""
+        var value = words(1u)[row] ^ (arg(2u) << 31);
+        atomicMax(&words(3u)[0], ~value);
+        atomicMax(&words(3u)[1], value);
+        """);
+
+    /// <summary>
+    /// Those two words, how many numbers there may be, results: whether the distance to the least is a number for each value, which it is if the values are in a range
+    /// of at most so many, how many numbers there are then, and the least.
+    /// </summary>
+    public static readonly string Decide = """
+        kernel(256) {
+            if (is_idle() || block + tid != 0u) { return; }
+            var low = ~words(0u)[0];
+            var high = words(0u)[1];
+            var is_direct = 1ul;
+            var count = 0ul;
+            if (low <= high) {
+                is_direct = (ulong)(high - low) < at(1u) ? 1ul : 0ul;
+                count = is_direct != 0ul ? (ulong)(high - low) + 1ul : 0ul;
+            }
+            state[arg(2u)] = is_direct;
+            state[arg(3u)] = count;
+            state[arg(4u)] = (ulong)low;
+        }
+        """;
+
+    /// <summary>Rows, values, whether they have a sign, the least, numbers.</summary>
+    public static readonly string Direct = CudaLibrary.ForEach("words(4u)[row] = (words(1u)[row] ^ (arg(2u) << 31)) - (uint)at(3u);");
+
+    /// <summary>Numbers, the least, whether they have a sign, values.</summary>
+    public static readonly string DirectValues = CudaLibrary.ForEach("words(3u)[row] = ((uint)at(1u) + row) ^ (arg(2u) << 31);");
+
     /// <summary>Rows, values, a table of twice as many places. Puts in each value once.</summary>
     public static readonly string Enter = CudaLibrary.ForEach("""
         var value = words(1u)[row];
@@ -251,5 +288,5 @@ static class CudaClosing
         }
         """;
 
-    public static IReadOnlyList<string> All { get; } = [Enter, Number, Find, NumberGroups, Through, Turned, Ordered, PutBehind, Count, Plan, Begin, Ready, Close, CountBits, Give, Choose];
+    public static IReadOnlyList<string> All { get; } = [Enter, Number, Find, NumberGroups, Through, Turned, Ordered, PutBehind, Count, Plan, Begin, Ready, Close, CountBits, Give, Choose, Range, Decide, Direct, DirectValues];
 }
