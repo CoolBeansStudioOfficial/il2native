@@ -97,6 +97,9 @@ public static class Repeating
 
     static int WordsFor(Ref<Merging> merge) => PlaceOf(merge.Fact, merge.IsLater, Words);
 
+    /// <summary>The kernel that makes the words of what the first merge of a fact adds, which does it for claimed rows too.</summary>
+    internal static Label WordsAtFirst(Ref<GrownFact> fact) => Routing.BodyAt(PlaceOf(fact, false, Words));
+
     [Rule]
     static Facts<Running> WordsGiven(Table<Merging> merges) =>
         from merge in merges.Rows
@@ -725,7 +728,7 @@ public static class Collecting
     [Rule]
     static Facts<Argument> FromRules(Table<MadeFacts> all) =>
         from made in all.Rows
-        where made.Output.Owner.In.RunsInRounds
+        where made.Output.Owner.In.RunsInRounds && !made.IsClaimed
         from fact in made.Output.GrownOf
         from slot in made.In.Slots.Part(0, 2).Rows
         select new Argument(
@@ -735,7 +738,7 @@ public static class Collecting
     [Rule]
     static Facts<Argument> ColumnsFromRules(Table<MadeFacts> all, Table<TableColumn> columns) =>
         from made in all.Rows
-        where made.Output.Owner.In.RunsInRounds
+        where made.Output.Owner.In.RunsInRounds && !made.IsClaimed
         from fact in made.Output.GrownOf
         join column in columns.Rows on fact.Fact equals column.Table
         let part = Labels.PartOf(column.Column, column.Leaf)

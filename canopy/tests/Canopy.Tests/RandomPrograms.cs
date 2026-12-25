@@ -9,34 +9,81 @@ namespace CanopyTests;
 public abstract class RandomPrograms
 {
     // Each seed is one program. They are divided over classes because xunit runs classes side by side.
-    static void Run(int first)
+    static void Run(int first) => RunSome(first, 6);
+
+    static void RunSome(int first, int count)
     {
-        for (var seed = first; seed < first + 6; seed++)
+        for (var seed = first; seed < first + count; seed++)
         {
             var assembly = Build.Load(new Writer(new Random(seed)).Program());
             var pipeline = assembly.GetType("P")!;
             Devices.WithOwn(library =>
             {
                 var varied = Devices.Varied(library, seed);
+                var (chosen, told) = Devices.Chosen(library, seed);
+                List<string> failures = [];
                 for (var run = 0; run < 6; run++)
                 {
-                    var input = Input(pipeline, new Random(run), run * 4);
-                    var result = pipeline.GetMethod("Run")!.Invoke(null, [input, Device.Scalar, new RunOptions { Capture = true, Why = run % 2 == 0 }])!;
+                    var (size, isLarge) = SizeOf(seed, run, run * 4);
+                    if (isLarge) size = Fitting(pipeline, run, size);
+                    var input = Input(pipeline, new Random(run), size);
+                    var result = pipeline.GetMethod("Run")!.Invoke(null, [input, Device.Scalar, new RunOptions { Capture = true, Why = run % 2 == 0 && !isLarge }])!;
                     var status = result.GetType().GetProperty("Status")!.GetValue(result);
                     Assert.True(RunStatus.Done.Equals(status), $"seed {seed}: {result.GetType().GetProperty("Problem")!.GetValue(result)}");
-                    Agreement.Check(pipeline, result, run);
-                    foreach (var device in Devices.References.Concat(Devices.On(library).Where((_, i) => i < 2 || (i + seed) % library!.Devices.Count == 0))) // The cards take turns.
-                    {
-                        Agreement.Same(pipeline, result, Agreement.Run(pipeline, input, device), $"seed {seed}, run {run}, {device.Name}");
-                        Agreement.SameSolved(pipeline, input, result, device, $"seed {seed}, run {run}, {device.Name}");
-                    }
+                    if (!isLarge) Agreement.Check(pipeline, result, run);
+                    foreach (var device in (isLarge ? [] : Devices.References).Concat(chosen.Where((_, i) => i < 2 || (i + seed) % library!.Devices.Count == 0))) // The cards take turns.
+                        On(failures, $"seed {seed}, run {run}, {size} rows, {told(device)}", where =>
+                        {
+                            Agreement.Same(pipeline, result, Agreement.Run(pipeline, input, device), where);
+                            Agreement.SameSolved(pipeline, input, result, device, where);
+                        });
 
                     // The same rows added in another order, which no output may show, on devices set as the seed chooses.
-                    var shuffled = Input(pipeline, new Random(run), run * 4, new Random(seed + run));
-                    foreach (var device in Devices.On(library).Append(varied).Where((_, i) => (i + run + seed) % 3 == 0))
-                        Agreement.SameSolved(pipeline, shuffled, result, device, $"seed {seed}, run {run}, shuffled, {device.Name}");
+                    var shuffled = Input(pipeline, new Random(run), size, new Random(seed + run));
+                    foreach (var device in chosen.Append(varied).Where((_, i) => (i + run + seed) % 3 == 0))
+                        On(failures, $"seed {seed}, run {run}, {size} rows, shuffled, {told(device)}", where => Agreement.SameSolved(pipeline, shuffled, result, device, where));
                 }
+
+                Assert.True(failures.Count == 0, string.Join("\n", failures));
             });
+        }
+    }
+
+    /// <summary>One program in ten has many rows for its last run, more than most bounds of a back end.</summary>
+    static (int Rows, bool IsLarge) SizeOf(int seed, int run, int usual) =>
+        run == 5 && seed % 10 == 3 ? (new Random(seed).Next(5000, 20001), true) : (usual, false);
+
+    /// <summary>
+    /// As many rows as that, or fewer: what a random program makes of thousands of rows can be far more than any machine holds, and then
+    /// the plain C#, or one core that keeps every table, says that it has no room for it, or the plain C# takes long over it. The rows are
+    /// doubled while that is not so, because what goes wrong with too many takes the longest.
+    /// </summary>
+    static int Fitting(Type pipeline, int run, int size)
+    {
+        bool Fits(int rows, Device device, long memory) => Agreement.TryRun(pipeline, Input(pipeline, new Random(run), rows), device, memory).Status == RunStatus.Done;
+        var fits = 90;
+        for (var rows = size / 16; ; rows = Math.Min(size, 2 * rows))
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            if (!(Fits(rows, Device.Scalar, 64 << 20) && Fits(rows, Device.SingleCore, 128L << 20))) return fits;
+            fits = rows;
+            if (rows == size || clock.Elapsed.TotalSeconds > 4) return fits;
+        }
+    }
+
+    /// <summary>Runs what compares one device, and keeps where that was if anything goes wrong, so that the others still run.</summary>
+    static void On(List<string> failures, string where, Action<string> run)
+    {
+        try
+        {
+            run(where);
+        }
+        catch (Exception failure)
+        {
+            var root = failure;
+            while (root is System.Reflection.TargetInvocationException or AggregateException && root.InnerException is { } inner) root = inner;
+            var at = string.Join(" < ", (root.StackTrace ?? "").Split('\n').Where(l => l.Contains("Canopy.")).Take(3).Select(l => l.Trim()[3..].Split('(')[0]));
+            failures.Add($"{where}: {root.GetType().Name} {root.Message.ReplaceLineEndings(" ")} at {at}");
         }
     }
 
@@ -55,21 +102,28 @@ public abstract class RandomPrograms
             Devices.WithOwn(library =>
             {
                 var varied = Devices.Varied(library, seed);
+                var (chosen, told) = Devices.Chosen(library, seed);
+                List<string> failures = [];
                 for (var run = 0; run < 6; run++)
                 {
-                    var input = Input(pipeline, new Random(run), run == 5 ? 90 : run * 4);
+                    var (size, isLarge) = SizeOf(seed, run, run == 5 ? 90 : run * 4);
+                    if (isLarge) size = Fitting(pipeline, run, size);
+                    var input = Input(pipeline, new Random(run), size);
                     var expected = Agreement.Run(pipeline, input, Device.Scalar);
-                    if (run is > 0 and < 5) Agreement.Check(pipeline, expected, run);
-                    foreach (var device in run == 5 ? Devices.On(library) : Devices.References.Concat(Devices.On(library)))
-                    {
-                        Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input, device), $"seed {seed}, run {run}, {device.Name}");
-                        Agreement.SameSolved(pipeline, input, expected, device, $"seed {seed}, run {run}, {device.Name}");
-                    }
+                    if (run is > 0 and < 5 && !isLarge) Agreement.Check(pipeline, expected, run);
+                    foreach (var device in run == 5 || isLarge ? chosen : Devices.References.Concat(chosen))
+                        On(failures, $"seed {seed}, run {run}, {size} rows, {told(device)}", where =>
+                        {
+                            Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input, device), where);
+                            Agreement.SameSolved(pipeline, input, expected, device, where);
+                        });
 
-                    var shuffled = Input(pipeline, new Random(run), run == 5 ? 90 : run * 4, new Random(seed + run));
-                    foreach (var device in Devices.On(library).Append(varied).Where((_, i) => (i + run + seed) % 3 == 0))
-                        Agreement.SameSolved(pipeline, shuffled, expected, device, $"seed {seed}, run {run}, shuffled, {device.Name}");
+                    var shuffled = Input(pipeline, new Random(run), size, new Random(seed + run));
+                    foreach (var device in chosen.Append(varied).Where((_, i) => (i + run + seed) % 3 == 0))
+                        On(failures, $"seed {seed}, run {run}, {size} rows, shuffled, {told(device)}", where => Agreement.SameSolved(pipeline, shuffled, expected, device, where));
                 }
+
+                Assert.True(failures.Count == 0, string.Join("\n", failures));
             });
         }
     }
@@ -150,7 +204,12 @@ public abstract class RandomPrograms
 
                     var links = new L[size * 3 / 2];
                     for (var i = 0; i < links.Length; i++)
-                        links[i] = new(nodes[random.Next(size)], nodes[random.Next(size)], (int)Any());
+                    {
+                        // Many rows are linked within small groups, so that what follows from them is not too much.
+                        var from = random.Next(size);
+                        var to = size <= 1000 ? random.Next(size) : Math.Min(size - 1, from / 32 * 32 + random.Next(32));
+                        links[i] = new(nodes[from], nodes[to], (int)Any());
+                    }
                     order?.Shuffle(links);
                     foreach (var link in links) input.L.Add(link);
                 }

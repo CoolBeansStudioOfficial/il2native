@@ -109,6 +109,9 @@ public enum Act
     /// <summary>A is the column of bits, and B the number of the fact.</summary>
     Reach, SpreadLower, SpreadRaise,
 
+    /// <summary>A search begins: the operands are whether it does, the parameter, the row and the word.</summary>
+    Start,
+
     AddTo, CountRow, Swap,
 
     /// <summary>A is the number of the result, or -1 if there is only one. B is that of its column.</summary>

@@ -93,10 +93,10 @@ static class CudaClosing
             var words_ = ((is_first ? places : starts) + 31ul) / 32ul;
             var nodes = places + (is_first ? starts : 0ul);
             var items = is_first ? starts : places;
-            var is_used = links >= FOR_PLACE * places && starts * places >= FACTS && words_ * nodes * 4ul <= at(0u) / 8ul && words_ * (nodes + links + at(4u) + items) <= WORK;
+            var is_used = links >= FOR_PLACE * places && starts * places >= arg(7u) && words_ * nodes * 4ul <= at(0u) / 8ul && words_ * (nodes + links + at(4u) + items) <= WORK;
             state[arg(5u)] = is_used ? 1ul : 0ul;
         }
-        """.Replace("FOR_PLACE", $"{LinksForPlace}ul").Replace("FACTS", $"{FewestFacts}ul").Replace("WORK", $"{MostWork}ul");
+        """.Replace("FOR_PLACE", $"{LinksForPlace}ul").Replace("WORK", $"{MostWork}ul");
 
     /// <summary>
     /// The most bytes that a run may use, nodes, bits, links, how many rows of bits give facts, how many bits are there at first. Then results: words for each node, words of

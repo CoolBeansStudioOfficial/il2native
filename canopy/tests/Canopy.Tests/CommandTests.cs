@@ -87,6 +87,9 @@ public partial class CommandTests
         public void CheckOn(Device device, ParallelProgram program, Array[][] expected, byte[]? bytes = null, long? memory = null)
         {
             var result = device.Run(program, given, new() { Memory = memory });
+
+            // A run that lacked memory or rounds says so, and whoever asked for it runs it again.
+            for (var i = 0; i < 8 && result.Status is RunStatus.NeedsMoreRoom or RunStatus.NeedsMoreRounds; i++) result = device.Run(program, given, new() { Memory = memory });
             Assert.True(result.Status == RunStatus.Done, $"{device.Name}: {result.Status} {result.Problem}");
             for (var table = 0; table < expected.Length; table++)
                 for (var column = 0; column < expected[table].Length; column++)
@@ -830,7 +833,7 @@ public partial class CommandTests
         for (var value = 0; value < End; value++)
         {
             Launch Of(string command, params int[] numbers) => new(20, 0, 0, 256) { Command = command, Numbers = numbers };
-            var script = Assert.Single(CudaPreparing.Compile([], [Of(CudaCommands.Fill, 20, 50, value, 4), Of(CudaGrowing.Rehash, 21, 60, 1, 70)], 80, FirstSlot..80, End));
+            var script = Assert.Single(CudaPreparing.Compile([], [Of(CudaCommands.Fill, 20, 50, value, 4), Of(CudaGrowing.Rehash, 21, 60, 1, 70)], 80, FirstSlot..80, End, true));
             foreach (var slot in (int[])[50, 60, 70])
             {
                 var at = CudaPreparing.FetchedFor(script, slot);

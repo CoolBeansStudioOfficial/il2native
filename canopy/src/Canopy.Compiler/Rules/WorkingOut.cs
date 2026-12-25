@@ -13,7 +13,16 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Child">The number of the one for a child's.</param>
 /// <param name="Leaves">How many numbers a state is.</param>
 /// <param name="States">How many values a state can have.</param>
-[Table] public readonly partial record struct WorkedTree(Ref<Owner> Start, Ref<Owner> Combined, int SoFar, int Child, int Leaves, int States);
+[Table] public readonly partial record struct WorkedTree(Ref<Owner> Start, Ref<Owner> Combined, Ref<Node>? Of, int SoFar, int Child, int Leaves, int States);
+
+/// <summary>A case that is asked for by its number, where the values of what is in the expression are given.</summary>
+[Table] public readonly partial record struct AskedCase(Ref<WorkedTree> Tree, int Number);
+
+/// <summary>One of the numbers that a node is in a case.</summary>
+[Table] public readonly partial record struct GivenValue(Ref<WorkedTree> Tree, int Case, Ref<Node> Node, int Leaf, long Is);
+
+/// <summary>What an asked case comes to.</summary>
+[Fact(Combine.Only)] public readonly partial record struct Gave(Ref<WorkedCase> Case, int Leaf, long Is);
 
 /// <summary>One of the numbers of a value that a state can have. A bool is 0 or 1.</summary>
 /// <param name="Number">Which value.</param>
@@ -91,7 +100,7 @@ namespace Canopy.Compiler.Rules;
 
 [Stage(
     Reads = [
-        typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(WorkedTree), typeof(StateValue), typeof(ValuesGiven), typeof(ConstantNumber), typeof(LoopNumbers)],
+        typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(WorkedTree), typeof(StateValue), typeof(ValuesGiven), typeof(ConstantNumber), typeof(LoopNumbers), typeof(AskedCase), typeof(GivenValue), typeof(IsValueGiven)],
     Rules = [typeof(CountingLeaves), typeof(FindingStatements), typeof(LookingAround), typeof(WorkingThrough)])]
 public static class WorkingOut
 {
@@ -103,6 +112,12 @@ public static class WorkingOut
     [Rule]
     static Facts<WorkedCase> Starts(Table<WorkedTree> trees) =>
         from tree in trees.Rows where tree.States <= Tree.Few && tree.ValuesGiven == tree.States * tree.Leaves select new WorkedCase(tree, -1, -1);
+
+    [Rule] static Facts<WorkedCase> Given(Table<AskedCase> all) => from one in all.Rows select new WorkedCase(one.Tree, one.Number, -2);
+
+    [Rule]
+    static Facts<Gave> Answers(Table<Amounts> all) =>
+        from one in all where one.In.Caller is null && one.Time == 0 && one.In.Case.Other == -2 && one.Node == (one.In.Case.Tree.Of ?? one.In.Of.Root) select new Gave(one.In.Case, one.Leaf, one.Is);
 
     [Rule]
     static Facts<WorkedCase> Pairs(Table<StateValue> values, Table<StateValue> others) =>
@@ -174,7 +189,23 @@ static class WorkingThrough
 
     [Rule] static Facts<Working> Cases(Table<WorkedCase> cases) => from one in cases.Rows select new Working(one, null, 0, null, one.One < 0 ? one.Tree.Start : one.Tree.Combined);
 
-    [Rule] static Facts<WorkAsked> AskResult(Table<Working> all) => from one in all.Rows where one.Caller is null select new WorkAsked(one, 0, one.Of.Root);
+    [Rule] static Facts<WorkAsked> AskResult(Table<Working> all) => from one in all.Rows where one.Caller is null select new WorkAsked(one, 0, one.Case.Tree.Of ?? one.Of.Root);
+
+    // What is given of a case: a variable holds it, and anything else is what it is.
+    [Rule]
+    static Facts<HoldsNumber> GivenVariables(Table<Working> all, Table<GivenValue> values) =>
+        from one in all.Rows
+        where one.Caller is null && one.Case.Other == -2
+        join value in values on new { one.Case.Tree, Case = one.Case.One } equals new { value.Tree, value.Case }
+        where value.Node.Kind == NodeKind.Local
+        select new HoldsNumber(one, 0, value.Node, value.Leaf, value.Is);
+
+    [Rule]
+    static Facts<Amounts> GivenParts(Table<WorkAsked> all, Table<GivenValue> values) =>
+        from one in all
+        where one.In.Caller is null && one.In.Case.Other == -2 && one.Node.Kind != NodeKind.Local
+        join value in values on new { one.In.Case.Tree, Case = one.In.Case.One, one.Node } equals new { value.Tree, value.Case, value.Node }
+        select new Amounts(one.In, one.Time, one.Node, value.Leaf, value.Is);
 
     /// <summary>Which of the two values of a case a variable is, or -1.</summary>
     static int ValueFor(Ref<WorkedCase> of, Ref<Node> variable) => variable.Kind != NodeKind.Local ? -1 : variable.Operator == of.Tree.SoFar ? of.One : variable.Operator == of.Tree.Child ? of.Other : -1;
@@ -208,7 +239,7 @@ static class WorkingThrough
     [Rule]
     static Facts<Amounts> Structs(Table<WorkAsked> all, Table<Inside> parts, Table<Amounts> known, Table<FieldStart> starts) =>
         from one in all
-        where one.Node.Kind == NodeKind.Make
+        where one.Node.Kind == NodeKind.Make && !one.Node.IsValueGiven
         from type in one.Node.Type
         join part in parts.Rows on one.Node equals part.Of
         join start in starts on new { Struct = type, Field = part.Place } equals new { start.Struct, start.Field }
@@ -220,7 +251,7 @@ static class WorkingThrough
     [Rule]
     static Facts<Amounts> OfFields(Table<WorkAsked> all, Table<Amounts> known, Table<FieldStart> starts) =>
         from one in all
-        where one.Node.Kind == NodeKind.FieldOf
+        where one.Node.Kind == NodeKind.FieldOf && !one.Node.IsValueGiven
         from of in one.Node.First
         from type in of.Type
         from field in type.Fields.Rows
@@ -245,7 +276,7 @@ static class WorkingThrough
     [Rule]
     static Facts<Amounts> Choices(Table<WorkAsked> all, Table<Amounts> known, Table<Amounts> sides) =>
         from one in all
-        where one.Node.Kind == NodeKind.Choose
+        where one.Node.Kind == NodeKind.Choose && !one.Node.IsValueGiven
         from condition in one.Node.First
         join value in known on new { one.In, one.Time, Node = condition } equals new { value.In, value.Time, value.Node }
         from side in value.Is != 0 ? one.Node.Second : one.Node.Third
@@ -281,14 +312,14 @@ static class WorkingThrough
     static Facts<Amounts> Unaries(Table<WorkAsked> all, Table<Amounts> known) =>
         from one in all
         from part in one.Node.First
-        where CanComputeOne(one.Node, part.Type)
+        where CanComputeOne(one.Node, part.Type) && !one.Node.IsValueGiven
         join value in known on new { one.In, one.Time, Node = part } equals new { value.In, value.Time, value.Node }
         select new Amounts(one.In, one.Time, one.Node, 0, ComputeOne(one.Node, value.Is));
 
     [Rule]
     static Facts<Amounts> Divisions(Table<WorkAsked> all, Table<Amounts> values, Table<Amounts> divisors, Table<Amounts> others) =>
         from one in all
-        where one.Node.Kind == NodeKind.SafeDivide && IsWhole(one.Node.Type)
+        where one.Node.Kind == NodeKind.SafeDivide && IsWhole(one.Node.Type) && !one.Node.IsValueGiven
         from first in one.Node.First
         from second in one.Node.Second
         from third in one.Node.Third
@@ -333,7 +364,7 @@ static class WorkingThrough
     [Rule]
     static Facts<Amounts> Binaries(Table<WorkAsked> all, Table<Amounts> known, Table<Amounts> others) =>
         from one in all
-        where one.Node.Kind == NodeKind.Binary && CanCompute((BinaryKind)one.Node.Operator)
+        where one.Node.Kind == NodeKind.Binary && CanCompute((BinaryKind)one.Node.Operator) && !one.Node.IsValueGiven
         from first in one.Node.First
         from second in one.Node.Second
         where (IsWhole(first.Type) && IsWhole(second.Type)) || (IsBool(first.Type) && IsBool(second.Type) && IsBitwise((BinaryKind)one.Node.Operator))
@@ -359,7 +390,7 @@ static class WorkingThrough
         from one in all
         from first in one.Node.First
         from type in first.Type
-        where type.LeafCount == one.Leaves
+        where type.LeafCount == one.Leaves && !one.Node.IsValueGiven
         select new Amounts(one.In, one.Time, one.Node, 0, (BinaryKind)one.Node.Operator == BinaryKind.Equal ? one.Are : 1 - one.Are);
 
     // Calls.
@@ -367,7 +398,7 @@ static class WorkingThrough
     [Rule]
     static Facts<Working> Calls(Table<WorkAsked> all, Table<Owner> owners) =>
         from one in all
-        where one.Node.Kind == NodeKind.Call
+        where one.Node.Kind == NodeKind.Call && !one.Node.IsValueGiven
         join function in owners.Rows on new { one.Node.Name, one.Node.Owner.In, Kind = OwnerKind.Function } equals new { function.Name, function.In, function.Kind }
         select new Working(one.In.Case, one.In, one.Time, one.Node, function);
 
@@ -497,9 +528,14 @@ static class WorkingThrough
 /// <summary>That this is so for all of them.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsAllKnown(Ref<WorkedTree> Tree);
 
-[Stage(Reads = [typeof(WorkedTree), typeof(StateValue), typeof(Owner), typeof(Together)])]
+/// <summary>That some case gives the value of a node, which is not computed then.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsValueGiven(Ref<Node> Node);
+
+[Stage(Reads = [typeof(WorkedTree), typeof(StateValue), typeof(GivenValue), typeof(Node), typeof(Owner), typeof(Together)])]
 public static class CountingValues
 {
+    [Rule] static Facts<IsValueGiven> Given(Table<GivenValue> all) => from one in all.Rows select new IsValueGiven(one.Node);
+
     [Rule] static Facts<ValuesGiven> Values(Table<StateValue> all) => from one in all.Rows select new ValuesGiven(one.Of, 1);
 }
 
@@ -519,7 +555,7 @@ public static class CountingAll
 [Pipeline(
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(WorkedTree), typeof(StateValue), typeof(ConstantNumber), typeof(LoopNumbers),
-        typeof(byte)],
+        typeof(AskedCase), typeof(GivenValue), typeof(byte)],
     Stages = [typeof(CountingValues), typeof(WorkingOut), typeof(CountingCases), typeof(CountingAll)],
-    Outputs = [typeof(ComesTo), typeof(WorkedCase), typeof(IsAllKnown)])]
+    Outputs = [typeof(ComesTo), typeof(WorkedCase), typeof(IsAllKnown), typeof(Gave)])]
 public static partial class StateWorking;

@@ -76,13 +76,17 @@ public class GroupingTests
         var pipeline = Program.Value.GetType("P")!;
         var fill = Program.Value.GetType("Fill")!.GetMethod("Of")!;
         var seed = 0;
-        foreach (var rows in (int[])[1, 100, 5000, 100_000])
+
+        // With its lowest bounds the CPU groups by a table what has fewer rows than are sampled to say how many groups there may be.
+        var lowest = Canopy.Cpu.CpuBounds.Chosen(new System.Random(0), isLowest: true);
+        Device[] devices = [Device.Cores, Device.SingleCore, new Canopy.Cpu.CpuDevice(new(1, int.MaxValue) { Bounds = lowest }), new Canopy.Cpu.CpuDevice(new(4, 1) { Bounds = lowest })];
+        foreach (var rows in (int[])[1, 3, 100, 3000, 5000, 100_000])
             foreach (var different in (int[])[1, 7, 1000, 50_000])
                 foreach (var same in (int[])[0, 1, 2])
                 {
                     var input = fill.Invoke(null, [rows, different, same, ++seed])!;
                     var expected = Agreement.Run(pipeline, input, Device.Scalar);
-                    foreach (var device in (Device[])[Device.Cores, Device.SingleCore])
+                    foreach (var device in devices)
                         Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input, device), $"{rows} rows, {different} different, C {same}, {device.Name}");
                 }
     }

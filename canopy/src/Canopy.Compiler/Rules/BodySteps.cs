@@ -262,6 +262,9 @@ public enum Happening
     /// </summary>
     SetBit, SetWord,
 
+    /// <summary>For searches from many starts: the search of a parameter begins with a row and its word. The row is the second mark, the parameter the third.</summary>
+    Start,
+
     /// <summary>The row is counted if the first mark holds, for the part with the number.</summary>
     Count,
 

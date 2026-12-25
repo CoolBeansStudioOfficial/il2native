@@ -93,6 +93,11 @@ public class FailureTests
             var above = Flat.Run(Input(200_000), device);
             Assert.Equal(RunStatus.NeedsMoreRoom, above.Status);
             Assert.Contains("through several bindings", above.Problem, StringComparison.Ordinal);
+
+            // Once it is known to need more than the card can give, the run says that another one is of no use.
+            var again = Flat.Run(Input(200_000), device);
+            Assert.True(again is { Status: RunStatus.NeedsMoreRoom, IsBeyondDevice: true }, $"{again.Status}: {again.Problem}");
+            Assert.Contains("cannot hold", again.Problem, StringComparison.Ordinal);
         }
     }
 

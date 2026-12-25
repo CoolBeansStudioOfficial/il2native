@@ -85,6 +85,31 @@ public class ShapeTests
             Assert.Equal(name != "OnDoubles", copies.Contains(name));
     }
 
+    /// <summary>A copy takes along the types that only the class of the rule sees, with what they convert.</summary>
+    [Fact]
+    public void A_copy_takes_along_private_types()
+    {
+        var (built, errors) = Build.Compile("""
+            [Table] public readonly partial record struct N(double D);
+            [Fact(Combine.Only)] public readonly partial record struct Small(Ref<N> N, int Value);
+            [Stage(Reads = [typeof(N)])] public static class Smalls
+            {
+                enum Sign : byte { Below, Above }
+                readonly record struct Parts(Sign Sign, double Size)
+                {
+                    public const int Base = 10;
+                    public static int Whole(Parts parts) => (int)parts.Size + Base;
+                    public static Parts Of(double value) => new(value < 0 ? Sign.Below : Sign.Above, value);
+                }
+                static int Read(Parts parts) => parts.Sign == Sign.Below ? -Parts.Whole(parts) : Parts.Whole(parts) + Parts.Base;
+                [Rule] static Facts<Small> Of(Table<N> ns) => from n in ns.Rows select new Small(n, Read(Parts.Of(n.D)) + (int)n.D);
+            }
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(Smalls)], Outputs = [typeof(Small)])] public static partial class P;
+            """, "Hidden");
+        Assert.Empty(errors);
+        Assert.NotEmpty(Build.Emit(built));
+    }
+
     /// <summary>A library's row functions have their copies in the library, and the copies of a project that builds on it call them.</summary>
     [Fact]
     public void A_copy_calls_the_copies_of_a_library()
