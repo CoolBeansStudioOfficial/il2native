@@ -1590,6 +1590,14 @@ sealed class GpuRecording
                 break;
             }
 
+            // The kernels that read the pairs find them in where each row's begin, so only that is kept.
+            case Expand { Places: { } kept } expand:
+                PlaceColumn(kept, Rows(expand.Rows), more: 1);
+                foreach (var pause in Totals(Slot(expand.Count), Rows(expand.Rows), Slot(kept))) yield return pause;
+                yield return default;
+                Add(Step.Read, Rows(expand.Expanded), Slot(kept), Rows(expand.Rows));
+                break;
+
             case Expand expand:
                 foreach (var pause in Expand(Slot(expand.Start), Slot(expand.Count), Rows(expand.Rows), expand.Expanded, expand.Owner, expand.Row))
                     yield return pause;
