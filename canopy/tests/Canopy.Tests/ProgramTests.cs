@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.Loader;
 using Canopy;
+using Canopy.Cpu;
 using Canopy.Compiler;
 using Microsoft.CodeAnalysis;
 
@@ -184,30 +185,38 @@ public class ProgramTests
     }
 
     /// <summary>
-    /// States that no table drives: some stay apart for ever, so that each part would be gone over from all of them, and some meet, so that
-    /// parts are gone over from those that are left. Both give what one row after another does, with what is counted along the way.
+    /// States that no table drives, on many rows. A step that only permutes them keeps all 32 apart for ever, so that each part would be gone
+    /// over once for each, and one core goes over the rows alone. One that leads them together has parts gone over once for each that is left,
+    /// with what is counted along the way. Both give what one row after another does.
     /// </summary>
-    [Fact]
-    public void States_that_meet_or_stay_apart_agree_on_many_rows()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void States_that_meet_or_stay_apart_agree_on_many_rows(bool isMeeting)
     {
         var states = string.Join(", ", Enumerable.Range(0, 32).Select(i => "S" + i));
         static string Chain(Func<int, int> next) => string.Join("", Enumerable.Range(0, 31).Select(i => $"s == S.S{i} ? S.S{next(i)} : ")) + $"S.S{next(31)}";
+        var step = isMeeting
+            ? $"turn == 0 ? {Chain(i => i / 2)} : turn == 1 ? s : {Chain(i => (i + 16) % 32)}"
+            : $"turn == 0 ? s : turn == 1 ? {Chain(i => (i + 1) % 32)} : {Chain(i => (i + 2) % 32)}";
+        var counted = isMeeting
+            ? "[Rule] static Facts<Count> Counts(Table<N> ns) => from p in (from n in ns.Rows orderby n select n).RunningTotal(n => n.Weight) select new Count(p.Row, p.Before);"
+            : "[Rule] static Facts<Count> Counts(Table<N> ns) => from n in ns.Rows select new Count(n, n.Weight);";
         var program = Build.Load($$"""
             using Canopy;
             public enum S : byte { {{states}} }
             [Table] public readonly partial record struct N(int Turn, int Weight);
-            [Fact(Combine.Only)] public readonly partial record struct Apart(Ref<N> N, S Is);
-            [Fact(Combine.Only)] public readonly partial record struct Meeting(Ref<N> N, S Is);
+            [Fact(Combine.Only)] public readonly partial record struct Got(Ref<N> N, S Is);
+            [Fact(Combine.Only)] public readonly partial record struct Count(Ref<N> N, long Before);
             static class Rules
             {
-                static S Round(S s, int turn) => turn == 0 ? s : turn == 1 ? {{Chain(i => (i + 1) % 32)}} : {{Chain(i => (i + 2) % 32)}};
-                static S Half(S s, int turn) => turn == 0 ? {{Chain(i => i / 2)}} : turn == 1 ? s : {{Chain(i => (i + 16) % 32)}};
+                static S Step(S s, int turn) => {{step}};
 
-                [Rule] static Facts<Apart> Turns(Table<N> ns) => from s in ns.SolveSequence(S.S3, (N n, S was) => Round(was, n.Turn + n.Weight)) select new Apart(s.Row, s.After);
-                [Rule] static Facts<Meeting> Halves(Table<N> ns) => from s in ns.SolveSequence(S.S3, (N n, S was) => Half(was, n.Turn + n.Weight)) select new Meeting(s.Row, s.After);
+                [Rule] static Facts<Got> Steps(Table<N> ns) => from s in ns.SolveSequence(S.S3, (N n, S was) => Step(was, n.Turn + n.Weight)) select new Got(s.Row, s.After);
+                {{counted}}
             }
             [Stage(Reads = [typeof(N)], Rules = [typeof(Rules)])] public static class Stepping;
-            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(Stepping)], Outputs = [typeof(Apart), typeof(Meeting)])] public static partial class P;
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(Stepping)], Outputs = [typeof(Got), typeof(Count)])] public static partial class P;
             public static class Host
             {
                 public static object Fill(int rows)
@@ -223,7 +232,8 @@ public class ProgramTests
         {
             var input = program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [rows])!;
             var expected = Agreement.Run(type, input, Device.Scalar);
-            foreach (var device in Devices.For(rows).Append(Device.Cores)) Agreement.SameSolved(type, input, expected, device, $"{rows} rows, {device.Name}");
+            foreach (var device in Devices.For(rows).Append(Device.Cores).Append(new CpuDevice(new(16, 4096))))
+                Agreement.SameSolved(type, input, expected, device, $"{rows} rows, {device.Name}");
         }
     }
 
