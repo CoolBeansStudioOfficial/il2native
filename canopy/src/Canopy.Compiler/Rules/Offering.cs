@@ -30,10 +30,21 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That a rule goes over more than one table, or over ranges or sets, so that its steps have an order to be found.</summary>
 [Fact(Combine.Any)] public readonly partial record struct NeedsPlacing(Ref<Owner> Rule);
 
+/// <summary>An expression whose value is ordered by one word, so that lists can be met by it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsOneWordKey(Ref<Node> Node);
+
+static class WordKeys
+{
+    [Rule] static Facts<IsOneWordKey> Ordered(Table<Node> nodes) => from node in nodes.Rows from type in node.Type where type.HasOneWord select new IsOneWordKey(node);
+}
+
+[Stage(Reads = [typeof(Node), typeof(HasOneWord)], Rules = [typeof(WordKeys)])]
+public static class FindingWordKeys;
+
 [Pipeline(
     Inputs = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(byte), typeof(GrownBy)],
-    Stages = [typeof(Offering)],
-    Outputs = [typeof(OffersVariable), typeof(IsRowStep), typeof(OrdersInside), typeof(ReadsMore), typeof(StepReadsMore), typeof(NeedsPlacing)])]
+    Stages = [typeof(Offering), typeof(FindingOneWords), typeof(FindingWordKeys)],
+    Outputs = [typeof(OffersVariable), typeof(IsRowStep), typeof(OrdersInside), typeof(ReadsMore), typeof(StepReadsMore), typeof(NeedsPlacing), typeof(IsOneWordKey)])]
 public static partial class Offers;
 
 [Stage(Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Name), typeof(GrownBy)], Rules = [typeof(HoldingVariables), typeof(OfferingRows), typeof(ReadingTables)])]

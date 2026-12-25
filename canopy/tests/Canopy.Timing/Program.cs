@@ -12,6 +12,7 @@ using CanopyTests;
 // to having the outputs, solved and unsolved, and every answer is compared with the one found one step at a time. Cards run everything
 // twice: with an empty folder of translated kernels, and with the folder the first pass filled. On CUDA the warm runs are also paired
 // with and without the report. Everything that is printed goes into results/<machine>.txt beside this file.
+// The first runs of a pipeline in a process are mostly the JIT's, so the first is reported by itself and not with those after it.
 //   dotnet run -c Release --project tests/Canopy.Timing [the number of warm runs] [cpu, cards, cuda or parallel] [the number of copies of the graph] [commit=what is measured]
 var warm = args.Length > 0 && int.TryParse(args[0], out var asked) ? asked : 9;
 var copies = args.Length > 2 && int.TryParse(args[2], out var times_) ? times_ : 1;
