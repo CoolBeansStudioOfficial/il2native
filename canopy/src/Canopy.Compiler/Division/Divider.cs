@@ -136,6 +136,9 @@ sealed partial class Divider
         }
 
         recorder.Counts = counts;
+
+        // What rules said of the plan holds every table of the runs that said it, and writing the kernels needs none of it.
+        divided = null!;
         return () => new(
             new string([.. storage]), counts, [.. inputs.Select(i => layouts.Tables[i])], [.. facts.Select(f => layouts.Tables[f.Name])],
             rules, commands, kernels, isGpu ? "" : cpu.Finish(), isGpu ? card.Finish() : [], texts.ToString());

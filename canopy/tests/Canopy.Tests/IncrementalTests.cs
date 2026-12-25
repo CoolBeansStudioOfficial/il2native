@@ -58,6 +58,27 @@ public class IncrementalTests
     }
 
     [Fact]
+    public void What_is_written_for_a_pipeline_depends_on_no_other()
+    {
+        const string Mine = """
+            [Table] public readonly partial record struct M(int X, int Y);
+            [Fact(Combine.Any)] public readonly partial record struct C(Ref<M> M);
+            [Stage(Reads = [typeof(M)])] public static class Three { [Rule] static Facts<C> R(Table<M> ms) => from m in ms.Rows where m.X == m.Y select new C(m); }
+            [Pipeline(Inputs = [typeof(M)], Stages = [typeof(Three)], Outputs = [typeof(C)])] public static partial class Q;
+            """;
+        const string Before = """
+            [Fact(Combine.Any)] public readonly partial record struct D(Ref<M> M);
+            [Stage(Reads = [typeof(M)])] public static class Four { [Rule] static Facts<D> S(Table<M> ms) => from m in ms.Rows where m.Y == m.X + 1 select new D(m); }
+            [Pipeline(Inputs = [typeof(M)], Stages = [typeof(Four)], Outputs = [typeof(D)])] public static partial class O;
+            """;
+        // The plan that a pipeline carries is left out: reading numbers variables through all rules of a project, so it does depend on them.
+        static string Written(string rules) => System.Text.RegularExpressions.Regex.Replace(
+            Assert.Single(Driver().RunGenerators(Project(rules, Elsewhere)).GetRunResult().GeneratedTrees, t => t.FilePath.EndsWith("Q.Pipeline.g.cs", StringComparison.Ordinal)).ToString(),
+            "Unpack\\(\"[^\"]*\"", "");
+        Assert.Equal(Written(Mine), Written(Before + "\n" + Mine));
+    }
+
+    [Fact]
     public void A_change_to_a_rule_is_written()
     {
         var first = Driver().RunGenerators(Project(Rules, Elsewhere));
