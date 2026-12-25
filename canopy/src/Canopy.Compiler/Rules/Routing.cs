@@ -84,7 +84,7 @@ public enum Purpose
     Reads = [
         typeof(Partition), typeof(DividedRule), typeof(OwnerIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn),
         typeof(TableColumn), typeof(Slot), typeof(RouteOf), typeof(RouteFrom), typeof(Has), typeof(NeededAfter), typeof(LastOver), typeof(LeavesOut), typeof(LeavesOutLast), typeof(Running), typeof(IsPlain), typeof(IsStored), typeof(IsNaming),
-        typeof(Stores), typeof(Always), typeof(AlwaysGiven), typeof(Computes), typeof(WordsOfOrder), typeof(NeededTotal), typeof(PlacedGroup), typeof(IsComposed), typeof(Ending)])]
+        typeof(Stores), typeof(Always), typeof(AlwaysGiven), typeof(Computes), typeof(WordsOfOrder), typeof(NeededTotal), typeof(PlacedGroup), typeof(IsComposed), typeof(Ending), typeof(GrownOf), typeof(GrownFact)])]
 public static class Routing
 {
     // The numbers of the commands for one node. Those of the rows that a step looks for come first: two for each of up to two sides.
@@ -294,8 +294,19 @@ public static class Routing
         5 => run.Do == CommandKind.Emplace ? Hand.NewCount() : run.Do == CommandKind.Chain ? Hand.NewColumn(Stored.Narrow) : Hand.Nothing(),
         6 => run.Do == CommandKind.Chain ? Hand.NewColumn(Stored.Narrow) : Hand.Nothing(),
         7 => run.Do == CommandKind.Emplace ? Hand.Flag(run.Form == KernelForm.CountingAndStoring) : run.Do == CommandKind.Produce ? Hand.Flag(IsSet(run)) : Hand.Nothing(),
+        8 => run.Do != CommandKind.Produce ? Hand.Nothing() : IsClaimed(run) && run.For.GrownOf is { } fact ? Hand.Grown(fact.Number) : Hand.Number(-1),
+        9 => run.Do != CommandKind.Produce ? Hand.Nothing() : IsClaimed(run) && run.For.GrownOf is { } grown ? Hand.KernelMade(Repeating.WordsAtFirst(grown)) : Hand.Number(-1),
         _ => Hand.Nothing(),
     };
+
+    /// <summary>
+    /// Whether the table of a fact takes the rows of a command as they are made, so that one which says nothing new is never written. So it is
+    /// with what a rule makes in a round, on a CPU, if a hash finds the facts: most of what a rule makes then may be there already. Facts that
+    /// are about a row are found without one, and there is at most one of each; how deep a nested fact is, a merge looks at first.
+    /// </summary>
+    static bool IsClaimed(Ref<Running> run) =>
+        run.In.Target == Target.Cpu && run.Do == CommandKind.Produce && run.Makes == Purpose.Fact && run.At.Inside > 0 && run.For.GrownOf is { } fact && fact.Fact.Nesting == 0
+        && (Repeating.AboutRowsOf(fact.Fact) is null || fact.Fact.Combine == Combining.Union);
 
     /// <summary>Whether a row that is made twice counts once, because what is made of all of them says no more.</summary>
     /// <remarks>Not in a loop: what grows takes each row in once as it merges, and finding twice the same ones first costs more than it saves.</remarks>
@@ -305,7 +316,7 @@ public static class Routing
     [Rule]
     static Facts<Argument> Given(Table<Running> runs) =>
         from run in runs.Rows
-        from slot in run.In.Slots.Part(0, 8).Rows
+        from slot in run.In.Slots.Part(0, 10).Rows
         let value = ArgumentOf(run, slot.Number)
         where value.Is != Giving.Nothing
         select new Argument(run.In, run.At, KernelOf(run.Do) + slot.Number, 0, 0, 0, value, null);
@@ -453,7 +464,7 @@ public static class Routing
     [Rule]
     static Facts<MadeFacts> Made(Table<Running> runs) =>
         from run in runs.Rows where (run.Makes == Purpose.Fact || (run.Makes == Purpose.Places && run.Do == CommandKind.Produce && run.For.Kind == NodeKind.Emit)) && run.Form != KernelForm.Counting
-        select new MadeFacts(run.In, run.At, run.For, RowsMadeBy(run), new Label(WritesOf(run.Do), PlaceOf(run), 0));
+        select new MadeFacts(run.In, run.At, run.For, RowsMadeBy(run), new Label(WritesOf(run.Do), PlaceOf(run), 0), IsClaimed(run));
 
     [Rule]
     static Facts<AlsoCalled> RowsStored(Table<Running> runs) =>

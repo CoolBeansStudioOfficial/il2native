@@ -121,6 +121,9 @@ public enum Giving
 
     /// <summary>Every value that what is carried by the command can have.</summary>
     States,
+
+    /// <summary>The number of the kernel with a label that an earlier command of the step has.</summary>
+    KernelMade,
 }
 
 /// <summary>What is given to a parameter, or is one of the items of what is given.</summary>
@@ -167,6 +170,9 @@ static class Hand
     public static Handed LastList() => new(Giving.LastList, Labels.One(), Stored.Narrow, 0);
 
     public static Handed Rounds(Parallel.Rounds rounds) => new(Giving.Rounds, Labels.One(), Stored.Narrow, (int)rounds);
+
+    /// <summary>A kernel that another command of the step, one before this, has.</summary>
+    public static Handed KernelMade(Label body) => new(Giving.KernelMade, body, Stored.Narrow, 0);
 
     public static Handed Grown(int number) => new(Giving.Grown, Labels.One(), Stored.Narrow, number);
 
@@ -380,4 +386,5 @@ public enum Task
 /// <summary>What a rule has made of its fact, before that is combined.</summary>
 /// <param name="At">The command that did. In a round there is one for each time that the rule runs.</param>
 /// <param name="First">The label of its columns, but for the part. That is <see cref="Labels.PartOf"/> the column and the leaf.</param>
-[Fact(Combine.Any)] public readonly partial record struct MadeFacts(Ref<Partition> In, Time At, Ref<Node> Output, Label Rows, Label First);
+/// <param name="IsClaimed">Whether the table of the fact took the rows as they were made, so that they are not in these columns.</param>
+[Fact(Combine.Any)] public readonly partial record struct MadeFacts(Ref<Partition> In, Time At, Ref<Node> Output, Label Rows, Label First, bool IsClaimed);
