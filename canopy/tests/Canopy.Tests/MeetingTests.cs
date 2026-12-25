@@ -34,6 +34,39 @@ public class MeetingTests
     }
 
     [Fact]
+    public void Lists_that_stay_while_one_changes_are_counted_right()
+    {
+        for (var seed = 0; seed < 600; seed++)
+        {
+            var random = new Random(seed);
+            var (sides, values) = (random.Next(2, 5), random.Next(4) == 0 ? 3_000_000 : random.Next(1, 80));
+            var columns = Enumerable.Range(0, sides).Select(_ => Enumerable.Range(0, random.Next(1, 200)).Select(_ => random.Next(values)).Order().ToArray()).ToArray();
+            var meeting = new Meeting(sides);
+            var lists = new (int From, int To)[sides];
+            for (var turn = 0; turn < 40; turn++)
+            {
+                // Mostly one list changes and often none or several.
+                var changing = random.Next(8) == 0 ? -1 : random.Next(4) == 0 ? random.Next(sides) : sides - 1;
+                for (var side = 0; side < sides; side++)
+                {
+                    if (turn == 0 || changing == -1 && random.Next(2) == 0 || side == changing)
+                    {
+                        var from = random.Next(columns[side].Length);
+                        lists[side] = (from, random.Next(from, columns[side].Length + 1));
+                    }
+
+                    meeting.Side(side, columns[side], lists[side].From, lists[side].To);
+                }
+
+                var common = Enumerable.Range(0, sides)
+                    .Select(side => columns[side][lists[side].From..lists[side].To].GroupBy(v => v).ToDictionary(g => g.Key, g => (long)g.Count()))
+                    .Aggregate((one, other) => one.Where(o => other.ContainsKey(o.Key)).ToDictionary(o => o.Key, o => o.Value * other[o.Key]));
+                Assert.Equal(common.Values.Sum(), meeting.Count());
+            }
+        }
+    }
+
+    [Fact]
     public void Two_lists_are_counted_however_long_their_runs()
     {
         for (var seed = 0; seed < 4000; seed++)

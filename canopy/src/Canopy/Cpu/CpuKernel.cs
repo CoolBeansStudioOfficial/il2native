@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
 using System.Runtime.Intrinsics;
 using Canopy.Parallel;
 
@@ -195,6 +196,9 @@ public sealed class CpuColumns
 
     public KeyIndex Index(int start) => Indexes[start];
 
+    /// <summary>Where the rows of each place of a lookup begin.</summary>
+    public KeyStarts Starts(int start) => new(Narrow(start), Indexes[start].Slots);
+
     /// <summary>As many numbers as a vector has, from bytes.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector<int> Widen(byte[] column, int row)
@@ -314,19 +318,101 @@ public sealed class CpuColumns
     public static T At<T>(T[] column, int row) where T : struct => (uint)row < (uint)column.Length ? column[row] : default;
 }
 
-/// <summary>Finds the rows with a key. The rows of each place are next to each other.</summary>
-/// <param name="least">The smallest first word of a key.</param>
-/// <param name="leastSecond">The smallest second one.</param>
-/// <param name="seconds">How many numbers there are from that to the largest.</param>
-/// <param name="places">How many places there are.</param>
-/// <param name="shift">
-/// How many numbers there are for each row, as a power of two. The last one is the row. If each key has a place of its own, there is no
-/// other. Otherwise keys are found by their hash, and the words of the row's key come first, so that other keys at the same place are
-/// passed over without looking anywhere else.
-/// </param>
+/// <summary>The starts of the places of a lookup, however its keys are found.</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public readonly struct KeyIndex(uint least, uint leastSecond, uint seconds, int places, int shift)
+public readonly struct KeyStarts(int[] starts, int[]? slots)
 {
+    /// <summary>The numbers that the starts are read from, if keys are not in a table.</summary>
+    public int[] Numbers => starts;
+
+    /// <summary>
+    /// Where the rows of a place begin, which is the next number where they end. In a table a place is four times a slot, and twice whether the
+    /// key is in it, so that both are known without another look.
+    /// </summary>
+    public int this[int at]
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => slots is null ? starts[at] : (at >>> 2) + (at & (at >>> 1) & 1);
+    }
+}
+
+/// <summary>Finds the rows with a key. The rows of each place are next to each other.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public readonly struct KeyIndex
+{
+    // Four fields, so that the runtime keeps each in a register of its own in a kernel's loop.
+    readonly uint least;
+    readonly ulong second, shape;
+
+    /// <param name="least">The smallest first word of a key.</param>
+    /// <param name="leastSecond">The smallest second one.</param>
+    /// <param name="seconds">How many numbers there are from that to the largest.</param>
+    /// <param name="places">How many places there are.</param>
+    /// <param name="shift">
+    /// How many numbers there are for each row, as a power of two. The last one is the row. If each key has a place of its own, there is no
+    /// other. Otherwise keys are found by their hash, and the words of the row's key come first, so that other keys at the same place are
+    /// passed over without looking anywhere else.
+    /// </param>
+    public KeyIndex(uint least, uint leastSecond, uint seconds, int places, int shift) =>
+        (this.least, second, shape) = (least, leastSecond | (ulong)seconds << 32, (uint)places | (ulong)(uint)shift << 32);
+
+    uint leastSecond => (uint)second;
+
+    uint seconds => (uint)(second >> 32);
+
+    int places => (int)shape;
+
+    int shift => (int)(shape >> 32);
+
+    // Keys of one word of which no two rows have the same are found in one table of keys and rows, half of it empty: each is in the first
+    // place from that of its hash on that had none when it came, and a row of -1 marks what is still empty. So a look reads one place of
+    // memory where lists read two, the start and the list.
+    readonly int[]? slots;
+
+    internal int[]? Slots => slots;
+
+    KeyIndex(int[] slots, int places) : this(0, 0, 0, places, 1) => this.slots = slots;
+
+    /// <summary>One table for keys of one word that no two rows share, in the members of a lookup, or null if two rows do.</summary>
+    /// <param name="slots">Two numbers for each slot, all -1.</param>
+    internal static KeyIndex? Table(int[] slots, int places, int[] word, int[]? left, int rows, Workers workers)
+    {
+        var index = new KeyIndex(slots, places);
+        var isShared = false;
+        workers.For(rows, (_, from, to) =>
+        {
+            ref var first = ref Unsafe.As<int, long>(ref MemoryMarshal.GetArrayDataReference(slots));
+            for (var i = from; i < to && !Volatile.Read(ref isShared); i++)
+            {
+                if (left is not null && left[i] < 0) continue;
+                var (key, entry) = (word[i], (uint)word[i] | (long)i << 32);
+                for (var slot = index.PlaceOf(CpuColumns.Hash(0, key)); ; slot = slot + 1 == places ? 0 : slot + 1)
+                {
+                    var seen = Interlocked.CompareExchange(ref Unsafe.Add(ref first, slot), entry, -1L);
+                    if (seen == -1L) break;
+                    if ((int)seen == key)
+                    {
+                        Volatile.Write(ref isShared, true);
+                        break;
+                    }
+                }
+            }
+        });
+        return isShared ? null : index;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    int Find(int word)
+    {
+        ref var first = ref Unsafe.As<int, long>(ref MemoryMarshal.GetArrayDataReference(slots!));
+        for (var slot = PlaceOf(CpuColumns.Hash(0, word)); ; slot = slot + 1 == places ? 0 : slot + 1)
+        {
+            // A slot holds the key below and the row above, which is -1 where the slot is empty.
+            var entry = Unsafe.Add(ref first, slot);
+            if (entry < 0) return 4 * slot;
+            if ((int)entry == word) return 4 * slot + 2;
+        }
+    }
     /// <summary>The shift for keys of so many words that are found by their hash.</summary>
     internal static int ShiftFor(int words) => 32 - BitOperations.LeadingZeroCount((uint)words);
 
@@ -336,7 +422,7 @@ public readonly struct KeyIndex(uint least, uint leastSecond, uint seconds, int 
 
     /// <summary>The place of a key. If each has its own, one that no row has gets the place after all, which has no rows.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Place(int word) => shift > 0 ? PlaceOf(CpuColumns.Hash(0, word)) : (int)Math.Min((uint)word - least, (uint)places);
+    public int Place(int word) => slots is not null ? Find(word) : shift > 0 ? PlaceOf(CpuColumns.Hash(0, word)) : (int)Math.Min((uint)word - least, (uint)places);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Place(int word, int second)
@@ -354,6 +440,60 @@ public readonly struct KeyIndex(uint least, uint leastSecond, uint seconds, int 
         var hash = 0u;
         foreach (var word in words) hash = CpuColumns.Hash(hash, word);
         return PlaceOf(hash);
+    }
+
+    /// <summary>
+    /// Whether what looks read is more than the last cache holds. Only then is asking ahead for it worth the keys being computed twice: on a
+    /// Ryzen 7 7800X3D, 10 M looks among 10 M keys took a fifth less so, and among 1 M keys no less.
+    /// </summary>
+    public bool IsFar(int[] starts, int[] members) => sizeof(int) * ((long)starts.Length + members.Length) > Sorting.LastCache;
+
+    /// <summary>
+    /// Asks the cache for what a look for a key reads first: its slot of a table, or where the rows of its place begin. A kernel asks this for
+    /// some rows ahead of those that it works on, so that the processor waits for memory for many rows at once (Chen, Ailamaki, Gibbons and
+    /// Mowry, "Improving Hash Join Performance through Prefetching", ICDE 2004).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Ask(int[] starts, int word)
+    {
+        if (slots is not null) Fetch(slots, 2 * PlaceOf(CpuColumns.Hash(0, word)));
+        else Fetch(starts, Place(word));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Ask(int[] starts, int word, int second) => Fetch(starts, Place(word, second));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Ask(int[] starts, int word, int second, int third) => Fetch(starts, Place(word, second, third));
+
+    public void Ask(int[] starts, params ReadOnlySpan<int> words) => Fetch(starts, Place(words));
+
+    /// <summary>Asks for where the rows of a place are, by where they begin, which was asked for before. A slot of a table holds its row.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void AskMembers(int[] starts, int[] members, int word)
+    {
+        if (slots is null) FetchMembers(members, starts[Place(word)]);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void AskMembers(int[] starts, int[] members, int word, int second) => FetchMembers(members, starts[Place(word, second)]);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void AskMembers(int[] starts, int[] members, int word, int second, int third) => FetchMembers(members, starts[Place(word, second, third)]);
+
+    public void AskMembers(int[] starts, int[] members, params ReadOnlySpan<int> words) => FetchMembers(members, starts[Place(words)]);
+
+    // What is asked for ahead may be past the end, which asking does not mind.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static unsafe void Fetch(int[] numbers, int at)
+    {
+        if (Sse.IsSupported) Sse.Prefetch0(Unsafe.AsPointer(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(numbers), at)));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    unsafe void FetchMembers(int[] members, int at)
+    {
+        if (Sse.IsSupported) Sse.Prefetch0(Unsafe.AsPointer(ref At(members, at)));
     }
 
     // Where a row is among the members comes from the starts, so it is always one of them.

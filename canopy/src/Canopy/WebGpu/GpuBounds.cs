@@ -45,6 +45,12 @@ sealed record GpuBounds
 
     public int RoundsBeforeShortcuts { get; init; } = 8;
 
+    /// <summary>
+    /// A window for tests. The least heap of a run is seen through four of these. The narrowest that is right would do as well, but as a kernel has few
+    /// bindings, a run would then have five megabytes, which many small programs need more than.
+    /// </summary>
+    public const int NarrowWindow = 20;
+
     /// <summary>Bounds that are each the usual one, the lowest that is right, or any between it and more than the usual one.</summary>
     /// <param name="isLowest">All are the lowest.</param>
     public static GpuBounds Chosen(Random random, bool isLowest, uint vendor)
@@ -55,7 +61,7 @@ sealed record GpuBounds
         return new()
         {
             FirstRounds = One(usual.FirstRounds, 1), DigitsFrom = One(usual.DigitsFrom, 0), AtOnceFrom = One(17, 0),
-            WindowBits = !isLowest && random.Next(2) == 0 ? usual.WindowBits : 18, HashRows = 1u << Math.Min(30, One(GpuHashing.LeastRows, 0)),
+            WindowBits = !isLowest && random.Next(2) == 0 ? usual.WindowBits : NarrowWindow, HashRows = 1u << Math.Min(30, One(GpuHashing.LeastRows, 0)),
             RoundsBeforePeeling = One(usual.RoundsBeforePeeling, 1), RoundsBeforeShortcuts = One(usual.RoundsBeforeShortcuts, 1),
             SlotsFrom = isLowest || random.Next(3) == 0 ? 70_000 : 0,
             CloseLinks = One(usual.CloseLinks, 0), CloseFacts = One(usual.CloseFacts, 0),

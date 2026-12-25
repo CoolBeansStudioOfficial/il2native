@@ -16,14 +16,13 @@ sealed record FlowIndex(IReadOnlyList<int> Columns, int Heads, int Next, Func<Ke
 /// <param name="Candidates">What rules found that wait for nothing, and what others found before.</param>
 /// <param name="Known">Its columns.</param>
 /// <param name="Held">The columns of the words that it is found by, and what else must be the same.</param>
-/// <param name="Identity">How many of these words tell facts apart.</param>
-/// <param name="Keys">Instead of them, all columns that are no more than what a rule gives, if what is stored tells facts apart. On CUDA they have no more than 64 bits together then.</param>
-/// <param name="KeyColumns">How many of its columns tell facts apart.</param>
+/// <param name="Record">Where a record of it has what, and what the kernels do with it, as rules say.</param>
+/// <param name="At">The register or word of each of its columns.</param>
 /// <param name="Ready">A column that says of which rows everything is written.</param>
 /// <param name="Better">How its value improves, or null if it stays what it is at first.</param>
 /// <param name="Uses">What each new one is for: the rules that read it.</param>
 sealed record FlowFact(
-    TableLayout Layout, int Rows, (int Rows, IReadOnlyList<int> Columns) Candidates, IReadOnlyList<int> Known, IReadOnlyList<int> Held, int Identity, IReadOnlyList<int> Keys, int KeyColumns, FlowForm Form, int Ready, int Nesting, FlowBetter? Better,
+    TableLayout Layout, int Rows, (int Rows, IReadOnlyList<int> Columns) Candidates, IReadOnlyList<int> Known, IReadOnlyList<int> Held, FlowRecord Record, IReadOnlyList<int> At, FlowForm Form, int Ready, int Nesting, FlowBetter? Better,
     Func<KernelWriter, (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words)> Candidate, List<FlowIndex> Indexes, List<IReadOnlyList<FlowStage>> Uses);
 
 /// <summary>How a value improves: a number that one of the card's operations keeps the best of.</summary>
@@ -97,12 +96,11 @@ sealed partial class Divider
             var sources = SourcesOf(fact, candidates);
             List<int> known = [.. layout.Columns.SelectMany(c => c)];
             var shape = step.Shapes[item];
-            var keys = shape.Form == FlowForm.Keyed ? known : [];
             var better = !shape.IsBetter ? null : new FlowBetter(shape.IsLeast, SpelledNumber(shape.Best), ColumnOf(FlowTables.Pending), ColumnOf(FlowTables.List));
             List<int> held = [.. layout.Held.Take((int)shape.Held)];
+            var arranged = step.Arranged!;
             var part = new FlowFact(
-                layout, layout.Rows, (named[new(Parameter.ConcatTotal, place, 0)], candidates), [.. known, .. fact.Nesting > 0 ? [layout.Nesting] : (int[])[]], held, (int)shape.Words, keys,
-                (int)shape.Columns, shape.Form, ColumnOf(FlowTables.Ready), fact.Nesting, better, w => Made(w, fact, shape, [.. sources.Select(w.Read)]), [], []);
+                layout, layout.Rows, (named[new(Parameter.ConcatTotal, place, 0)], candidates), [.. known, .. fact.Nesting > 0 ? [layout.Nesting] : (int[])[]], held, arranged.Records[item], arranged.At[item], shape.Form, ColumnOf(FlowTables.Ready), fact.Nesting, better, w => Made(w, fact, shape, [.. sources.Select(w.Read)]), [], []);
             int ColumnOf(int field) => given[(tables, item, field)].Single() is { Value.Is: Giving.NewColumn } made ? named[NameOf(made)] : -1;
 
             // Rows are put into lists by their words as they come. Lists that share their buckets with others are called by the names of those. One
@@ -139,12 +137,13 @@ sealed partial class Divider
         int Said(int parameter) => given[(CommandTables.Of(command.Do, parameter), 0, 0)].Single().Value.Number;
         if (cuda is null)
         {
-            var (columns, counts) = ((WgslKernels)card).AddAdvance(all, first, Said(6), out var parts);
+            var (columns, counts) = ((WgslKernels)card).AddAdvance(all, first, step.Arranged!, Said(6));
             reads = new(columns, counts);
-            return (kernels += parts.Count + 3) - parts.Count - 3;
+            var made = step.Arranged!.Kernel.Turns + 3;
+            return (kernels += made) - made;
         }
 
-        reads = cuda.AddFlow(all, first, step.Counting.Count, named[NameOf(given[(Parameter.FlowControl, 0, 0)].Single())], step.Tasks!.Value, out _);
+        reads = cuda.AddFlow(all, first, step.Counting.Count, named[NameOf(given[(Parameter.FlowControl, 0, 0)].Single())], step.Arranged!, step.Tasks!.Value, out _);
         return kernels++;
 
         Label Meant(Label name) => divided![partition, name] is { } other ? Meant(other) : name;
