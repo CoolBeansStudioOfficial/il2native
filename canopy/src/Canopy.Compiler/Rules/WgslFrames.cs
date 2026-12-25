@@ -257,7 +257,7 @@ static class WgslFrames
             }
         }
         fn defer(part: u32, row: u32, count: u32) -> bool {
-            let number = (script[0] >> select(16u, 1u, phase == 1u)) & 0x7fffu;
+            let number = script[select(2u, 1u, phase == 1u)];
             let list = state[number];
             let room = (state[number + 1u] - 2u) / 3u;
             if (room == 0u) { return false; }
@@ -281,7 +281,7 @@ static class WgslFrames
             return true;
         }
         fn take_hubs() {
-            let number = (script[0] >> select(1u, 16u, phase == 1u)) & 0x7fffu;
+            let number = script[select(1u, 2u, phase == 1u)];
             let list = state[number];
             let room = (state[number + 1u] - 2u) / 3u;
             let end = atomicLoad(&heap[list + 1u]);
@@ -313,11 +313,11 @@ static class WgslFrames
         fn come(to_: u32, word: u32) {
             §for fact§
             §if awaited§
-            if (to_ - state[script[4u + §fact§u]] < §rows§) {
+            if (to_ - state[script[6u + §fact§u]] < §rows§) {
                 §if valued§
-                mark§#known§(to_ - state[script[4u + §fact§u]], §unless least§~§end§word);
+                mark§#known§(to_ - state[script[6u + §fact§u]], §unless least§~§end§word);
                 §else§
-                chase(§fact§u, to_ - state[script[4u + §fact§u]]);
+                chase(§fact§u, to_ - state[script[6u + §fact§u]]);
                 §end§
                 return;
             }
@@ -466,7 +466,7 @@ static class WgslFrames
             if ((script[0] >> 31u) != 0u) {
                 if (word < words) {
                     for (var i = 0u; i < 8u; i++) {
-                        if (heavy(part, word * 32u + first + i)) { atomicStore(&heap[state[(script[0] >> 1u) & 0x7fffu]], 1u); }
+                        if (heavy(part, word * 32u + first + i)) { atomicStore(&heap[state[script[1]]], 1u); }
                     }
                 }
                 return;

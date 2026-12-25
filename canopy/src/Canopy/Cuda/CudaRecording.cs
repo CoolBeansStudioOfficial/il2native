@@ -129,7 +129,7 @@ sealed class CudaRecording
 
     int FirstSlot => CudaState.FirstCount + schedule.Counts;
 
-    int TemporarySlots => FirstSlot + 2 * schedule.Columns.Length;
+    int TemporarySlots => Math.Max(FirstSlot + 2 * schedule.Columns.Length, bounds.SlotsFrom);
 
     int TemporaryCounts => TemporarySlots + 2 * MostTemporarySlots;
 

@@ -32,6 +32,9 @@ sealed record GpuBounds
     /// <summary>From how many rows on groups may be found by a hash table rather than a sort.</summary>
     public uint HashRows { get; init; } = 1u << GpuHashing.LeastRows;
 
+    /// <summary>The fewest number that the places which only commands need have, so that tests number them as a program with very many columns does.</summary>
+    public int SlotsFrom { get; init; }
+
     /// <summary>After how many rounds of a repeat facts are peeled, and links are found that lead further than one.</summary>
     public int RoundsBeforePeeling { get; init; } = 15;
 
@@ -49,6 +52,7 @@ sealed record GpuBounds
             FirstRounds = One(usual.FirstRounds, 1), DigitsFrom = One(usual.DigitsFrom, 0), AtOnceFrom = One(17, 0),
             WindowBits = !isLowest && random.Next(2) == 0 ? usual.WindowBits : 18, HashRows = 1u << Math.Min(30, One(GpuHashing.LeastRows, 0)),
             RoundsBeforePeeling = One(usual.RoundsBeforePeeling, 1), RoundsBeforeShortcuts = One(usual.RoundsBeforeShortcuts, 1),
+            SlotsFrom = isLowest || random.Next(3) == 0 ? 70_000 : 0,
         };
     }
 }
