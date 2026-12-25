@@ -270,7 +270,9 @@ sealed class CudaRecording
 
     void Wait(string? command, int[] numbers, int kernel, bool isAlone, Launch what, int phases = 1)
     {
-        if (command is not null) arguments.Check(command, numbers.Length);
+        // These two are written out for as many columns as one of them may have, and read three numbers for each that they are given.
+        if (ReferenceEquals(command, CudaCommands.Take) || ReferenceEquals(command, CudaCommands.Append)) ArgumentOutOfRangeException.ThrowIfNotEqual(numbers.Length, 3 + 3 * numbers[2]);
+        else if (command is not null) arguments.Check(command, numbers.Length);
         waiting.Add((kernel, command, Write(numbers.Select(n => (uint)n)), isAlone, phases, chain, what with { Command = command, Numbers = NumbersFor(command, numbers) }));
     }
 
