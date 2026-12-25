@@ -343,7 +343,9 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
                 var (one, two) = (Rows(fewer.One).ToLookup(row => new Cells([.. fewer.KeysOfOne.Select(k => Eval(k, row))])), Rows(fewer.Two).ToLookup(row => new Cells([.. fewer.KeysOfTwo.Select(k => Eval(k, row))])));
                 return Rows(fewer.Input).Where(row => one[new([.. fewer.OneKeys.Select(k => Eval(k, row))])].Count() <= two[new([.. fewer.TwoKeys.Select(k => Eval(k, row))])].Count() == fewer.IsFirst);
             case Group group:
-                return Rows(group.Input).GroupBy(row => new Cells([.. group.KeyValues.Select(k => Eval(k, row))])).Select(g =>
+                // Which order groups come in is said nowhere by the language. Every device gives them in that of their keys, which a claim that a
+                // table is in order relies on.
+                return Rows(group.Input).GroupBy(row => new Cells([.. group.KeyValues.Select(k => Eval(k, row))])).OrderBy(g => g.Key, ByKeys(group)).Select(g =>
                 {
                     var result = new Dictionary<int, object?>();
                     for (var i = 0; i < group.Keys.Count; i++) result[group.Keys[i].Id] = g.Key.Items[i];
@@ -787,6 +789,14 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
 
         return 0;
     }
+
+    Comparer<Cells> ByKeys(Group group) => Comparer<Cells>.Create((a, b) =>
+        Enumerable.Range(0, group.Keys.Count).Select(i => (a.Items[i], b.Items[i]) switch
+        {
+            (Cells x, Cells y) => Compare(x, y, ((StructDeclaration)types[((NamedType)group.Keys[i].Type).Name]).Fields),
+            (Span x, Span y) => (x.Start, x.Count).CompareTo((y.Start, y.Count)),
+            var (x, y) => Compare(x, y, group.Keys[i].Type),
+        }).FirstOrDefault(c => c != 0));
 
     /// <summary>What a tree or a graph gives each row.</summary>
     static IReadOnlyList<Local> ValuesOf(Relation from) => from switch

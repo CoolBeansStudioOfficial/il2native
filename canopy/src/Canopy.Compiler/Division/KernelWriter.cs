@@ -340,6 +340,17 @@ sealed class KernelWriter
         return Giving(Act.MeetCount, Primitive.I64, a: meeting.Of);
     }
 
+    /// <summary>Gives a list that stays while the rows of an inner loop change another one.</summary>
+    public void MeetKeep(Leaf meeting, int side, int values, Leaf from, Leaf to) => Do(Act.MeetKeep, x: side, y: values, operands: [meeting.Of, Of(from), Of(to)]);
+
+    /// <summary>The count of the lists that are kept and this one.</summary>
+    public Leaf MeetLook(Leaf meeting, int side, int values, Leaf from, Leaf to)
+    {
+        GoesOver = true;
+        var effect = Do(Act.MeetLook, Primitive.I64, x: side, y: values, operands: [meeting.Of, Of(from), Of(to)]);
+        return new(bodies.Add(new Recorded(Body, 0, QuantityKind.Result, null, 1, Primitive.I64, 0, null, null, null, effect, null, null, null, null, null)), 0, Primitive.I64);
+    }
+
     public Leaf MeetFrom(Leaf meeting, int side) => Giving(Act.MeetFrom, Primitive.I32, x: side, a: meeting.Of);
 
     public Leaf MeetTo(Leaf meeting, int side) => Giving(Act.MeetTo, Primitive.I32, x: side, a: meeting.Of);

@@ -28,11 +28,11 @@ public sealed class ScalarRun
         {
             input.CopyTo(store);
             schedule(run);
-            return new(RunStatus.Done, output(new(store, run.written)), null, store.Used, [.. run.costs.Values], store, options);
+            return new(RunStatus.Done, output(new(store, run.written)), null, store.Most, [.. run.costs.Values], store, options);
         }
         catch (RunStopped stopped)
         {
-            return new(stopped.Status, null, stopped.Message, store.Used, [.. run.costs.Values], null, options);
+            return new(stopped.Status, null, stopped.Message, store.Most, [.. run.costs.Values], null, options);
         }
     }
 
@@ -54,6 +54,7 @@ public sealed class ScalarRun
         costs[name] = cost with { Rounds = cost.Rounds + 1 };
         var start = isTimed ? Stopwatch.GetTimestamp() : 0;
         body(this);
+        store.LetGo();
         if (isTimed) costs[name] = costs[name] with { Time = cost.Time + Stopwatch.GetElapsedTime(start) };
     }
 
@@ -71,7 +72,13 @@ public sealed class ScalarRun
     /// <summary>Takes the facts a rule produced. The rule has read everything it reads before any is added.</summary>
     public void Emit<T>(Facts<T> facts) where T : struct, ITable<T>
     {
-        var produced = facts.Items().ToList();
+        var produced = new List<Item<T>>();
+        foreach (var item in facts.Items())
+        {
+            store.Hold<T>();
+            produced.Add(item);
+        }
+
         costs[rule] = costs[rule] with { Rows = costs[rule].Rows + produced.Count };
         var table = store.Facts<T>();
         foreach (var (fact, evidence) in produced)

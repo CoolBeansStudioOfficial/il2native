@@ -13,6 +13,9 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
 {
     readonly SemaphoreSlim turn = new(1);
     GpuSession? session;
+
+    /// <summary>The width of the windows that the session was opened with.</summary>
+    int opened;
     public override string Name => name;
 
     /// <summary>The PCI number of who made the card.</summary>
@@ -21,6 +24,9 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
 
     /// <summary>From how many rows on it goes which way. Set them before the first run.</summary>
     internal GpuBounds Bounds { get; set; } = GpuBounds.Usual(vendor);
+
+    /// <summary>For tests: how many rows the last run grouped by a table.</summary>
+    internal long RowsByTable => session?.RowsByTable ?? 0;
 
     internal int FirstRounds
     {
@@ -116,16 +122,19 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
     {
         var start = Stopwatch.GetTimestamp();
         Renew();
-        session ??= await GpuSession.OpenAsync(await open(), FirstRounds, WindowBits);
+        if (session is null) (session, opened) = (await GpuSession.OpenAsync(await open(), FirstRounds, WindowBits), WindowBits);
         await session.Translated(program);
         ready[program] = true;
         return Stopwatch.GetElapsedTime(start);
     }
 
-    /// <summary>A device that was lost is given up, with what was prepared on it.</summary>
+    /// <summary>
+    /// A device that was lost is given up, with what was prepared on it. So is one that was opened to see the heap through other windows, as
+    /// its kernels were translated for those.
+    /// </summary>
     void Renew()
     {
-        if (session is not { IsLost: true }) return;
+        if (session is null || (!session.IsLost && opened == WindowBits)) return;
         session.Dispose();
         session = null;
         ready.Clear();
@@ -170,19 +179,19 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
         Renew();
         try
         {
-            var opened = TimeSpan.Zero;
+            var opening = TimeSpan.Zero;
             if (session is null)
             {
                 var start = Stopwatch.GetTimestamp();
                 session = await GpuSession.OpenAsync(await open(), FirstRounds, WindowBits);
-                opened = Stopwatch.GetElapsedTime(start);
+                (opening, opened) = (Stopwatch.GetElapsedTime(start), WindowBits);
             }
 
             (session.Preparing, session.MostBytes, session.FailsProbe, session.SecondsPerSubmission) = (default, MostBytes, FailsProbe, SecondsPerSubmission);
             var result = await session.RunAsync(program, input, options, Bounds, AfterSubmit);
             (Submissions, Waits) = (session.Submissions, session.Waits);
             ready[program] = true;
-            return result with { Preparation = opened + session.Preparing };
+            return result with { Preparation = opening + session.Preparing };
         }
         catch (DeviceLostException lost)
         {

@@ -313,7 +313,7 @@ public static class Framing
             or Act.Lower or Act.Raise or Act.AddTo or Act.Swap or Act.VectorLoad or Act.VectorStore
         || (line.Do == Act.Load && (line.B != 2 || target != Target.Cpu));
 
-    static bool NamesSecond(Ref<Instruction> line) => line.Do is Act.OverChain or Act.HasKey or Act.FirstKey or Act.AfterKey or Act.RowOf or Act.MeetSide || (line.Do == Act.WriteRange && line.From != Primitive.U8);
+    static bool NamesSecond(Ref<Instruction> line) => line.Do is Act.OverChain or Act.HasKey or Act.FirstKey or Act.AfterKey or Act.RowOf or Act.MeetSide or Act.MeetKeep or Act.MeetLook || (line.Do == Act.WriteRange && line.From != Primitive.U8);
 
     /// <summary>Whether a line asks how large that column is.</summary>
     static bool NamesSize(Ref<Instruction> line, Target target) => target != Target.Cpu && (line.Do is Act.HasBit or Act.OverChain || (line.Do == Act.Load && line.B != 0));
