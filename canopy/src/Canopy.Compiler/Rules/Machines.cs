@@ -31,6 +31,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>A function that a step cannot be followed into: it does more than give one value.</summary>
 [Fact(Combine.Any)] public readonly partial record struct NotSimple(Ref<Owner> Function);
 
+/// <summary>A call of a function that is followed into: what it is given is seen where the function reads it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsSteppedInto(Ref<Node> Call);
+
 /// <summary>That something is part of what the next value of a state is made of, through the functions it calls.</summary>
 [Fact(Combine.Any)] public readonly partial record struct InStep(Ref<Node> State, Ref<Node> Node);
 
@@ -107,6 +110,14 @@ public static class StepFinding
     static bool IsStatement(NodeKind kind) => kind is NodeKind.Assign or NodeKind.If or NodeKind.Loop or NodeKind.Break or NodeKind.Continue;
 
     [Rule]
+    static Facts<IsSteppedInto> Followed(Table<Node> nodes, Table<Owner> owners) =>
+        from node in nodes.Rows
+        where node.Kind == NodeKind.Call
+        join function in owners.Rows on new { node.Name, node.Owner.In, Kind = OwnerKind.Function } equals new { function.Name, function.In, function.Kind }
+        where !function.NotSimple
+        select new IsSteppedInto(node);
+
+    [Rule]
     static Facts<NotSimple> Statements(Table<Owner> owners) =>
         from function in owners.Rows where function.Kind == OwnerKind.Function from node in function.Nodes.Rows where IsStatement(node.Kind) select new NotSimple(function);
 
@@ -136,7 +147,7 @@ static class StepFollowing
     [Rule]
     static Facts<MadeOf> Parts(Table<InStep> all, Table<Inside> parts) =>
         from one in all
-        where one.Node.Kind is not (NodeKind.ColumnOf or NodeKind.Local or NodeKind.Return)
+        where one.Node.Kind is not (NodeKind.ColumnOf or NodeKind.Local or NodeKind.Return) && !one.Node.IsSteppedInto
         join part in parts.Rows on one.Node equals part.Of
         select new MadeOf(one.State, one.Node, part.Part);
 
@@ -150,14 +161,14 @@ static class StepFollowing
         select new MadeOf(one.State, one.Node, value);
 
     [Rule]
-    static Facts<MadeOf> ByReturn(Table<InStep> all, Table<Owner> owners, Table<Inside> parts) =>
+    static Facts<MadeOf> ByReturn(Table<InStep> all, Table<Owner> owners) =>
         from one in all
         where one.Node.Kind == NodeKind.Call
         join function in owners.Rows on new { one.Node.Name, one.Node.Owner.In, Kind = OwnerKind.Function } equals new { function.Name, function.In, function.Kind }
         from gives in function.Nodes.Rows
         where gives.Kind == NodeKind.Return
-        join part in parts.Rows on gives equals part.Of
-        select new MadeOf(one.State, one.Node, part.Part);
+        from value in gives.First
+        select new MadeOf(one.State, one.Node, value);
 
     [Rule] static Facts<InStep> Further(Table<MadeOf> all) => from one in all select new InStep(one.State, one.Part);
 
@@ -178,6 +189,15 @@ static class StepFollowing
 
     [Rule]
     static Facts<Moves> Itself(Table<InStep> all) => from one in all where one.Node.Kind == NodeKind.Local && one.Node == one.State.First select new Moves(one.State, one.Node);
+
+    // A call moves with what it is given, whether or not the function reads it.
+    [Rule]
+    static Facts<Moves> ByArgument(Table<Moves> all, Table<Inside> arguments, Table<InStep> steps) =>
+        from one in all
+        join argument in arguments.Rows on one.Node equals argument.Part
+        where argument.Of.Kind == NodeKind.Call
+        join step in steps on new { one.State, Node = argument.Of } equals new { step.State, step.Node }
+        select new Moves(one.State, argument.Of);
 
     [Rule]
     static Facts<Moves> ByPart(Table<Moves> all, Table<MadeOf> made) =>
