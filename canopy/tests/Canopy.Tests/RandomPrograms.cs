@@ -262,6 +262,7 @@ public abstract class RandomPrograms
             for (var i = 0; i < 2; i++) late.Add(Writing());
             if (further) Further();
             if (Chance(3)) Flags();
+            if (Chance(3)) Joined();
             var names = string.Join(", ", facts.Select(f => $"typeof({f[(f.IndexOf("struct ") + 7)..f.IndexOf('(', f.IndexOf("struct "))]})"));
 
             // A fact that is no output may be solved away. Some programs have most of them as outputs, some few, and
@@ -445,6 +446,28 @@ public abstract class RandomPrograms
             kept.Add($"typeof({of})");
         }
 
+        /// <summary>
+        /// A repeat of facts that only get added, whose rules join facts that grow with facts that grow. Their rows are found in lists that
+        /// get longer while the repeat runs. No program that this writes goes along such a list in an Advance, nor did one with further shapes
+        /// of the kind, so a fault there is only found by what <see cref="ColumnNameTests"/> reads in the compiler's own rules.
+        /// </summary>
+        void Joined()
+        {
+            var pairs = Fact("Any", "Ref<N> A, Ref<N> B");
+            var at = Fact("Any", "Ref<N> N");
+            string[] written =
+            [
+                $"Facts<{pairs}> A(Table<L> ls) => from l in ls select new {pairs}(l.From, l.To)",
+                $"Facts<{at}> B(Table<N> ns) => from n in ns.Rows where {Bool(1)} select new {at}(n)",
+                $"Facts<{at}> C(Table<{pairs}> ps) => from p in ps where p.A.{at} select new {at}(p.B)",
+                $"Facts<{pairs}> D(Table<{pairs}> ps, Table<{pairs}> qs) => from p in ps join q in qs on p.B equals q.A where p.A.{at} select new {pairs}(p.A, q.B)",
+                $"Facts<{pairs}> E(Table<{pairs}> ps) => from p in ps where p.B.{at} select new {pairs}(p.B, p.A)",
+            ];
+            random.Shuffle(written);
+            repeats.Add($"[Repeat(BoundedBy = \"the graph\")] static class {New("Joined")} {{ {string.Concat(written.Select(r => $"[Rule] static {r};\n"))} }}");
+            kept.Add($"typeof({pairs})");
+        }
+
         void Repeat()
         {
             var least = Fact("Min", "Ref<N> N, int V");
@@ -467,6 +490,12 @@ public abstract class RandomPrograms
                 $"Facts<{set}> H(Table<L> ls) => from l in ls from v in l.From.{set}{Extra()} select new {set}(l.To, v)",
                 $"Facts<{pairs}> I(Table<{pairs}> ps, Table<L> ls) => from p in ps join l in ls on p.B equals l.From select new {pairs}(p.A, l.To)",
                 $"Facts<{pairs}> J(Table<L> ls) => from l in ls where l.From.{any} || l.To.{set}.IsUnknown select new {pairs}(l.From, l.To)",
+
+                // Facts that grow are joined with facts that grow: each looks for the other in lists that get longer with them.
+                $"Facts<{pairs}> K(Table<{pairs}> ps, Table<{pairs}> qs) => from p in ps join q in qs on p.B equals q.A select new {pairs}(p.A, q.B)",
+
+                // Rows that still come refer to the rows that new facts are about.
+                $"Facts<{pairs}> M(Table<{pairs}> ps) => from p in ps where p.B.{any} select new {pairs}(p.B, p.A)",
             ];
             random.Shuffle(written);
             repeats.Add($"[Repeat(BoundedBy = \"the graph\")] static class {name} {{ {string.Concat(written.Select(r => $"[Rule] static {r};\n"))} }}");
