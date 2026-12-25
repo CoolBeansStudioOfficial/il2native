@@ -148,7 +148,7 @@ public partial class CommandTests
         foreach (var card in library?.Devices.Cast<Canopy.WebGpu.GpuDevice>() ?? [])
         {
             var bench = new Bench();
-            var (rows, table) = bench.Input([.. Enumerable.Repeat(1, size)]);
+            var (rows, table) = bench.Input(Enumerable.Repeat(1, size).ToArray());
             var (kept, index) = (bench.Count(), bench.Column());
             bench.Output(kept, index);
             bench.Check([new Keep(table[0], rows, kept, index)], [[Enumerable.Range(0, size).ToArray()]], devices: [card]);
