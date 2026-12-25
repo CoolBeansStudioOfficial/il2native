@@ -421,11 +421,11 @@ static class Weighting
 
     [Rule]
     static Facts<ChainLength> OfOtherwise(Table<Quantity> all) =>
-        from q in all.Rows where q.Form == QuantityKind.Choose from a in q.A from b in q.B from c in q.C from x in a.Effort from y in b.Effort from n in c.ChainLength select new ChainLength(q, n + 1);
+        from q in all.Rows where q.Form == QuantityKind.Choose from a in q.A from b in q.B from c in q.C from x in a.Effort from y in b.Effort from n in c.ChainLength select new ChainLength(q, Arithmetic.AddSaturating(n, 1));
 
     [Rule]
     static Facts<ChainLength> OfThen(Table<Quantity> all) =>
-        from q in all.Rows where q.Form == QuantityKind.Choose from a in q.A from b in q.B from c in q.C from x in a.Effort from z in c.Effort from n in b.ChainLength select new ChainLength(q, n + 1);
+        from q in all.Rows where q.Form == QuantityKind.Choose from a in q.A from b in q.B from c in q.C from x in a.Effort from z in c.Effort from n in b.ChainLength select new ChainLength(q, Arithmetic.AddSaturating(n, 1));
 
     [Rule] static Facts<IsFlat> LongOnes(Table<Quantity> all) => from q in all.Rows from n in q.ChainLength where n >= Long select new IsFlat(q);
 
