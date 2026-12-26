@@ -52,14 +52,11 @@ sealed record CpuBounds
 
     public int CloseShare { get; init => field = Within(value, 1, "The work is divided by it."); } = 1 << 14;
 
-    /// <summary>From how many rows of the rules for each row of a fact on they are gone over again and again, before lists of those that wait are made.</summary>
+    /// <summary>From how many links for each row on the links are gone over again and again, as they are, before lists of them are made.</summary>
     public int SweptLinks { get; init; } = 8;
 
     /// <summary>From how many links for each row on some of them are joined into groups before all.</summary>
     public int SampledLinks { get; init; } = 4;
-
-    /// <summary>From how many links for each row on the links are gone over again and again, as they are, before lists of them are made.</summary>
-    public int SweptLinks { get; init; } = 8;
 
     /// <summary>From how many links on the components of a graph are peeled by several cores.</summary>
     public int SplitLinks { get; init => field = Within(value, 1, "A graph without links has nothing to peel."); } = 1 << 17;
