@@ -89,7 +89,7 @@ public partial class CommandTests
             var result = device.Run(program, given, new() { Memory = memory });
 
             // A run that lacked memory or rounds says so, and whoever asked for it runs it again.
-            for (var i = 0; i < 8 && result.Status is RunStatus.NeedsMoreRoom or RunStatus.NeedsMoreRounds; i++) result = device.Run(program, given, new() { Memory = memory });
+            for (var i = 0; i < 8 && result.Status is RunStatus.NeedsMoreRoom or RunStatus.NeedsMoreRounds; i++) result = device.Run(program, given, result.Next ?? new() { Memory = memory });
             Assert.True(result.Status == RunStatus.Done, $"{device.Name}: {result.Status} {result.Problem}");
             for (var table = 0; table < expected.Length; table++)
                 for (var column = 0; column < expected[table].Length; column++)

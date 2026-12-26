@@ -16,9 +16,8 @@ static class OwnRules
     const long MostMemory = 4L << 30;
 
     /// <summary>
-    /// Runs until the run is done, as any host should: again if a repeat was left unfinished, because a graphics card records so many
-    /// rounds beforehand and each run that needs more records more the next time, and again with more memory if a run says how much it
-    /// lacked.
+    /// Runs until the run is done, as any host should: again with the options that a run gives which was not done, and with more memory where
+    /// it had all that it was allowed.
     /// </summary>
     public static RunResult<O> Finish<O>(Func<RunOptions, RunResult<O>> run) where O : class
     {
@@ -27,8 +26,14 @@ static class OwnRules
         while (true)
         {
             var result = run(options);
-            if (result.Status == RunStatus.NeedsMoreRounds) continue;
-            if (result.Status != RunStatus.NeedsMoreRoom || result.MemoryNeeded > MostMemory || room >= MostMemory) return result;
+            if (result.Status == RunStatus.Done) return result;
+            if (result.Next is { } next)
+            {
+                options = next;
+                continue;
+            }
+
+            if (result.Status != RunStatus.NeedsMoreRoom || result.IsBeyondDevice || result.MemoryNeeded > MostMemory || room >= MostMemory) return result;
 
             // What is needed is known only as far as the run came, so this grows at least twice each time.
             room = Math.Min(MostMemory, Math.Max(result.MemoryNeeded, 2 * room));

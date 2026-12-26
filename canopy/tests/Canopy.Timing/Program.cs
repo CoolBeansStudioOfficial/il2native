@@ -99,7 +99,12 @@ void Begin(Device device)
     {
         RunResult<Collapsed.Output> result;
         var tries = 0;
-        do (result, tries) = (Collapsed.Run(ring, device, new() { Unsolved = unsolved }), tries + 1);
+        var options = new RunOptions { Unsolved = unsolved };
+        do
+        {
+            (result, tries) = (Collapsed.Run(ring, device, options), tries + 1);
+            options = result.Next ?? options;
+        }
         while (result.Status is RunStatus.NeedsMoreRounds or RunStatus.NeedsMoreRoom && tries < 20);
     }
 
@@ -173,6 +178,7 @@ void Time<O>(string name, Device device, RunOptions options, Func<Device, RunOpt
     {
         (result, tries) = (run(device, options), tries + 1);
         preparing += result.Preparation.TotalMilliseconds;
+        options = result.Next ?? options;
     }
     while (result.Status is RunStatus.NeedsMoreRounds or RunStatus.NeedsMoreRoom && tries < 20);
 

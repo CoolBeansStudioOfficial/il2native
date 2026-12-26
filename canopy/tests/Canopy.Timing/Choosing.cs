@@ -146,7 +146,11 @@ static class Choosing
         var start = Stopwatch.GetTimestamp();
         RunResult<O> result;
         var tries = 0;
-        do (result, tries) = (run(options), tries + 1);
+        do
+        {
+            (result, tries) = (run(options), tries + 1);
+            options = result.Next ?? options;
+        }
         while (result.Status is RunStatus.NeedsMoreRounds or RunStatus.NeedsMoreRoom && tries < 20);
         if (result.Status != RunStatus.Done) throw new InvalidOperationException($"{name} on {device.Name}: {result.Status} {result.Problem}");
         var first = Stopwatch.GetElapsedTime(start).TotalMilliseconds;

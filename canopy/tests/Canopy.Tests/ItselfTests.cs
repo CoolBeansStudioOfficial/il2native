@@ -39,11 +39,15 @@ public class ItselfTests
         return CSharpCompilation.Create("Canopy.Compiler", [.. sources.Select(f => CSharpSyntaxTree.ParseText(change(File.ReadAllText(f)), options, f)), CSharpSyntaxTree.ParseText(Usings, options), CSharpSyntaxTree.ParseText(more, options)], references, compiling);
     }
 
+    /// <summary>What the compiler reads out of itself, as its project file says: the frames of its kernels and what was measured.</summary>
+    static IEnumerable<ResourceDescription> Resources => new[] { "Rules/Frames.bin", "Division/Measured.txt" }
+        .Select(file => new ResourceDescription("Canopy.Compiler." + file.Replace('/', '.'), () => File.OpenRead(Path.Combine(Folder(), file)), isPublic: true));
+
     static System.Reflection.Assembly Loaded(Compilation compilation)
     {
         var next = new AssemblyLoadContext("the next Canopy", isCollectible: true);
         using var image = new MemoryStream();
-        var built = compilation.Emit(image);
+        var built = compilation.Emit(image, manifestResources: Resources);
         Assert.True(built.Success, string.Join("\n", built.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)));
         image.Position = 0;
         return next.LoadFromStream(image);
@@ -56,13 +60,13 @@ public class ItselfTests
     /// </summary>
     internal static readonly Lazy<(CSharpCompilation Project, ImmutableSortedDictionary<string, string> Files, System.Reflection.Assembly Compiler)> Next = new(() =>
     {
-        // Every run of a program of the compiler goes through Chosen, which is of no effect while the device is the single core.
+        // Every run of a program of the compiler goes through DeviceOfRuns, which is of no effect while the device is the single core.
         const string Run = "var result = run(options);";
         var project = Project(
-            text => text.Replace("Device.SingleCore", "global::Canopy.Compiler.Chosen.Device", StringComparison.Ordinal)
-                .Replace(Run, "var result = global::Canopy.Compiler.Chosen.Run(run, options);", StringComparison.Ordinal),
-            Chosen);
-        Assert.Contains(project.SyntaxTrees, tree => tree.ToString().Contains("Chosen.Run(run, options)", StringComparison.Ordinal));
+            text => text.Replace("Device.SingleCore", "global::Canopy.Compiler.DeviceOfRuns.Device", StringComparison.Ordinal)
+                .Replace(Run, "var result = global::Canopy.Compiler.DeviceOfRuns.Run(run, options);", StringComparison.Ordinal),
+            DeviceOfRuns);
+        Assert.Contains(project.SyntaxTrees, tree => tree.ToString().Contains("DeviceOfRuns.Run(run, options)", StringComparison.Ordinal));
         var (compilation, files) = Made(new CanopyGenerator(), project, Options);
         return (project, files, Loaded(compilation));
     });
@@ -71,10 +75,10 @@ public class ItselfTests
     /// What the next compiler has besides its own files: the device that its rules run on, and, where that is not the single core, a run on
     /// the single core too, so that a card that computes something else is caught at the program of the compiler where it first does.
     /// </summary>
-    const string Chosen = """
+    const string DeviceOfRuns = """
         namespace Canopy.Compiler
         {
-            public static class Chosen
+            public static class DeviceOfRuns
             {
                 public static global::Canopy.Device Device = global::Canopy.Device.SingleCore;
 
@@ -86,7 +90,7 @@ public class ItselfTests
 
                 public static global::Canopy.RunResult<O> Run<O>(global::System.Func<global::Canopy.RunOptions, global::Canopy.RunResult<O>> run, global::Canopy.RunOptions options) where O : class
                 {
-                    var result = run(Seen == null ? options : new global::Canopy.RunOptions { Capture = true, Memory = options.Memory });
+                    var result = run(Seen == null ? options : options with { Capture = true });
                     Seen?.Invoke(result);
                     var device = Device;
                     if (Difference != null || device == global::Canopy.Device.SingleCore || result.Status != global::Canopy.RunStatus.Done) return result;
@@ -116,7 +120,7 @@ public class ItselfTests
                     for (long room = 1L << 28; room <= 1L << 32; room <<= 2)
                     {
                         var result = run(new global::Canopy.RunOptions { Capture = capture, Memory = room });
-                        while (result.Status == global::Canopy.RunStatus.NeedsMoreRounds) result = run(new global::Canopy.RunOptions { Capture = capture, Memory = room });
+                        while (result.Status != global::Canopy.RunStatus.Done && result.Next != null) result = run(result.Next);
                         if (result.Status == global::Canopy.RunStatus.Done) return result;
                         if (result.Status != global::Canopy.RunStatus.NeedsMoreRoom) break;
                     }
@@ -156,7 +160,7 @@ public class ItselfTests
                 {
                     var said = "";
                     var method = typeof(global::Canopy.RunResult<O>).GetMethod("Table");
-                    foreach (var table in typeof(Chosen).Assembly.GetTypes())
+                    foreach (var table in typeof(DeviceOfRuns).Assembly.GetTypes())
                     {
                         if (!table.IsValueType || table.IsGenericType) continue;
                         try
@@ -192,7 +196,7 @@ public class ItselfTests
     public void What_is_known_of_the_rules_of_the_compiler_holds()
     {
         var assembly = Next.Value.Compiler;
-        var chosen = assembly.GetType("Canopy.Compiler.Chosen")!;
+        var chosen = assembly.GetType("Canopy.Compiler.DeviceOfRuns")!;
         var program = CSharpCompilation.Create(
             "Program", [CSharpSyntaxTree.ParseText(Small, Options), CSharpSyntaxTree.ParseText("global using System; global using Canopy;", Options)], Next.Value.Project.References,
             new(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
@@ -232,7 +236,7 @@ public class ItselfTests
     {
         if (Environment.GetEnvironmentVariable("CANOPY_CARDS") == "no") return;
         var assembly = Next.Value.Compiler;
-        var (compiler, chosen) = (CompilerIn(assembly), assembly.GetType("Canopy.Compiler.Chosen")!.GetField("Device")!);
+        var (compiler, chosen) = (CompilerIn(assembly), assembly.GetType("Canopy.Compiler.DeviceOfRuns")!.GetField("Device")!);
         var program = CSharpCompilation.Create(
             "Program", [CSharpSyntaxTree.ParseText(Small, Options), CSharpSyntaxTree.ParseText("global using System; global using Canopy;", Options)], Next.Value.Project.References,
             new(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
@@ -251,7 +255,7 @@ public class ItselfTests
                     chosen.SetValue(null, all[at]);
                     var (_, files) = Made(compiler, program, Options);
                     var on = $"{all[at].Backend} {all[at].Name}";
-                    var difference = (string?)assembly.GetType("Canopy.Compiler.Chosen")!.GetField("Difference")!.GetValue(null);
+                    var difference = (string?)assembly.GetType("Canopy.Compiler.DeviceOfRuns")!.GetField("Difference")!.GetValue(null);
                     Assert.True(difference is null, $"{on}: {difference}");
                     Assert.Equal(expected.Keys, files.Keys);
                     foreach (var (name, text) in expected) Assert.True(text == files[name], $"{on}: {name} differs.");

@@ -313,9 +313,11 @@ public class RoundTests
             var input = Program.Value.GetType("Fill")!.GetMethod("Nodes")!.Invoke(null, [type.GetNestedType("Input")!, Shape("star", 100), 1, 5, links])!;
             var statuses = new List<RunStatus>();
             object result;
+            RunOptions? options = new() { Capture = true };
             do
             {
-                result = type.GetMethod("Run")!.Invoke(null, [input, device, new RunOptions { Capture = true }])!;
+                result = type.GetMethod("Run")!.Invoke(null, [input, device, options])!;
+                options = (RunOptions?)result.GetType().GetProperty("Next")!.GetValue(result);
                 statuses.Add((RunStatus)result.GetType().GetProperty("Status")!.GetValue(result)!);
                 Assert.Equal(statuses[^1] == RunStatus.Done, result.GetType().GetProperty("Output")!.GetValue(result) is not null);
             }
@@ -350,9 +352,7 @@ public class RoundTests
                     var input = new Passed.Input();
                     input.Begin.Add(new(last));
                     var result = Passed.Run(input, device);
-                    // Recorded with fewer rounds than were allowed before, a run that needs more ends so, and the next one has all of them.
-                    if (result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device);
-                    while (mayAsk && result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device);
+                    while (mayAsk && result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device, result.Next);
                     return result.Output?.Here.Count == last + 1 ? result.Costs.Single(c => c.Rule.EndsWith("Pass")).Rows : -1;
                 }
             }
@@ -572,6 +572,61 @@ public class RoundTests
             }
             """);
         var (type, fill) = (program.GetType("Chooses")!, program.GetType("Host")!.GetMethod("Fill")!);
+        for (var seed = 0; seed < 30; seed++)
+        {
+            var input = fill.Invoke(null, [seed])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in Devices.For(100))
+            {
+                Agreement.Same(type, expected, Agreement.Run(type, input, device), $"seed {seed}, {device.Name}");
+                Agreement.SameSolved(type, input, expected, device, $"seed {seed}, {device.Name}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Two rules of a repeat look up the same table by the same key, one from facts that were known before it and one from those that it makes.
+    /// One of them puts the rows into buckets for both, and the other has to find them there.
+    /// </summary>
+    [Fact]
+    public void Rules_that_share_what_one_of_them_looks_up_agree()
+    {
+        var program = Build.Load("""
+            using Canopy;
+            using System.Linq;
+            [Table] public readonly partial record struct M(bool Start);
+            [Table] public readonly partial record struct Call(Ref<M> From, Ref<M> To);
+            [Table] public readonly partial record struct Mention(Ref<M> From, Ref<M> Type);
+            [Fact(Combine.Any)] public readonly partial record struct Again(Ref<M> M);
+            [Fact(Combine.Any)] public readonly partial record struct Taken(Ref<M> M);
+            [Repeat(BoundedBy = "how long a chain of calls is")] static class Recopying
+            {
+                [Rule] static Facts<Again> First(Table<M> all) => from m in all.Rows where m.Start select new Again(m);
+                [Rule] static Facts<Again> Called(Table<Again> all, Table<Call> calls) => from one in all join call in calls.Rows on one.M equals call.From select new Again(call.To);
+            }
+            [Repeat(BoundedBy = "how deep types are inside each other")] static class TakenAlong
+            {
+                [Rule] static Facts<Taken> OfCopies(Table<Again> all, Table<Mention> mentions) => from one in all join said in mentions.Rows on one.M equals said.From select new Taken(said.Type);
+                [Rule] static Facts<Taken> OfTypes(Table<Taken> all, Table<Mention> mentions) => from one in all join said in mentions.Rows on one.M equals said.From select new Taken(said.Type);
+            }
+            [Stage(Reads = [typeof(M), typeof(Call), typeof(Mention)], Rules = [typeof(Recopying), typeof(TakenAlong)])] public static class S;
+            [Pipeline(Inputs = [typeof(M), typeof(Call), typeof(Mention)], Stages = [typeof(S)], Outputs = [typeof(Again), typeof(Taken)])] public static partial class Shares;
+            public static class Host
+            {
+                public static object Fill(int seed)
+                {
+                    var random = new System.Random(seed);
+                    var input = new Shares.Input();
+                    var size = 2 + 7 * seed;
+                    var all = input.M.Reserve(size);
+                    for (var i = 0; i < size; i++) input.M[all[i]] = new(random.Next(6) == 0);
+                    for (var i = 0; i < size; i++) input.Call.Add(new(all[random.Next(size)], all[random.Next(size)]));
+                    for (var i = 0; i < 2 * size; i++) input.Mention.Add(new(all[random.Next(size)], all[random.Next(size)]));
+                    return input;
+                }
+            }
+            """);
+        var (type, fill) = (program.GetType("Shares")!, program.GetType("Host")!.GetMethod("Fill")!);
         for (var seed = 0; seed < 30; seed++)
         {
             var input = fill.Invoke(null, [seed])!;
@@ -900,6 +955,31 @@ public class RoundTests
                 }
             }
         });
+    }
+
+    /// <summary>
+    /// Rows of bits on the processor are as long as the part of the graph that their node is in needs: many small parts and one too large for a line of
+    /// memory, with circles in them, whose values lie among each other.
+    /// </summary>
+    [Fact]
+    public void Closures_of_many_parts_agree_as_bits_on_cores()
+    {
+        var random = new Random(5);
+        const int Large = 1500, Parts = 400;
+        (int From, int To)[] edges =
+        [
+            .. Enumerable.Range(0, 4 * Large).Select(_ => (random.Next(Large) * Parts, random.Next(Large) * Parts)),
+            .. Enumerable.Range(1, Parts - 1).SelectMany(part => Enumerable.Range(0, 3 * (part % 7 + 2)).Select(_ => (random.Next(part % 90 + 2) * Parts + part, random.Next(part % 90 + 2) * Parts + part))),
+        ];
+        var bounds = Canopy.Cpu.CpuBounds.Usual with { CloseLinks = 0, CloseSetup = 0, ClosePrice = int.MaxValue, CloseShare = 1 };
+        foreach (var (pipeline, fill) in new[] { ("Forward", "Forwards"), ("Backward", "Backwards") })
+        {
+            var type = Along.Value.GetType(pipeline)!;
+            var input = Along.Value.GetType("Host")!.GetMethod(fill)!.Invoke(null, [edges])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var cores in (int[])[1, 3, 16])
+                Agreement.SameSolved(type, input, expected, new Canopy.Cpu.CpuDevice(new(cores, 64) { Bounds = bounds }), $"{pipeline}, {cores} cores");
+        }
     }
 
     /// <summary>A closure whose rows of bits would take more than an eighth of the memory that the host allows goes by lists.</summary>

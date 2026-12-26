@@ -298,9 +298,10 @@ sealed partial class Divider
                 {
                     Give(w);
                     var pieces = divided.Pieces[tasks[^1].Of];
+                    var written = new Dictionary<Slot, IReadOnlyList<Leaf>>(ReferenceEqualityComparer.Instance);
                     for (var i = 0; i < pieces.Count; i++)
                     {
-                        var leaves = LeavesOf(w, pieces[i]);
+                        var leaves = LeavesOf(w, pieces[i], written);
                         for (var j = 0; j < 4; j++) w.Store(writes[j], leaves[j], pieces.Count, i);
                     }
                 }, writes, rows),

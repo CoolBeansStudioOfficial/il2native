@@ -8,7 +8,7 @@ using Canopy.Parallel;
 
 namespace Canopy.Cuda;
 
-/// <summary>What Canopy keeps on a card from one run to the next: kernels, graphs, memory, and what it learned of how much of that programs need.</summary>
+/// <summary>What Canopy keeps on a card from one run to the next: kernels, graphs and memory. Nothing about what a program needs is kept: that comes from the input and the options.</summary>
 sealed unsafe class CudaSession : IDisposable
 {
     /// <summary>The most threads and the most blocks that one of the card's processors has at a time.</summary>
@@ -55,8 +55,6 @@ sealed unsafe class CudaSession : IDisposable
     readonly Dictionary<ParallelProgram, (IReadOnlyList<(nint, int)> Kernels, IReadOnlyList<nint> Modules)> kernels = [];
     readonly Dictionary<(ParallelProgram Program, bool Capture, bool IsLarge, CudaBounds Bounds), Prepared> programs = [];
 
-    /// <summary>How many bytes a program took for each byte of its input.</summary>
-    readonly Dictionary<ParallelProgram, double> learned = [];
     readonly IReadOnlyList<nint> own;
     readonly CudaChecks? checks;
     readonly Memory heap = new(), state = new(), counters = new(), status = new();
@@ -73,13 +71,6 @@ sealed unsafe class CudaSession : IDisposable
     /// <summary>How much of it a run has that lacked memory the last time and of whose answer nothing is known.</summary>
     const ulong MostReadAtOnce = 1 << 28;
 
-    /// <summary>
-    /// The programs whose last run had too little memory: how many bytes it knew to be needed, and how many it had.
-    /// </summary>
-    readonly Dictionary<ParallelProgram, (ulong Needed, ulong Had)> lacked = [];
-
-    /// <summary>How many bytes the answer of the last run that finished had.</summary>
-    readonly Dictionary<(ParallelProgram, bool), ulong> answered = [];
 
     /// <summary>Where translated kernels are kept, and what they were translated for.</summary>
     readonly string? folder;
@@ -88,22 +79,6 @@ sealed unsafe class CudaSession : IDisposable
     /// <summary>The bytes that the last attempt asked the card for, and how many attempts were given to it.</summary>
     public ulong Asked { get; private set; }
 
-    /// <summary>The fewest bytes that the card has refused, as far as its device remembers.</summary>
-    public ulong Refused { get; set; } = ulong.MaxValue;
-
-    /// <summary>How many refusals the device has had since a run was done.</summary>
-    public int Refusing { get; set; }
-
-    /// <summary>Whether the last run was said to be beyond the card because nothing was left to try.</summary>
-    public bool SearchEnded { get; private set; }
-
-    /// <summary>Takes over what a session that was given up had learned: that is about programs, not about its memory.</summary>
-    public void Take(CudaSession from)
-    {
-        foreach (var (program, value) in from.learned) learned.TryAdd(program, value);
-        foreach (var (program, value) in from.lacked) lacked.TryAdd(program, value);
-        foreach (var (program, value) in from.answered) answered.TryAdd(program, value);
-    }
 
     /// <summary>How often the last run gave work to the card, and how often it waited for the card.</summary>
     public int Submissions { get; private set; }
@@ -326,10 +301,7 @@ sealed unsafe class CudaSession : IDisposable
             Check(Driver.Free(oldest.Nodes));
             if (ReferenceEquals(key.Program, program) || programs.Keys.Any(k => ReferenceEquals(k.Program, key.Program))) continue;
 
-            // Nothing of that program is left, so its kernels go too, and what was learned of it.
-            learned.Remove(key.Program);
-            lacked.Remove(key.Program);
-            foreach (var isCaptured in (bool[])[false, true]) answered.Remove((key.Program, isCaptured));
+            // Nothing of that program is left, so its kernels go too.
             if (!kernels.Remove(key.Program, out var gone)) continue;
             foreach (var module in gone.Modules) Check(Driver.ModuleUnload(module));
         }
@@ -487,26 +459,20 @@ sealed unsafe class CudaSession : IDisposable
         var allowed = Math.Min((ulong)(options.Memory ?? UsualRoom), mostRoom);
         // Nobody knows what lies beyond the first table that had no place. So after a run that lacked memory comes one with twice what
         // that one had, and twice what it knew to be needed. That is not all the host allows: others may want the card's memory.
-        var room = Math.Min(allowed, lacked.TryGetValue(program, out var lack)
-            ? Math.Max(AfterLack, 2 * Math.Max(lack.Had, lack.Needed))
+        var tried = options.Tried;
+        var room = Math.Min(allowed, tried.Lacks > 0
+            ? Math.Max(AfterLack, 2 * (ulong)Math.Max(tried.Had, tried.Needed))
             : options.StartingMemory is { } known ? Math.Max((ulong)LeastRoom, Math.Max(used, (ulong)known + (ulong)known / 4))
-            : Math.Max((ulong)LeastRoom, (ulong)(used * learned.GetValueOrDefault(program, FirstGuess))));
-        // One refusal may be only that the card was full for a moment: a program that has not lacked memory asks the same again. A search
-        // for what the card holds begins after a lack, or after a second refusal.
-        SearchEnded = false;
-        if (Refused != ulong.MaxValue && (lacked.ContainsKey(program) || Refusing > 1))
+            : Math.Max((ulong)LeastRoom, (ulong)(used * FirstGuess)));
+        if (tried.IsSearching)
         {
-            var before = lacked.GetValueOrDefault(program);
-            if (Refusals.MostToAsk((long)Refused, (long)before.Had, (long)Math.Max(before.Needed, used)) is not { } asking)
-            {
-                SearchEnded = true;
-                return NoRoom($"The card refused {Refused} bytes, and a run of {before.Had} had too few.", Math.Max(before.Needed, used), [], isBeyond: true);
-            }
+            if (tried.MostToAsk((long)used) is not { } asking)
+                return NoRoom($"The card refused {tried.Refused} bytes, and a run of {tried.Had} had too few.", Math.Max((ulong)tried.Needed, used), [], isBeyond: true);
             room = Math.Min(room, (ulong)asking);
         }
 
         if (used > room) return NoRoom($"The input alone needs {used} bytes.", used, []);
-        var prepared = Prepare(program, options.Capture, (uint)rows.DefaultIfEmpty(0).Max() >= bounds.HashRows, bounds);
+        var prepared = Prepare(program, options.Capture, (options.InputSize ?? rows.DefaultIfEmpty(0).Max()) >= bounds.HashRows, bounds);
         var recording = prepared.Recording;
 
         var tiles = TilesFor(room);
@@ -524,8 +490,8 @@ sealed unsafe class CudaSession : IDisposable
         // The outputs are all in the heap at the end, and take no more room in the host's memory than they do there, so as much as
         // the tables have is always enough. That memory cannot be moved, and so keeps much from everyone: once a run has shown how
         // large answers are, it is less, and after a run that lacked memory, no more than so much.
-        var expected = answered.GetValueOrDefault((program, options.Capture));
-        var kept = expected > 0 ? Math.Max(2 * expected, LeastRoom) : lacked.ContainsKey(program) ? MostReadAtOnce : room;
+        var expected = (ulong)tried.Answer;
+        var kept = expected > 0 ? Math.Max(2 * expected, LeastRoom) : tried.Lacks > 0 ? MostReadAtOnce : room;
         ReserveOnHost(Math.Min(room, kept));
         Connect(prepared, program);
 
@@ -620,20 +586,21 @@ sealed unsafe class CudaSession : IDisposable
         {
             // What is needed is known up to the table that had no place. What comes after it, nobody has counted.
             var needed = final[CudaState.Detail];
-            lacked[program] = (needed, room);
-
-            return NoRoom($"The run needs at least {needed} bytes, and had {room}.", needed, costs) with { Computation = computation };
+            return NoRoom($"The run needs at least {needed} bytes, and had {room}.", needed, costs) with
+            {
+                Computation = computation,
+                Next = room < Math.Min((ulong)(options.Memory ?? UsualRoom), mostRoom) && needed <= mostRoom ? options with { Tried = options.Tried.Lacking((long)room, (long)needed) } : null,
+            };
         }
 
         if (final[CudaState.Failure] == CudaState.Broken) return new(RunStatus.Defect, recording.Promises[(int)final[CudaState.Detail]], most, costs) { Computation = computation };
-        learned[program] = Math.Max(learned.GetValueOrDefault(program), most * 1.25 / Math.Max(used, 1));
-        lacked.Remove(program);
+
         var written = schedule.Rules.Where(r => r.Bytes >= 0).ToDictionary(r => r.Bytes);
         var total = 0UL;
         foreach (var o in recording.Outputs) total += (final[o.Rows] * (ulong)CudaRecording.SizeOf(schedule.Columns[o.Column]) + 7) / 8 * 8;
-        answered[(program, options.Capture)] = total;
+        var next = options with { StartingMemory = most, Tried = new() { Answer = (long)Math.Max(total, 1) } };
         if (total > publishedSize)
-            return new(RunStatus.NeedsMoreRoom, $"The answer takes {total} bytes, more than was kept ready to read it back.", (long)Math.Max((ulong)most, total), costs) { Computation = computation };
+            return new(RunStatus.NeedsMoreRoom, $"The answer takes {total} bytes, more than was kept ready to read it back.", (long)Math.Max((ulong)most, total), costs) { Computation = computation, Next = next };
         var at = 0UL;
         var columns = new Dictionary<int, Array>();
         foreach (var o in recording.Outputs)
@@ -648,6 +615,7 @@ sealed unsafe class CudaSession : IDisposable
         return new(RunStatus.Done, null, most, costs)
         {
             Computation = computation,
+            Next = next,
             Facts = [.. schedule.Facts.Select(f => f.IsOutput || options.Capture ? f.Columns.Select(c => columns[c]).ToArray() : null)],
             Unknown = [.. schedule.Facts.Select(f => f.UnknownRows != 0 && (f.IsOutput || options.Capture) ? f.Unknown.Select(c => columns[c]).ToArray() : null)],
             Written = written.Values.ToDictionary(r => r.Name, r => (byte[])columns[r.Bytes]),
