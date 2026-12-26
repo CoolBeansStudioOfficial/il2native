@@ -241,6 +241,28 @@ public class RunningTests
         }
     }
 
+    /// <summary>
+    /// A card on which others hold memory, and a program that needs a little more than a first run has: it is not asked for a
+    /// gigabyte, so it is done in a few runs.
+    /// </summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void A_program_that_lacked_a_little_is_done_on_a_card_that_holds_little()
+    {
+        var run = Build.Load(Pairs).GetType("Host")!.GetMethod("With")!;
+        OnCards(devices =>
+        {
+            foreach (var device in devices)
+            {
+                if (device is GpuDevice gpu) gpu.MostBytes = 300 << 20;
+                else ((CudaDevice)device).MostBytes = 300 << 20;
+                var (status, runs) = (RunStatus.NeedsMoreRoom, 0);
+                for (; runs < 3 && status == RunStatus.NeedsMoreRoom; runs++) (status, _, _) = ((RunStatus, long, int))run.Invoke(null, [device, 1L << 31])!;
+                Assert.True(status == RunStatus.Done, $"{device.Name}: {status} after {runs} runs");
+            }
+        });
+    }
+
     [Fact]
     [Trait("Needs", "Cards")]
     public void Too_little_memory_ends_the_run_and_the_next_one_fits()
