@@ -1760,8 +1760,25 @@ sealed class GpuRecording
                 yield return default;
                 var members = NewCount();
                 Add(Step.Read, members, Slot(gather.Start), places);
-                PlaceColumn(gather.Members, members);
+                var inOrder = gather.InOrder == true;
+                PlaceColumn(gather.Members, inOrder ? rows : members);
                 Run(GpuCommands.PlaceKeys, rows, [rows, Slot(gather.Key), places, counted, Slot(gather.Start), SlotOrNone(gather.Value), Slot(gather.Members)]);
+                if (inOrder)
+                {
+                    // Rows of a key arrive in any order. Short lists are put in order where they are. If some list is long, all rows are sorted by
+                    // their keys instead, which keeps rows of equal keys in their order, and puts those that are left out last.
+                    var (long_, many, resorted, first) = (NewSlot(), NewCount(), NewCount(), NewCount());
+                    Place(long_, Rows(Schedule.One));
+                    Run(GpuCommands.Fill, Rows(Schedule.One), [Rows(Schedule.One), long_, 0]);
+                    Run(GpuCommands.OrderKeys, places, [places, Slot(gather.Start), Slot(gather.Members), long_]);
+                    yield return default;
+                    Add(Step.Subtract, first, Rows(Schedule.One), Rows(Schedule.One));
+                    Add(Step.Read, many, long_, first);
+                    Add(Step.If, resorted, rows, many);
+                    foreach (var pause in Sort([gather.Key], resorted, Slot(gather.Members))) yield return pause;
+                    finished.Add(long_);
+                }
+
                 finished.Add(counted);
                 break;
             }

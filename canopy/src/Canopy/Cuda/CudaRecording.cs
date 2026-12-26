@@ -52,6 +52,9 @@ sealed class CudaRecording
     /// <summary>How many kernels preparations may leave out.</summary>
     int nodesLeftOut;
 
+    /// <summary>The last of several preparations that have the launches of one round between them.</summary>
+    CudaStep? stands;
+
     /// <summary>How many counters each phase of a kernel has: one for the shares or tiles that are taken, and one more for what it likes.</summary>
     const int CountersEach = 2;
     readonly List<int> finished = [];
@@ -337,16 +340,20 @@ sealed class CudaRecording
     /// <param name="isApart">Whether the preparation before must not do this one too.</param>
     void Prepare(IReadOnlyList<Launch> launches, bool isApart = false)
     {
+        var launching = 0;
         foreach (var part in CudaPreparing.Compile(preparation, launches, NodesAt, FirstSlot..TemporaryCounts, TemporaryCounts + counts, bounds.CarriesOutFew))
         {
             // One that follows another in the same round, or both in none, can be done by that. If it decides about a loop after it, that is for itself to say.
+            // None can do what follows launches that several had between them: the last does not know whether those before it left kernels to run first.
             var node = -1;
-            if (!isApart && nodes.FindLastIndex(n => n is not CudaStep { Chain: >= 0 }) is >= 0 and var before && nodes[before] is CudaStep { Kernel: -1, Command: null } other)
+            if (!isApart && nodes.FindLastIndex(n => n is not CudaStep { Chain: >= 0 }) is >= 0 and var before && nodes[before] is CudaStep { Kernel: -1, Command: null } other && other != stands)
                 CudaPreparing.Follow(script, other.Script, script.Count, node = nodesLeftOut++);
             preparations.Add(Write(part));
             nodes.Add(new CudaStep(-1, null, preparations[^1], rule, 0, IsAlone: true, Node: node));
+            if (part[4] != 0) launching++;
         }
 
+        if (launching > 1) stands = (CudaStep)nodes[^1];
         preparation.Clear();
     }
 

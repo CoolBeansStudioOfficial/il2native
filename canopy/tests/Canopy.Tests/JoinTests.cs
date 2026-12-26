@@ -456,9 +456,12 @@ public class JoinTests
 
         // Nothing is sorted, and the card is asked for the rows of each key in order.
         var property = assembly.GetType("Joined")!.GetProperty("Solution", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!;
-        var commands = ((Func<ParallelProgram>)property.GetValue(null)!)().CudaSchedule.Commands;
+        var program = ((Func<ParallelProgram>)property.GetValue(null)!)();
+        var commands = program.CudaSchedule.Commands;
         Assert.Empty(commands.OfType<Sort>());
         Assert.True(Assert.Single(commands.OfType<Gather>()).InOrder);
+        Assert.Empty(program.WebGpuSchedule.Commands.OfType<Sort>());
+        Assert.True(Assert.Single(program.WebGpuSchedule.Commands.OfType<Gather>()).InOrder);
 
         var host = assembly.GetType("Host")!;
         var input = host.GetMethod("Fill")!.Invoke(null, [rows, most])!;
