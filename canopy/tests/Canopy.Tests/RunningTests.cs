@@ -134,11 +134,12 @@ public class RunningTests
     });
 
     [Fact]
-    public void A_chip_that_shares_memory_may_cut_every_rules_kernel_and_a_card_of_its_own_only_those_of_long_inputs()
+    public void A_chip_that_shares_memory_may_cut_rules_kernels_where_the_heap_holds_rows_enough_and_a_card_of_its_own_only_those_of_long_inputs()
     {
-        Assert.Equal((1, 1_395_089), GpuSession.Cutting(24, isIntegrated: false));
-        Assert.Equal((8, 108_506), GpuSession.Cutting(10, isIntegrated: true));
-        Assert.True(GpuSession.Cutting(28, isIntegrated: true).Parts > 8);
+        Assert.Equal((1, 1_395_089), GpuSession.Cutting(24, 1L << 30, isIntegrated: false));
+        Assert.Equal((1, 108_506), GpuSession.Cutting(10, 1L << 20, isIntegrated: true));
+        Assert.Equal((8, 108_506), GpuSession.Cutting(10, 1L << 27, isIntegrated: true));
+        Assert.True(GpuSession.Cutting(28, 1L << 30, isIntegrated: true).Parts > 8);
     }
 
     /// <summary>

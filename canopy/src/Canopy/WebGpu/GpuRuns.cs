@@ -132,17 +132,21 @@ sealed partial class GpuSession
     /// In how many dispatches at most the kernels of rules run, and how many groups of rows one of them takes at least: what takes
     /// a quarter of a second.
     /// <para>
-    /// A kernel may have far more rows than any input, as one over what a join made does, and only a preparation knows how many. So
-    /// on a chip that shares the processor's memory every such kernel may run in eight parts: then none of them takes over a second
-    /// before the kernel would need eight, and all but those of rows enough for it take their rows in the first one. A card of its
-    /// own is some ten times as fast, and cuts only where the longest input, which is below two to the doublings, already calls for it.
+    /// A kernel may have far more rows than any input, as one over what a join made does, and only a preparation knows how many,
+    /// but never more than the run's heap has words. So on a chip that shares the processor's memory, where so many rows would take
+    /// over a second, such a kernel may run in up to eight parts, and one of rows too few for that takes them all in the first. A
+    /// run with a small heap has no parts to pay for: an AMD chip took 2.5 ms for a program of many small kernels, 9 ms with eight
+    /// parts to each and 16 ms with each part in a submission of its own. A card of its own is some ten times as fast, and cuts only
+    /// where the longest input, which is below two to the doublings, already calls for it.
     /// </para>
     /// </summary>
-    internal static (int Parts, int LeastGroups) Cutting(int doublings, bool isIntegrated)
+    internal static (int Parts, int LeastGroups) Cutting(int doublings, long words, bool isIntegrated)
     {
-        var assumed = Assumed(Math.Pow(2, doublings), isIntegrated);
-        var parts = assumed <= 1 ? 1 : (int)Math.Ceiling(assumed / 0.25);
-        return (Math.Max(parts, isIntegrated ? 8 : 1), (int)(0.25 / (isIntegrated ? IntegratedRow : UnknownRow) / 64));
+        var parts = Parts(Math.Pow(2, doublings));
+        if (isIntegrated) parts = Math.Max(parts, Math.Min(8, Parts(words)));
+        return (parts, (int)(0.25 / (isIntegrated ? IntegratedRow : UnknownRow) / 64));
+
+        int Parts(double rows) => Assumed(rows, isIntegrated) is var seconds && seconds <= 1 ? 1 : (int)Math.Ceiling(seconds / 0.25);
     }
 
     /// <summary>What a dispatch of a program that nothing is known of is taken to need.</summary>
@@ -194,7 +198,7 @@ sealed partial class GpuSession
         }
 
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var (parts, leastInPart) = bounds.Parts > 0 ? (bounds.Parts, 0) : Cutting(doublings, api.IsIntegrated);
+        var (parts, leastInPart) = bounds.Parts > 0 ? (bounds.Parts, 0) : Cutting(doublings, room, api.IsIntegrated);
         var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, recorded, most, doublings, bounds, !hasSubgroups ? GpuCommands.NarrowDigits : api.SweepsDigits ? GpuCommands.SweptDigits : GpuCommands.WideDigits, parts, leastInPart);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Recording.Steps.Count) + recording.Steps.Count > MostSteps)
         {
