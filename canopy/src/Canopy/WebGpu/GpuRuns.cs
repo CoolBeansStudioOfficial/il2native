@@ -223,9 +223,9 @@ sealed partial class GpuSession
         {
             var before = lacked.GetValueOrDefault(program);
             var had = before.Had * 4;
-            if (Refusals.MostToAsk((long)Refused, had, Math.Max(before.Words, words) * 4) is not { } most)
+            if (Refusals.MostToAsk((long)Refused, had, Math.Max(before.Words, words) * 4) is not { } asking)
                 return NoRoom($"The card refused {Refused} bytes, and a run of {had} had too few.", Math.Max(before.Words, words), Math.Max(before.Words, words) * 4, [], isBeyond: true);
-            room = Math.Min(room, Math.Max(most / 4, words));
+            room = Math.Min(room, Math.Max(asking / 4, words));
         }
 
 

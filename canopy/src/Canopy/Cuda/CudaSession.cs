@@ -488,9 +488,9 @@ sealed unsafe class CudaSession : IDisposable
         if (Refused != ulong.MaxValue)
         {
             var before = lacked.GetValueOrDefault(program);
-            if (Refusals.MostToAsk((long)Refused, (long)before.Had, (long)Math.Max(before.Needed, used)) is not { } most)
+            if (Refusals.MostToAsk((long)Refused, (long)before.Had, (long)Math.Max(before.Needed, used)) is not { } asking)
                 return NoRoom($"The card refused {Refused} bytes, and a run of {before.Had} had too few.", Math.Max(before.Needed, used), [], isBeyond: true);
-            room = Math.Min(room, (ulong)most);
+            room = Math.Min(room, (ulong)asking);
         }
 
         if (used > room) return NoRoom($"The input alone needs {used} bytes.", used, []);
