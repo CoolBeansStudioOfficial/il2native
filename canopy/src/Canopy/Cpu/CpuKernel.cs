@@ -375,7 +375,8 @@ public sealed class CpuRows
 
         static void Scatter<T>(T[] from, T[] into, int[] places, int first, int count)
         {
-            var (rows, to) = (from.AsSpan(first, count), places.AsSpan(0, count));
+            var rows = from.AsSpan(first, count);
+            var to = places.AsSpan(0, count);
             for (var i = 0; i < rows.Length; i++) into[to[i]] = rows[i];
         }
 
