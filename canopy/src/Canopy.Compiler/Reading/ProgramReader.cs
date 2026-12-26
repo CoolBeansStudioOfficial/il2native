@@ -219,6 +219,7 @@ sealed class ProgramReader
         Diagnostic Why(int pipeline, long? cause)
         {
             var (place, said) = ((Location?)null, (string?)null);
+            var unsaid = "something that it uses could not be read";
             if (cause is { } known)
             {
                 var (rank, site, at) = ((int)(known >> 40), (FaultSite)((known >> 32) & 0xFF), (int)(uint)known);
@@ -235,7 +236,13 @@ sealed class ProgramReader
                     if (spot?.SourceTree is { } tree
                         && model.Semantics(tree).GetDiagnostics(within?.Span ?? spot.SourceSpan, model.Cancel).FirstOrDefault(p => p.Severity == DiagnosticSeverity.Error) is { } csharp)
                         (place, said) = (csharp.Location, $"C# reports {csharp.Id} there: {csharp.GetMessage()}");
-                    else if (rank == 0) said = $"The rule {held[at].Method.Name} could not be read";
+                    else if (rank == 0)
+                    {
+                        // What is wrong may be a declaration that the rule uses. Then that is the cause.
+                        if (model.Problems.FirstOrDefault(p => p.Severity == DiagnosticSeverity.Error && (p.Id == Canopy.Compiler.Problems.Declaration.Id || p.Id == Canopy.Compiler.Problems.Type.Id)) is { } declared)
+                            (place, said) = (declared.Location, $"{declared.Id}: {declared.GetMessage()}");
+                        else unsaid = $"the rule {held[at].Method.Name} could not be read";
+                    }
                 }
             }
 
@@ -246,7 +253,7 @@ sealed class ProgramReader
             var spelled = place is { SourceTree: not null } ? $" at {(line.Path.Length == 0 ? "line " : line.Path + "(")}{line.StartLinePosition.Line + 1}{(line.Path.Length == 0 ? "" : ")")}" : "";
             return Diagnostic.Create(
                 Canopy.Compiler.Problems.NotGenerated, pipelines[pipeline].Attribute.Location() ?? Location.None,
-                $"{Names.Of(pipelines[pipeline].Symbol)} is not generated. The first cause{spelled}: {said ?? "something that it uses could not be read"}");
+                $"{Names.Of(pipelines[pipeline].Symbol)} is not generated. The first cause{spelled}: {said ?? $"{unsaid}, and nothing says why. This is a fault of Canopy."}");
         }
 
         /// <summary>Makes the plans of the stages and pipelines that nothing is wrong with.</summary>
