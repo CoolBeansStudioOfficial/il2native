@@ -245,6 +245,18 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
             {
                 var parts = new CpuSpread[Counts[mark.Rows]];
                 Each(mark.Kernel, parts.Length, i => new("") { Spread = parts[i] = new() });
+                if (mark.Swept >= 0)
+                {
+                    // The kernel of rows that may be gone over again says what is so by bits alone. Here it is run once, and all that it says goes on.
+                    var bits = Columns.Narrow(mark.Swept);
+                    var spread = new CpuSpread();
+                    for (var i = 0; i < Counts[mark.SweptRows]; i++)
+                        if ((bits[i >> 5] >> i & 1) != 0)
+                            spread.Add([0, i]);
+                    parts = [spread];
+                    Counts[mark.Left] = 1;
+                }
+
                 Columns.Frontier = parts;
                 break;
             }
