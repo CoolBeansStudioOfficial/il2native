@@ -24,7 +24,7 @@ public sealed class WebGpuBrowser : IDisposable
         foreach (var preference in (string[])["high-performance", "low-power"])
         {
             var name = await BrowserGpu.DescribeAsync(preference);
-            if (name.Length > 0 && known.Add(name)) browser.devices.Add(new(name, 0, () => BrowserGpu.OpenAsync(preference), blocks: false));
+            if (name.Length > 0 && known.Add(name)) browser.devices.Add(new(name, 0, isDedicated: false, () => BrowserGpu.OpenAsync(preference), blocks: false));
         }
 
         return browser;

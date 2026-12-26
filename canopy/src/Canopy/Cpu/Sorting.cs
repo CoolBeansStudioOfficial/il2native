@@ -33,9 +33,13 @@ static unsafe class Sorting
     public const int MostBitsFar = 10;
 
     /// <summary>How many bytes the last cache holds, or what is usual if the processor does not say.</summary>
-    public static readonly long LastCache = FindLastCache();
+    public static readonly long LastCache = FindCache(0, 32 << 20);
 
-    static long FindLastCache()
+    /// <summary>The same for the second cache of a core.</summary>
+    public static readonly long SecondCache = FindCache(2, 512 << 10);
+
+    /// <summary>The bytes of the largest cache at a level, or at any level for level zero.</summary>
+    static long FindCache(int level, long usual)
     {
         const int Intel = 4, Amd = unchecked((int)0x8000001D);
         var most = 0L;
@@ -45,10 +49,11 @@ static unsafe class Sorting
                 {
                     var (kind, sizes, sets, _) = X86Base.CpuId(leaf, i);
                     if ((kind & 31) == 0) break;
+                    if (level != 0 && (kind >> 5 & 7) != level) continue;
                     most = Math.Max(most, ((sizes >> 22 & 1023) + 1L) * ((sizes >> 12 & 1023) + 1) * ((sizes & 4095) + 1) * ((uint)sets + 1L));
                 }
 
-        return most > 0 ? most : 32 << 20;
+        return most > 0 ? most : usual;
     }
 
     /// <summary>Whether so many keys, and as many places to move them to, are more than the last cache holds.</summary>

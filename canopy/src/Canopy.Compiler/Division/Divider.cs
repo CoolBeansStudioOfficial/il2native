@@ -288,50 +288,20 @@ sealed partial class Divider
     /// <summary>A place for one piece of what a row writes: a piece, or one of two by a condition. Null for nothing.</summary>
     internal sealed record Slot(Piece? Piece, Expr? Condition = null, Slot? IfTrue = null, Slot? IfFalse = null);
 
-    /// <summary>A list of pieces with what each called description writes in place of the call.</summary>
-    internal static IEnumerable<Piece> Expanded(Layouts layouts, Seq<Piece> pieces) => pieces.SelectMany(piece =>
+    /// <summary>A piece's length and its three words. One that is not written has no length, and its words do not matter.</summary>
+    /// <param name="written">What was found for each place before: the same place can be in many lists, and is walked once.</param>
+    IReadOnlyList<Leaf> LeavesOf(KernelWriter w, Slot? slot, Dictionary<Slot, IReadOnlyList<Leaf>> written)
     {
-        if (piece is not CallPiece call) return [piece];
-        var called = layouts.Description(call.Description);
-        return Expanded(layouts, Nodes.Replace(called.Pieces, called.Parameters.Select((p, i) => (p.Id, Value: call.Arguments[i])).ToDictionary(p => p.Id, p => p.Value)));
-    });
-
-    /// <summary>The places for pieces, as rules have put them there.</summary>
-    /// <param name="listed">Each piece with the choice that it is a part of and which of its lists, in the order of their numbers.</param>
-    internal static IReadOnlyList<Slot> PiecesOf(IReadOnlyList<(Piece Piece, int Choice, int Branch)> listed, Func<int, int> at, Func<int, int> width)
-    {
-        var inside = listed.Index().ToLookup(p => (p.Item.Choice, p.Item.Branch), p => p.Index);
-        var all = Of(-1, 0);
-        return all.Length > 0 ? all : [new(null)];
-
-        Slot?[] Places(int choice, int branch, int count)
-        {
-            var places = new Slot?[count];
-            foreach (var number in inside[(choice, branch)])
-            {
-                if (listed[number].Piece is not ChoosePiece choose)
-                {
-                    places[at(number)] = new(listed[number].Piece);
-                    continue;
-                }
-
-                var (first, second) = (Places(number, 0, width(number)), Places(number, 1, width(number)));
-                for (var i = 0; i < width(number); i++) places[at(number) + i] = new(null, choose.Condition, first[i], second[i]);
-            }
-
-            return places;
-        }
-
-        Slot[] Of(int choice, int branch) => [.. Places(choice, branch, inside[(choice, branch)].Select(n => at(n) + width(n)).DefaultIfEmpty(0).Max())!];
+        if (slot is null) return Leaves(w, null, written);
+        return written.TryGetValue(slot, out var known) ? known : written[slot] = Leaves(w, slot, written);
     }
 
-    /// <summary>A piece's length and its three words. One that is not written has no length, and its words do not matter.</summary>
-    IReadOnlyList<Leaf> LeavesOf(KernelWriter w, Slot? slot)
+    IReadOnlyList<Leaf> Leaves(KernelWriter w, Slot? slot, Dictionary<Slot, IReadOnlyList<Leaf>> written)
     {
         if (slot?.Piece is TextPiece text) return [w.Int(System.Text.Encoding.UTF8.GetByteCount(text.Text)), PlaceOf(w, text.Text), w.Int(0), w.Int(-1)];
         if (slot?.Condition is not { } condition) return slot?.Piece is { } piece ? w.Piece(piece) : [w.Int(0), w.Int(0), w.Int(0), w.Int(0)];
         var holds = w.Evaluate(condition).Only;
-        var (first, second) = (LeavesOf(w, slot.IfTrue), LeavesOf(w, slot.IfFalse));
+        var (first, second) = (LeavesOf(w, slot.IfTrue, written), LeavesOf(w, slot.IfFalse, written));
         return [.. first.Zip(second, (a, b) => (a, b)).Select((both, i) =>
             i > 0 && slot.IfFalse is null ? both.a : i > 0 && slot.IfTrue is null ? both.b : both.a == both.b ? both.a
             : i == 0 ? w.If(holds, both.a, both.b) : w.If(holds, w.As(Primitive.U32, both.a), w.As(Primitive.U32, both.b)))];

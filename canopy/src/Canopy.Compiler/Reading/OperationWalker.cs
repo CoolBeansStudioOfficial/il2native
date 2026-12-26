@@ -100,9 +100,22 @@ sealed class OperationWalker(Model model)
         for (var i = 0; i < codes.Count; i++) Walk(codes[i]);
     }
 
+    /// <summary>
+    /// Binding the bodies of rules is most of what reading them costs, and the C# compiler keeps what it bound. So all are bound first, on
+    /// all cores, and what walks them afterwards, one after the other, finds them bound.
+    /// </summary>
+    void BindAtOnce(IReadOnlyList<IMethodSymbol> rules)
+    {
+        // The model keeps one understanding of each file, and finding it is not for several at once.
+        List<(SyntaxNode Syntax, SemanticModel In)> bodies =
+            [.. rules.SelectMany(r => r.DeclaringSyntaxReferences.Take(1)).Select(r => r.GetSyntax(model.Cancel)).Select(s => (s, model.Semantics(s.SyntaxTree)))];
+        System.Threading.Tasks.Parallel.ForEach(bodies, new System.Threading.Tasks.ParallelOptions { CancellationToken = model.Cancel }, body => body.In.GetOperation(body.Syntax, model.Cancel));
+    }
+
     /// <summary>Has the model look at every type at once that something has, which is much quicker than one after the other.</summary>
     void LearnTypes(IReadOnlyList<IMethodSymbol> rules)
     {
+        BindAtOnce(rules);
         var found = new HashSet<ITypeSymbol>(SymbolEqualityComparer.IncludeNullability);
         var (methods, seen) = (new Queue<IMethodSymbol>(rules), new HashSet<IMethodSymbol>(rules, SymbolEqualityComparer.Default));
         while (methods.Count > 0)

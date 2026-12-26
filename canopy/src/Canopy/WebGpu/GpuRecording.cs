@@ -8,7 +8,8 @@ namespace Canopy.WebGpu;
 /// <param name="Script">Where its part of the script begins, in words.</param>
 /// <param name="Work">Which arguments say how much it does, or -1 for <see cref="GpuCommands.Prepare"/>, which runs once.</param>
 /// <param name="Rule">The rule it belongs to, or -1.</param>
-sealed record GpuStep(int Kernel, string? Command, int Script, int Work, int Rule);
+/// <param name="IsPart">Whether it is one of the parts a kernel is run in, which each go to the card in a submission of their own.</param>
+sealed record GpuStep(int Kernel, string? Command, int Script, int Work, int Rule, bool IsPart = false);
 
 /// <summary>An output in the order in which outputs are published.</summary>
 /// <param name="Slot">Where in the state its place is.</param>
@@ -21,7 +22,7 @@ sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow);
 /// </summary>
 sealed class GpuRecording
 {
-    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Lengthen, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part }
+    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Lengthen, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part, Cut }
 
     readonly Schedule schedule;
     readonly int alignment;
@@ -34,10 +35,11 @@ sealed class GpuRecording
     readonly IReadOnlyList<int> rounds;
     readonly int mostRounds;
     readonly int doublings;
-    readonly int digitsFrom;
+    readonly int digitsFrom, parts;
     readonly GpuBounds bounds;
     readonly GpuCommands.Digits digits;
     readonly int atOnceFrom;
+    readonly int sortsBucketsFrom;
 
     // The preparation being written, the kernels that wait for it, and the places that are free after them.
     readonly List<uint> preparation = [];
@@ -62,11 +64,12 @@ sealed class GpuRecording
     /// <param name="bounds">From how many rows on it goes which way.</param>
     /// <param name="digits">What sorts by digits on this device.</param>
     /// <param name="doublings">How many rounds a loop needs that doubles a distance until it is as long as the longest input.</param>
-    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, IReadOnlyList<int> rounds, int mostRounds, int doublings, GpuBounds bounds, GpuCommands.Digits digits)
+    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, IReadOnlyList<int> rounds, int mostRounds, int doublings, GpuBounds bounds, GpuCommands.Digits digits, int parts = 1)
     {
         this.bounds = bounds;
-        (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits) = (schedule, alignment, room, rounds, mostRounds, doublings, bounds.DigitsFrom, digits);
+        (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits, this.parts) = (schedule, alignment, room, rounds, mostRounds, doublings, bounds.DigitsFrom, digits, parts);
         this.atOnceFrom = bounds.AtOnceFrom;
+        this.sortsBucketsFrom = bounds.SortsBucketsFrom;
 
         (Allowed, ResultRoom) = (NewCount(), NewCount());
         placed.UnionWith(schedule.Inputs.SelectMany(t => t.Columns).Select(Slot));
@@ -216,6 +219,22 @@ sealed class GpuRecording
         if (command is not null) arguments.Check(command, numbers.Length);
         Add(Step.Work, Works, rows, group, above, least);
         waiting.Add(new(kernel, command, Write(numbers.Select(n => (uint)n)), Works++, rule));
+    }
+
+    /// <summary>
+    /// Runs a kernel that has a thread for each row in several dispatches, one after another, so that none takes longer than a driver
+    /// allows. Rows are what any order of the groups of a dispatch may be, so parts change nothing but that.
+    /// </summary>
+    void RunInParts(int rows, int kernel)
+    {
+        while (preparation.Count > 0) Flush();
+        for (var part = 0; part < parts; part++)
+        {
+            Add(Step.Work, Works, rows, 64);
+            Add(Step.Cut, Works, rows, part, parts);
+            waiting.Add(new(kernel, null, Write([]), Works++, rule, IsPart: true));
+            Flush();
+        }
     }
 
     readonly KernelArguments arguments = new();
@@ -1680,7 +1699,8 @@ sealed class GpuRecording
             {
                 var entries = Enumerable.Range(0, apply.Writes.Length).Select(apply.ScaleOf).Distinct().ToDictionary(s => s, s => s == 1 ? Rows(apply.Rows) : Scaled(Rows(apply.Rows), s));
                 for (var i = 0; i < apply.Writes.Length; i++) PlaceColumn(apply.Writes[i], entries[apply.ScaleOf(i)]);
-                Run(null, Rows(apply.Rows), [], apply.Kernel);
+                if (parts == 1) Run(null, Rows(apply.Rows), [], apply.Kernel);
+                else RunInParts(Rows(apply.Rows), apply.Kernel);
                 break;
             }
 
@@ -1841,11 +1861,17 @@ sealed class GpuRecording
                     PlaceColumn(gather.Members, members);
                     Run(GpuCommands.PlaceKeys, rows, [rows, Slot(gather.Key), places, counted, Slot(gather.Start), SlotOrNone(gather.Value), Slot(gather.Members)]);
                 }
+                else if (HasAtOnce && doublings >= digitsFrom && doublings >= sortsBucketsFrom)
+                {
+                    // Rows of a key arrive in any order, and putting them in their lists and the lists in order takes longer on some cards than
+                    // sorting all rows by their keys, which keeps rows of equal keys in their order, and puts those that are left out last.
+                    PlaceColumn(gather.Members, rows);
+                    foreach (var pause in Sort([gather.Key], rows, Slot(gather.Members))) yield return pause;
+                }
                 else
                 {
-                    // Rows of a key arrive in any order. Where all lists are short, each row is put in its key's list, and the lists are put in order
-                    // where they are. If some list is long, all rows are sorted by their keys instead, which keeps rows of equal keys in their
-                    // order, and puts those that are left out last. Which of the two it is is known before any row is moved.
+                    // Where all lists are short, each row is put in its key's list, and the lists are put in order where they are. If some list is
+                    // long, all rows are sorted by their keys instead. Which of the two it is is known before any row is moved.
                     var (long_, many, unsorted, short_, resorted, first) = (NewSlot(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
                     PlaceColumn(gather.Members, rows);
                     Place(long_, Rows(Schedule.One));

@@ -9,7 +9,7 @@ namespace Canopy.WebGpu;
 /// <summary>One graphics card. Runs on it take turns.</summary>
 /// <param name="open">Opens it, again after it was lost.</param>
 /// <param name="blocks">Whether a run can be waited for, which a browser cannot.</param>
-sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, bool blocks) : Device, IDisposable
+sealed class GpuDevice(string name, uint vendor, bool isDedicated, Func<ValueTask<GpuApi>> open, bool blocks) : Device, IDisposable
 {
     readonly SemaphoreSlim turn = new(1);
     GpuSession? session;
@@ -36,9 +36,11 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
     /// <summary>The PCI number of who made the card.</summary>
     internal uint Vendor => vendor;
 
+    internal bool IsDedicated => isDedicated;
+
 
     /// <summary>From how many rows on it goes which way. Set them before the first run.</summary>
-    internal GpuBounds Bounds { get; set; } = GpuBounds.Usual(vendor);
+    internal GpuBounds Bounds { get; set; } = GpuBounds.Usual(isDedicated);
 
     /// <summary>For tests: how many rows the last run grouped by a table.</summary>
     internal long RowsByTable => session?.RowsByTable ?? 0;
@@ -47,6 +49,12 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
     {
         get => Bounds.FirstRounds;
         set => Bounds = Bounds with { FirstRounds = value };
+    }
+
+    internal int Parts
+    {
+        get => Bounds.Parts;
+        set => Bounds = Bounds with { Parts = value };
     }
 
     internal int DigitsFrom
@@ -568,6 +576,7 @@ sealed partial class GpuSession : IDisposable
             if (other != second) Record(GpuOp.Second, second = other);
             if (step.Work < 0) Record(GpuOp.Dispatch);
             else Record(GpuOp.Indirect, arguments.Handle, step.Work * 12);
+            if (step.IsPart) dispatched = size;
         }
 
         if (isOpen) Record(GpuOp.EndPass);
