@@ -855,6 +855,47 @@ public partial class CommandTests
     }
 
     /// <summary>
+    /// A preparation has as much as there is room for near by. Each step and each launch is in one of them, once and in order, whether the steps
+    /// have to be divided for the numbers they name, the launches for the room they take, or both.
+    /// </summary>
+    [Fact]
+    public void Preparations_are_divided_into_what_fits()
+    {
+        const int Fixed = 16, Beginning = 7, InLaunch = 9, Ending = 5;
+        var steps = Enumerable.Range(0, 96).SelectMany(i => new uint[] { (uint)Step.GrowExactly, (uint)(10_000 + 8 * i), (uint)(10_002 + 8 * i), (uint)(10_004 + 8 * i), (uint)i, (uint)(10_005 + 8 * i) }).ToList();
+        for (var count = 1; count <= 400; count++)
+        {
+            var launches = Enumerable.Range(0, count).Select(j => new Launch(100 + 3 * j, j, j, 1, 101 + 3 * j, 102 + 3 * j) { Command = CudaCommands.Fill, Numbers = [100 + 3 * j] }).ToList();
+            var scripts = CudaPreparing.Compile(steps, launches, 80, 40..80, 100, true).ToList();
+            var (stepsFound, launched) = (new List<uint>(), new List<(uint Rows, uint Rule)>());
+            foreach (var script in scripts)
+            {
+                var (words, named, groups, many) = ((int)script[0], (int)script[1], (int)script[3], (int)script[4]);
+                Assert.Equal(script.Length, words);
+                Assert.True(words <= 3584 && Fixed + named <= 1024, $"{count} launches: {words} words, {named} numbers");
+                uint Number(uint near) => near < Fixed ? near : script[Beginning + near - Fixed];
+                foreach (var group in script.Skip(Beginning + named).Take(groups))
+                    for (var k = 0; k < (group >> 16 & 0x7fff); k++)
+                    {
+                        var at = (int)(group & 0xffff) + 6 * k;
+                        stepsFound.AddRange([script[at], Number(script[at + 1]), Number(script[at + 2]), Number(script[at + 3]), script[at + 4], Number(script[at + 5])]);
+                    }
+
+                var (end, few) = (words - Ending, (int)script[words - Ending + 1]);
+                if (scripts.Count(s => s[4] != 0) > 1) Assert.Equal(0, few);
+                for (var i = 0; i < many; i++)
+                {
+                    var record = end - few - InLaunch * (many - i);
+                    launched.Add((Number(script[record]), script[record + 1]));
+                }
+            }
+
+            Assert.Equal(steps, stepsFound);
+            Assert.Equal(launches.Select(l => ((uint)l.Rows, (uint)l.Rule)), launched);
+        }
+    }
+
+    /// <summary>
     /// What a small command on CUDA works with is fetched by number, and some of its numbers are values that only look like the place of a
     /// column. The address and the bytes of each column stay together all the same.
     /// </summary>
