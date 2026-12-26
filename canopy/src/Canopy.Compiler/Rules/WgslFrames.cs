@@ -311,22 +311,34 @@ static class WgslFrames
     /// Lets what is new spread, in rounds. Each workgroup takes 512 rows of a fact, counts what waits for those that are new, and
     /// shares that out evenly among its members. A thread then goes on with what it finds for a while, so that a round gets many
     /// steps ahead and not one. Rows that many wait for, and what a thread does not get to, are left to the next round.
+    ///
+    /// What is done with a link or a row stands once, after the facts were told apart, and not with each of them: a card has a copy of every
+    /// function wherever it is called, so 40 facts that each do what may lead to any of the 40 would be a kernel of 1,600 such places.
     /// </summary>
     /// <param name="isPassing">Whether it goes along shortcuts too.</param>
-    static string Push(bool isPassing) => Given + Script + "var<private> phase: u32;\n" + Marks + (isPassing ? GpuShortcuts.Along + """
+    static string Push(bool isPassing) => Given + Script + "var<private> phase: u32;\nconst NONE = 0xffffffffu;\nconst MARKS = 0x40000000u;\n" + Marks + (isPassing ? GpuShortcuts.Along + """
         fn come(to_: u32, word: u32) {
+            var part = NONE;
+            var row = 0u;
             §for fact§
             §if awaited§
-            if (to_ - state[script[6u + §fact§u]] < §rows§) {
-                §if valued§
-                mark§#known§(to_ - state[script[6u + §fact§u]], §unless least§~§end§word);
-                §else§
-                chase(§fact§u, to_ - state[script[6u + §fact§u]]);
-                §end§
-                return;
+            if (part == NONE && to_ - state[script[6u + §fact§u]] < §rows§) {
+                part = §fact§u;
+                row = to_ - state[script[6u + §fact§u]];
             }
             §end§
             §end§
+            switch (part) {
+                case NONE: { }
+                §for fact§
+                §if awaited§
+                §if valued§
+                case §fact§u: { mark§#known§(row, §unless least§~§end§word); }
+                §end§
+                §end§
+                §end§
+                default: { chase(part, row); }
+            }
         }
 
         """ : "") + Called + $$"""
@@ -352,12 +364,17 @@ static class WgslFrames
         §end§
         fn spread(part: u32, row: u32, first: u32) {
             var left = first;
+            // Which link it is, among those of the fact: what it leads to, its row, and its place.
+            var to_ = NONE;
+            var member = 0u;
+            var place = 0u;
+            var word = 0u;
             switch (part) {
                 §for fact§
                 §if awaited§
                 case §fact§u: {
                     §for use§
-                    {
+                    if (to_ == NONE) {
                         §if own§
                         let begin = row;
                         let count = 1u;
@@ -366,20 +383,31 @@ static class WgslFrames
                         let count = atomicLoad(&heap[§place start§ + row + 1u]) - begin;
                         §end§
                         if (left < count) {
-                            let place = begin + left;
-                            §if marks§
-                            chase(§to§u, §if itself§row§else§atomicLoad(&heap[§place members§ + place])§end§);
-                            §else§
-                            do§to§(bitcast<i32>(§if itself§row§else§atomicLoad(&heap[§place members§ + place])§end§), place, row);
-                            §end§
-                            return;
+                            place = begin + left;
+                            member = §if itself§row§else§atomicLoad(&heap[§place members§ + place])§end§;
+                            to_ = §if marks§MARKS + §end§§to§u;
+                        } else {
+                            left -= count;
                         }
-                        left -= count;
                     }
                     §end§
-                    {{(isPassing ? "go_far(§fact§u, row, left, §if valued§§unless least§~§end§atomicLoad(&heap[§place words§ + row])§else§0u§end§);" : "")}}
+                    {{(isPassing ? "§if valued§if (to_ == NONE) { word = §unless least§~§end§atomicLoad(&heap[§place words§ + row]); }§end§" : "")}}
                 }
                 §end§
+                §end§
+                default: { return; }
+            }
+            if (to_ == NONE) {
+                {{(isPassing ? "go_far(part, row, left, word);" : "")}}
+                return;
+            }
+            if (to_ >= MARKS) {
+                chase(to_ - MARKS, member);
+                return;
+            }
+            switch (to_) {
+                §for task§
+                case §task§u: { do§task§(bitcast<i32>(member), place, row); }
                 §end§
                 default: { }
             }
