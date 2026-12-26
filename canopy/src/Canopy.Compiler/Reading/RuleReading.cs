@@ -42,13 +42,41 @@ public static partial class RuleReading
             refused.Add(item.In);
             if (one.Reason == Reason.NotCSharp && IsReported(model, item.In.Method)) continue;
             if (one.Reason != Reason.Type) model.Report(Diagnostic.Create(Problems.All[one.Problem - 1], item.Location ?? Location.None, message is "" ? NotSaid(item.In) : message));
-            else if (item.Symbol is { } type) model.Try<object>(() => model.Type(type, item.Location));
+            else
+            {
+                // The model says what is wrong with most types. What a plan has no type for at all, it may say nothing of: then it is said here.
+                if (item.Symbol is { } type) model.Try<object>(() => model.Type(type, item.Location));
+                if (!model.Problems.Any(p => p.Location == item.Location) && !IsReported(model, item.In.Method)) model.Report(NoSuchType(model, item));
+            }
         }
 
         return refused;
     }
 
     static string NotSaid(OperationWalker.Code code) => $"Canopy cannot read {code.Method.Name} and does not know why. This is a fault of Canopy.";
+
+    /// <summary>That something has a type that rules and row functions cannot have, with the type and the code that has it.</summary>
+    static Diagnostic NoSuchType(Model model, OperationWalker.Item item)
+    {
+        var (type, code) = (item.Symbol, "");
+        if (item.Location?.SourceTree is { } tree)
+        {
+            code = tree.GetText(model.Cancel).ToString(item.Location.SourceSpan);
+            var node = tree.GetRoot(model.Cancel).FindNode(item.Location.SourceSpan, getInnermostNodeForTie: true);
+            type ??= model.Semantics(tree).GetTypeInfo(node, model.Cancel).Type;
+        }
+
+        var what = type is null ? "a type that they cannot have" : $"the type {type.ToDisplayString()}, which they cannot have";
+        return Diagnostic.Create(Problems.Type, item.Location ?? item.In.Method.Place(), $"'{code}' in {item.In.Method.Name} cannot be part of a rule or a row function: it is of {what}.");
+    }
+
+    /// <summary>Makes what rules made of a rule or function into a record, or says that it cannot.</summary>
+    static T? Built<T>(Model model, OperationWalker.Code code, Func<T> build) where T : class
+    {
+        var built = model.Try(build);
+        if (built is null && !IsReported(model, code.Method)) model.Report(Diagnostic.Create(Problems.Operation, code.Method.Place(), NotSaid(code)));
+        return built;
+    }
 
     /// <summary>Whether something says what is wrong with a rule or a function that rules only call wrong: the C# compiler, or the model about a type.</summary>
     static bool IsReported(Model model, IMethodSymbol method) =>
@@ -116,7 +144,7 @@ public static partial class RuleReading
 
         public (Rule?, List<(Number, Location)>) RuleOf(OperationWalker.Code code)
         {
-            if (!IsSound(code) || model.Try(() => (Rule)Build(roots[code])) is not { } rule) return (null, []);
+            if (!IsSound(code) || Built(model, code, () => (Rule)Build(roots[code])) is not { } rule) return (null, []);
             var order = orders[code].Select(at => (OrderOf(at), PlaceOf(at) ?? Location.None)).ToList();
             return (rule, order);
         }
@@ -134,7 +162,7 @@ public static partial class RuleReading
         public void AddFunctions()
         {
             foreach (var code in walker.Codes.Where(c => c.Kind != BodyKind.Rule && IsSound(c)).ToList())
-                switch (model.Try(() => Build(roots[code])))
+                switch (Built(model, code, () => Build(roots[code])))
                 {
                     case null: refused.Add(code); break;
                     case Function function: model.Add(function); break;

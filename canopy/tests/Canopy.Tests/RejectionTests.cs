@@ -97,6 +97,41 @@ public class RejectionTests
     public void Declarations(string id, string at, string source) => Rejects(id, at, source);
 
     [Theory]
+    // What a row function cannot take, give or hold, whatever the model says of the type.
+    [InlineData("w", "static int F(Write w) => 1;", "F(Write.Nothing)")]
+    [InlineData("s", "static int F(string s) => 1;", "F(\"a\")")]
+    [InlineData("p", "static int F((int A, int B) p) => 1;", "F((n.X, n.X))")]
+    [InlineData("a", "static int F(int[] a) => 1;", "F(new[] { n.X })")]
+    [InlineData("f", "static int F(System.Func<int, int> f) => 1;", "F(x => x)")]
+    [InlineData("t", "static int F(Table<N> t) => 1;", "F(ns)")]
+    [InlineData("o", "static int F(object o) => 1;", "F(n.X)")]
+    [InlineData("s", "static int F(int x) { var s = \"a\"; return x; }", "F(n.X)")]
+    [InlineData("F", "static string F(int x) => \"a\";", "F(n.X).Length")]
+    public void Types_that_rules_cannot_have(string at, string function, string call)
+    {
+        var errors = Build.Compile(Tables + $"[Stage(Reads = [typeof(N)])] static class S {{ {function} [Rule] static Facts<Low> R(Table<N> ns) => from n in ns.Rows select new Low(n, {call}); }} "
+            + "[Pipeline(Inputs = [typeof(N), typeof(M)], Stages = [typeof(S)], Outputs = [typeof(Low)])] static partial class P;").Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToList();
+        var all = string.Join(" | ", errors);
+
+        // Every refusal names what it refuses and where, and the pipeline says the first of them.
+        Assert.DoesNotContain("does not know why", all);
+        Assert.DoesNotContain("could not be read", all);
+        Assert.DoesNotContain("nothing says why", all);
+        Assert.True(errors.Any(e => e.Id != "CANOPY014" && e.Location.SourceTree!.GetText().ToString(e.Location.SourceSpan).Contains(at)), all);
+        Assert.Single(errors, e => e.Id == "CANOPY014");
+    }
+
+    /// <summary>A rule that uses a table that is declared wrong has that declaration as its cause.</summary>
+    [Fact]
+    public void A_wrong_table_is_the_cause_of_a_rule_that_uses_it()
+    {
+        var errors = Build.Compile(Tables + "[Table] public readonly partial record struct T(string Name); [Stage(Reads = [typeof(T)])] static class S { [Rule] static Facts<Hit> R(Table<T> ts, Table<N> ns) => from t in ts.Rows from n in ns.Rows select new Hit(n); } "
+            + "[Pipeline(Inputs = [typeof(T), typeof(N), typeof(M)], Stages = [typeof(S)], Outputs = [typeof(Hit)])] static partial class P;").Errors;
+        var said = Assert.Single(errors, e => e.Id == "CANOPY014");
+        Assert.Contains("CANOPY002", said.GetMessage());
+    }
+
+    [Theory]
     [InlineData("CANOPY008", "S", "[Fact(Combine.Any)] public readonly partial record struct T(int X, Ref<T>? Of); [Repeat(BoundedBy = \"depth\")] static class Again { [Rule] static Facts<T> R(Table<N> ns) => from n in ns select new T(n.X, null); [Rule] static Facts<T> S(Table<T> ts) => from t in ts.Rows select new T(t.X, t); }")]
     [InlineData("CANOPY008", "S", "[Fact(Combine.Any, Nesting = 3)] public readonly partial record struct T(int X, Ref<T>? Of); [Fact(Combine.Max)] public readonly partial record struct Last(int X, Ref<T> T); [Repeat(BoundedBy = \"depth\")] static class Again { [Rule] static Facts<T> R(Table<N> ns) => from n in ns select new T(n.X, null); [Rule] static Facts<Last> S(Table<T> ts) => from t in ts.Rows select new Last(t.X, t); }")]
     [InlineData("CANOPY001", "Repeat", "[Repeat(BoundedBy = \"a\")] static class Outer { [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows select new Hit(n); [Repeat(BoundedBy = \"b\")] static class Inner { [Rule] static Facts<Miss> S(Table<N> ns) => from n in ns.Rows select new Miss(n); } }")]
