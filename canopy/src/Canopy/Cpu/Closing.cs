@@ -6,8 +6,8 @@ namespace Canopy.Cpu;
 /// <summary>
 /// Closures as rows of bits (Fan and others, "Scaling-Up In-Memory Datalog Processing", arXiv 1812.03975). Places that lead to each other are one node,
 /// and nodes are gone through after those that they need, so each row of bits is computed once and a link costs one operation for 64 facts at a time.
-/// A row has a bit for each place or start of the part of the links that its node is in, see the parts. Cores do not wait for each other: each has a
-/// share of the bits, or of the parts where rows are short, and goes through the nodes by itself.
+/// A row has a bit for each place or start of the part of the links that its node is in, see the parts. A part is one core's work from its strong
+/// groups to its rows, and only where rows are long is each core given a share of their words.
 /// </summary>
 static class Closing
 {
@@ -23,8 +23,8 @@ static class Closing
     /// <summary>The most words of bits.</summary>
     const long MostWords = 1L << 25;
 
-    /// <summary>How many words a line of memory has. A row no longer is not divided among cores.</summary>
-    const int Line = 8;
+    /// <summary>How many words a line of memory has, and the most words of a row whose part is one core's alone.</summary>
+    const int Line = 8, MostWordsAlone = 4 * Line;
 
     /// <summary>Which of the values of some columns there are, numbered in their order, and the number of each row's.</summary>
     static (int[] Values, int[][] Numbers) Number((int[] Values, int Rows)[] columns, int turned, Workers workers)
@@ -155,19 +155,6 @@ static class Closing
         return (part, facts);
     }
 
-    /// <summary>The nodes that each node needs.</summary>
-    static (int[] Starts, int[] Members) Lists(int[] node, int[] needed, int count, int nodes)
-    {
-        var starts = new int[nodes + 1];
-        for (var i = 0; i < count; i++)
-            if (node[i] != needed[i]) starts[node[i] + 1]++;
-        for (var n = 0; n < nodes; n++) starts[n + 1] += starts[n];
-        var (members, next) = (new int[starts[nodes]], starts.AsSpan(0, nodes).ToArray());
-        for (var i = 0; i < count; i++)
-            if (node[i] != needed[i]) members[next[node[i]]++] = needed[i];
-        return (starts, members);
-    }
-
     /// <summary>
     /// All facts of a closure, in the order of their first column and then their second, or null if the numbers do not call for bits.
     /// </summary>
@@ -224,122 +211,98 @@ static class Closing
             for (var i = 0; i < before; i++) cost += wide[part[movedPlaces[i]]];
         if (setup + cost >= price * facts) return null;
 
-        // Places that lead to each other are one node.
-        var group = new int[placeCount];
-        Components.Find(fromPlaces, toPlaces, links, group, placeCount, workers, arrays);
-        var numbered = new int[placeCount];
-        var groups = 0;
-        for (var p = 0; p < placeCount; p++)
-            if (group[p] == p) numbered[p] = groups++;
-        var groupOf = new int[placeCount];
-        for (var p = 0; p < placeCount; p++) groupOf[p] = numbered[group[p]];
-
-        // Whoever begins with a value of the first column needs others. If that is a place, it reaches what those after it do, and itself. If it is a
-        // start, that is a node of its own, which leads where its places do. Otherwise a place is reached by the starts of all before it.
-        var nodes = groups + (isKeptFirst ? startCount : 0);
-        var items = isKeptFirst ? startCount : placeCount;
-        var edges = links + (isKeptFirst ? before : 0);
-        var partOf = new int[nodes];
-        for (var p = 0; p < placeCount; p++) partOf[groupOf[p]] = part[p];
-        for (var s = 0; s < nodes - groups; s++) partOf[groups + s] = part[placeCount + s];
-
-        // The rows of a part lie together.
-        var offsets = new long[part.Length + 1];
-        for (var n = 0; n < nodes; n++) offsets[partOf[n] + 1] += wide[partOf[n]];
-        for (var p = 0; p < part.Length; p++) offsets[p + 1] += offsets[p];
-        var all = offsets[part.Length];
-        if (all > Math.Min(MostWords, memory / 64) || all + cost > MostWork) return null;
-        var at = new int[nodes];
-        for (var n = 0; n < nodes; n++)
+        // From here on a part is one core's work: its places lie together, numbered in their order behind those of the parts before it, and no link
+        // leads out of them. Who needs whom: a place needs those that its links lead to where the first column is kept, and otherwise those whose links
+        // lead to it.
+        var (placeBegins, placeSpot) = Grouped(part.AsSpan(0, placeCount), part.Length);
+        var (startBegins, startSpot) = Grouped(part.AsSpan(placeCount, startCount), part.Length);
+        var (ones, others) = isKeptFirst ? (fromPlaces, toPlaces) : (toPlaces, fromPlaces);
+        var needs = new int[placeCount + 1];
+        var isDivided = workers.PartsOf(links) > 1;
+        workers.For(links, (_, begin, end) =>
         {
-            at[n] = (int)offsets[partOf[n]];
-            offsets[partOf[n]] += wide[partOf[n]];
-        }
-
-        var (node, needed) = (new int[edges], new int[edges]);
+            for (var i = begin; i < end; i++)
+                if (isDivided) Interlocked.Increment(ref needs[placeSpot[ones[i]] + 1]);
+                else needs[placeSpot[ones[i]] + 1]++;
+        });
+        for (var i = 0; i < placeCount; i++) needs[i + 1] += needs[i];
+        var (needed, next) = (new int[links], needs.AsSpan(0, placeCount).ToArray());
         workers.For(links, (_, begin, end) =>
         {
             for (var i = begin; i < end; i++)
             {
-                var (one, other) = (groupOf[fromPlaces[i]], groupOf[toPlaces[i]]);
-                (node[i], needed[i]) = isKeptFirst ? (one, other) : (other, one);
+                var one = placeSpot[ones[i]];
+                needed[isDivided ? Interlocked.Increment(ref next[one]) - 1 : next[one]++] = placeSpot[others[i]];
             }
         });
-        if (isKeptFirst)
-            for (var i = 0; i < before; i++)
-                (node[links + i], needed[links + i]) = (groups + startNumbers[0][i], groupOf[movedPlaces[i]]);
-        var both = new (int[] Starts, int[] Members)[2];
-        workers.Each(2, way => both[way] = way == 0 ? Lists(node, needed, edges, nodes) : Lists(needed, node, edges, nodes));
-        var ((needs, members), (users, usedBy)) = (both[0], both[1]);
+        var factParts = new int[before];
+        for (var i = 0; i < before; i++) factParts[i] = part[movedPlaces[i]];
+        var (factBegins, factSpot) = Grouped(factParts, part.Length);
+        var facts_ = new int[before];
+        for (var i = 0; i < before; i++) facts_[factSpot[i]] = i;
 
-        // Each node comes after those that it needs.
-        var order = new int[nodes];
-        var left = new int[nodes];
-        var ready = 0;
-        for (var n = 0; n < nodes; n++)
+        // Each part has room for a row for each of its places, of which places that lead to each other share one, and where the first column is kept
+        // for a row for each of its starts.
+        var rowBegins = new long[part.Length + 1];
+        for (var p = 0; p < part.Length; p++)
+            rowBegins[p + 1] = rowBegins[p] + (long)wide[p] * (placeBegins[p + 1] - placeBegins[p] + (isKeptFirst ? startBegins[p + 1] - startBegins[p] : 0));
+        var all = rowBegins[part.Length];
+        if (all > Math.Min(MostWords, memory / 64) || all + cost > MostWork) return null;
+        var bits = new ulong[all];
+
+        // The row of each node is that of the first of its places that were found to lead to each other, and nodes come after those that they need.
+        var node = new int[placeCount];
+        var members = new int[placeCount];
+        var nodeCounts = new int[part.Length];
+        var items = isKeptFirst ? startCount : placeCount;
+        var counts = new long[items];
+        var itemRows = new int[items];
+        var itemParts = new int[items];
+        var (seen, low, open, path, at) = (new int[placeCount], new int[placeCount], new int[placeCount], new int[placeCount], new int[placeCount]);
+        var placeOf = new int[placeCount];
+        for (var p = 0; p < placeCount; p++) placeOf[placeSpot[p]] = p;
+        var startOf = new int[startCount];
+        for (var s = 0; s < startCount; s++) startOf[startSpot[s]] = s;
+
+        // Parts in chunks of about the same number of links, several for each core.
+        var share = Math.Max(1, (links + before) / (workers.Count * 8));
+        List<int> chunks = [0];
+        for (var (p, taken) = (0, 0); p < part.Length; p++)
         {
-            left[n] = needs[n + 1] - needs[n];
-            if (left[n] == 0) order[ready++] = n;
+            if (placeBegins[p + 1] > placeBegins[p]) taken += needs[placeBegins[p + 1]] - needs[placeBegins[p]] + factBegins[p + 1] - factBegins[p];
+            if (taken < share && p + 1 < part.Length) continue;
+            chunks.Add(p + 1);
+            taken = 0;
         }
 
-        for (var next = 0; next < ready; next++)
-            for (var u = users[order[next]]; u < users[order[next] + 1]; u++)
-                if (--left[usedBy[u]] == 0)
-                    order[ready++] = usedBy[u];
-
-        var bits = new ulong[all];
-        if (isKeptFirst)
-            for (var p = 0; p < placeCount; p++)
-            {
-                if (wide[part[p]] != 0) bits[at[groupOf[p]] + local[p] / 64] |= 1UL << local[p];
-            }
-        else
-            for (var i = 0; i < before; i++) bits[at[groupOf[movedPlaces[i]]] + local[startNumbers[0][i]] / 64] |= 1UL << local[startNumbers[0][i]];
-
-        // Rows of a line of memory or less are not divided: each part with such rows is one core's. Longer ones have a share of the words for each.
-        var shares = (int)Math.Min(workers.Count, Math.Max(1, (all + cost) / workers.Bounds.CloseShare));
-        var owner = new int[part.Length];
-        var narrow = 0;
-        for (var p = 0; p < part.Length; p++)
-            if (wide[p] is > 0 and <= Line)
-                owner[p] = narrow++ % shares;
-        workers.Each(shares, share =>
+        workers.Each(chunks.Count - 1, chunk =>
         {
-            foreach (var n in order)
+            for (var p = chunks[chunk]; p < chunks[chunk + 1]; p++)
             {
-                var of = partOf[n];
-                var (low, high) = (0, wide[of]);
-                if (high <= Line)
-                {
-                    if (owner[of] != share) continue;
-                }
-                else
-                {
-                    var lines = (high + Line - 1) / Line;
-                    (low, high) = (Math.Min(high, (int)((long)lines * share / shares) * Line), Math.Min(high, (int)((long)lines * (share + 1) / shares) * Line));
-                }
-
-                if (high == low) continue;
-                var own = bits.AsSpan(at[n] + low, high - low);
-                for (var m = needs[n]; m < needs[n + 1]; m++) Or(own, bits.AsSpan(at[members[m]] + low, high - low));
+                if (wide[p] == 0) continue;
+                Condense(p);
+                if (wide[p] > MostWordsAlone) continue;
+                Spread(p, 0, wide[p]);
+                Count(p);
             }
         });
+
+        // Long rows are divided: each core goes through all nodes with its own share of the words.
+        for (var p = 0; p < part.Length; p++)
+        {
+            if (wide[p] <= MostWordsAlone) continue;
+            var width = wide[p];
+            var shares = (int)Math.Min(workers.Count, Math.Max(1, (long)width * (needs[placeBegins[p + 1]] - needs[placeBegins[p]] + 1) / workers.Bounds.CloseShare));
+            shares = Math.Min(shares, (width + Line - 1) / Line);
+            var lines = (width + Line - 1) / Line;
+            var long_ = p;
+            workers.Each(shares, one => Spread(long_, Math.Min(width, (int)((long)lines * one / shares) * Line), Math.Min(width, (int)((long)lines * (one + 1) / shares) * Line)));
+            Count(p);
+        }
 
         // The facts of each item, and where they go.
-        var itemNode = new Func<int, int>(i => isKeptFirst ? groups + i : groupOf[i]);
         var itemValues = isKeptFirst ? starts : places;
         var bitValues = isKeptFirst ? places : starts;
-        var counts = new long[items];
-        workers.For(items, (_, begin, end) =>
-        {
-            for (var i = begin; i < end; i++)
-            {
-                var n = itemNode(i);
-                var count = 0L;
-                foreach (var word in bits.AsSpan(at[n], wide[partOf[n]])) count += BitOperations.PopCount(word);
-                counts[i] = count;
-            }
-        });
         var total = Workers.Accumulate(counts);
         if (total > Array.MaxLength || total * 8 > memory) return null;
         var (first, second) = (new int[total], new int[total]);
@@ -347,20 +310,136 @@ static class Closing
         {
             for (var i = begin; i < end; i++)
             {
-                var n = itemNode(i);
-                var slot = (int)counts[i];
+                var of = itemParts[i];
+                var to_ = (int)counts[i];
+                var until = i + 1 < items ? (int)counts[i + 1] : (int)total;
+                if (to_ == until) continue;
                 var value = itemValues[i];
-                var own = begins[partOf[n]];
-                var row = bits.AsSpan(at[n], wide[partOf[n]]);
+                var own = begins[of];
+                var row = bits.AsSpan(itemRows[i], wide[of]);
                 for (var w = 0; w < row.Length; w++)
                     for (var word = row[w]; word != 0; word &= word - 1)
                     {
-                        first[slot] = value;
-                        second[slot++] = bitValues[listed[own + w * 64 + BitOperations.TrailingZeroCount(word)]];
+                        first[to_] = value;
+                        second[to_++] = bitValues[listed[own + w * 64 + BitOperations.TrailingZeroCount(word)]];
                     }
             }
         });
         return (first, second);
+
+        // Places that lead to each other are one node (Tarjan, "Depth-First Search and Linear Graph Algorithms", 1972), which comes to be after all
+        // that it needs.
+        void Condense(int p)
+        {
+            var (from_, end) = (placeBegins[p], placeBegins[p + 1]);
+            var (time, depth, onStack, done, found) = (0, 0, 0, from_, from_);
+            for (var root = from_; root < end; root++)
+            {
+                if (seen[root] != 0) continue;
+                Enter(root);
+                while (depth > 0)
+                {
+                    var one = path[from_ + depth - 1];
+                    if (at[one] < needs[one + 1])
+                    {
+                        var other = needed[at[one]++];
+                        if (seen[other] == 0) Enter(other);
+                        else if (node[other] < 0) low[one] = Math.Min(low[one], seen[other]);
+                        continue;
+                    }
+
+                    depth--;
+                    if (depth > 0) low[path[from_ + depth - 1]] = Math.Min(low[path[from_ + depth - 1]], low[one]);
+                    if (low[one] != seen[one]) continue;
+                    int last;
+                    do
+                    {
+                        last = open[from_ + --onStack];
+                        node[last] = found;
+                        members[done++] = last;
+                    }
+                    while (last != one);
+                    found++;
+                }
+            }
+
+            nodeCounts[p] = found - from_;
+
+            void Enter(int place)
+            {
+                seen[place] = low[place] = ++time;
+                node[place] = -1;
+                at[place] = needs[place];
+                path[from_ + depth++] = place;
+                open[from_ + onStack++] = place;
+            }
+        }
+
+        // Where the row of a node, and of a start, begins.
+        int RowOf(int p, int of) => (int)(rowBegins[p] + (long)wide[p] * (of - placeBegins[p]));
+
+        int RowOfStart(int p, int spot) => (int)(rowBegins[p] + (long)wide[p] * (placeBegins[p + 1] - placeBegins[p] + spot - startBegins[p]));
+
+        // Some words of all rows of a part: what is there at first, and then what each node needs.
+        void Spread(int p, int lower, int upper)
+        {
+            if (upper <= lower) return;
+            var (from_, end, width) = (placeBegins[p], placeBegins[p + 1], upper - lower);
+            if (isKeptFirst)
+                for (var place = from_; place < end; place++)
+                {
+                    var bit = local[placeOf[place]];
+                    if (bit / 64 >= lower && bit / 64 < upper) bits[RowOf(p, node[place]) + bit / 64] |= 1UL << bit;
+                }
+            else
+                for (var i = factBegins[p]; i < factBegins[p + 1]; i++)
+                {
+                    var bit = local[startNumbers[0][facts_[i]]];
+                    if (bit / 64 >= lower && bit / 64 < upper) bits[RowOf(p, node[placeSpot[movedPlaces[facts_[i]]]]) + bit / 64] |= 1UL << bit;
+                }
+
+            // The places of a node are listed together, in the order of the nodes.
+            for (var m = from_; m < end; m++)
+            {
+                var place = members[m];
+                var own = bits.AsSpan(RowOf(p, node[place]) + lower, width);
+                for (var i = needs[place]; i < needs[place + 1]; i++)
+                    if (node[needed[i]] != node[place])
+                        Or(own, bits.AsSpan(RowOf(p, node[needed[i]]) + lower, width));
+            }
+
+            if (!isKeptFirst) return;
+            for (var i = factBegins[p]; i < factBegins[p + 1]; i++)
+            {
+                var fact = facts_[i];
+                Or(bits.AsSpan(RowOfStart(p, startSpot[startNumbers[0][fact]]) + lower, width), bits.AsSpan(RowOf(p, node[placeSpot[movedPlaces[fact]]]) + lower, width));
+            }
+        }
+
+        // How many facts each item of a part has, and which row says which.
+        void Count(int p)
+        {
+            var (from_, end) = isKeptFirst ? (startBegins[p], startBegins[p + 1]) : (placeBegins[p], placeBegins[p + 1]);
+            for (var spot = from_; spot < end; spot++)
+            {
+                var item = isKeptFirst ? startOf[spot] : placeOf[spot];
+                var row = isKeptFirst ? RowOfStart(p, spot) : RowOf(p, node[spot]);
+                var count = 0L;
+                foreach (var word in bits.AsSpan(row, wide[p])) count += BitOperations.PopCount(word);
+                (counts[item], itemRows[item], itemParts[item]) = (count, row, p);
+            }
+        }
+    }
+
+    /// <summary>Where the things of each part begin, one part after another, and the spot of each thing there, in their order.</summary>
+    static (int[] Begins, int[] Spot) Grouped(ReadOnlySpan<int> parts, int most)
+    {
+        var begins = new int[most + 1];
+        foreach (var p in parts) begins[p + 1]++;
+        for (var p = 0; p < most; p++) begins[p + 1] += begins[p];
+        var (next, spot) = (begins.AsSpan(0, most).ToArray(), new int[parts.Length]);
+        for (var i = 0; i < parts.Length; i++) spot[i] = next[parts[i]]++;
+        return (begins, spot);
     }
 
     static void Or(Span<ulong> own, ReadOnlySpan<ulong> other)
