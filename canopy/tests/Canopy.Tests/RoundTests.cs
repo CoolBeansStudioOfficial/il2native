@@ -585,6 +585,61 @@ public class RoundTests
     }
 
     /// <summary>
+    /// Two rules of a repeat look up the same table by the same key, one from facts that were known before it and one from those that it makes.
+    /// One of them puts the rows into buckets for both, and the other has to find them there.
+    /// </summary>
+    [Fact]
+    public void Rules_that_share_what_one_of_them_looks_up_agree()
+    {
+        var program = Build.Load("""
+            using Canopy;
+            using System.Linq;
+            [Table] public readonly partial record struct M(bool Start);
+            [Table] public readonly partial record struct Call(Ref<M> From, Ref<M> To);
+            [Table] public readonly partial record struct Mention(Ref<M> From, Ref<M> Type);
+            [Fact(Combine.Any)] public readonly partial record struct Again(Ref<M> M);
+            [Fact(Combine.Any)] public readonly partial record struct Taken(Ref<M> M);
+            [Repeat(BoundedBy = "how long a chain of calls is")] static class Recopying
+            {
+                [Rule] static Facts<Again> First(Table<M> all) => from m in all.Rows where m.Start select new Again(m);
+                [Rule] static Facts<Again> Called(Table<Again> all, Table<Call> calls) => from one in all join call in calls.Rows on one.M equals call.From select new Again(call.To);
+            }
+            [Repeat(BoundedBy = "how deep types are inside each other")] static class TakenAlong
+            {
+                [Rule] static Facts<Taken> OfCopies(Table<Again> all, Table<Mention> mentions) => from one in all join said in mentions.Rows on one.M equals said.From select new Taken(said.Type);
+                [Rule] static Facts<Taken> OfTypes(Table<Taken> all, Table<Mention> mentions) => from one in all join said in mentions.Rows on one.M equals said.From select new Taken(said.Type);
+            }
+            [Stage(Reads = [typeof(M), typeof(Call), typeof(Mention)], Rules = [typeof(Recopying), typeof(TakenAlong)])] public static class S;
+            [Pipeline(Inputs = [typeof(M), typeof(Call), typeof(Mention)], Stages = [typeof(S)], Outputs = [typeof(Again), typeof(Taken)])] public static partial class Shares;
+            public static class Host
+            {
+                public static object Fill(int seed)
+                {
+                    var random = new System.Random(seed);
+                    var input = new Shares.Input();
+                    var size = 2 + 7 * seed;
+                    var all = input.M.Reserve(size);
+                    for (var i = 0; i < size; i++) input.M[all[i]] = new(random.Next(6) == 0);
+                    for (var i = 0; i < size; i++) input.Call.Add(new(all[random.Next(size)], all[random.Next(size)]));
+                    for (var i = 0; i < 2 * size; i++) input.Mention.Add(new(all[random.Next(size)], all[random.Next(size)]));
+                    return input;
+                }
+            }
+            """);
+        var (type, fill) = (program.GetType("Shares")!, program.GetType("Host")!.GetMethod("Fill")!);
+        for (var seed = 0; seed < 30; seed++)
+        {
+            var input = fill.Invoke(null, [seed])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in Devices.For(100))
+            {
+                Agreement.Same(type, expected, Agreement.Run(type, input, device), $"seed {seed}, {device.Name}");
+                Agreement.SameSolved(type, input, expected, device, $"seed {seed}, {device.Name}");
+            }
+        }
+    }
+
+    /// <summary>
     /// What finds the rows of a growing fact gets longer with it, sometimes with room to spare and sometimes with none. However many rows come in
     /// each round, every one must be found, and once.
     /// </summary>
