@@ -197,7 +197,7 @@ partial class CpuRun
     }
 
     IReadOnlyList<RuleCost> Costs() =>
-        [.. schedule.Rules.Select((rule, i) => rule.Cost(rule.Rows < 0 ? -1 : counts[rule.Rows], counts[rule.Rounds], TimeSpan.FromSeconds((double)ticks[i] / Stopwatch.Frequency)))];
+        [.. schedule.Rules.Select((rule, i) => rule.Cost(rule.Rows < 0 ? -1 : counts[rule.Rows] + folded.GetValueOrDefault(rule.Rows), counts[rule.Rounds], TimeSpan.FromSeconds((double)ticks[i] / Stopwatch.Frequency)))];
 
     protected static long SizeOf(Array column) => (long)column.Length * (column switch { int[] => 4, long[] => 8, _ => 1 });
 
@@ -393,7 +393,7 @@ partial class CpuRun
                 var isShared = workers.PartsOf(counts[update.Rows]) > 1;
                 workers.For(counts[update.Rows], (_, from, to) => Run(changing, from, to, new("") { IsShared = isShared }));
                 break;
-            case Tally tally: counts[tally.Total] = (int)Math.Min((long)counts[tally.Total] + counts[tally.Rows], int.MaxValue); break;
+            case Tally tally: counts[tally.Total] = (int)Math.Min((long)counts[tally.Total] + counts[tally.Rows] + folded.GetValueOrDefault(tally.Rows), int.MaxValue); break;
             case MustEqual equal:
                 if (counts[equal.Expected] != counts[equal.Actual]) throw new RunStopped(RunStatus.Defect, equal.Problem);
                 break;
@@ -609,6 +609,9 @@ partial class CpuRun
         workers.For(words, (part, from, to) => Compacting.Unpack(bits, from, to, index, (int)places[part], part + 1 < places.Length ? (int)places[part + 1] : counts[unpack.Kept]));
     }
 
+    /// <summary>For the count of each command that adds up rows, how many more rows it made than it kept.</summary>
+    readonly Dictionary<int, long> folded = [];
+
     void Execute(Produce produce)
     {
         var rows = counts[produce.Rows];
@@ -626,13 +629,17 @@ partial class CpuRun
         var room = arrays.RoomFor(kernel, 0, rows) / parts.Length;
         shares.For(rows, (part, from, to) =>
         {
-            var made = parts[part] = new(kinds, arrays, produce.Folds != 0 ? CpuRows.FoldingRoom : room) { IsShared = parts.Length > 1, IsSet = produce.IsSet, Folds = produce.Folds, Expected = produce.Folds != 0 ? room : 0, LookTwice = workers.Bounds.LookTwiceRows };
+            var made = parts[part] = new(kinds, arrays, produce.Folds != 0 ? CpuRows.FoldingRoom : room) { IsShared = parts.Length > 1, IsSet = produce.IsSet, Folds = produce.Folds, Expected = produce.Folds != 0 ? room : 0, All = (to - from), LookTwice = workers.Bounds.LookTwiceRows };
             Run(kernel, from, to, made);
-            if (made.Folds != 0) made.Fold();
+            if (made.Folds != 0) made.FoldRest();
         });
         var total = 0L;
         foreach (var part in parts) total += part.Count;
         arrays.Learn(kernel, 0, rows, total);
+        if (produce.Folds != 0) parts = CpuRows.Together(parts, workers);
+        var together = 0L;
+        foreach (var part in parts) together += part.Folded;
+        folded[produce.Made] = together;
         Collect(parts, produce.Made, produce.Writes);
     }
 
@@ -967,19 +974,31 @@ partial class CpuRun
         {
             Carried = carried,
             IsShared = parts > 1,
-            Results = [.. along.Results.Select((r, i) => r.Bytes < 0 && r.Every < 0 ? new CpuRows(Kinds(r.Columns), arrays, isEmpty ? 0 : arrays.RoomFor(kernel, i, rows) / parts) : null!)],
+            Results = [.. along.Results.Select((r, i) => r.Bytes < 0 && r.Every < 0 ? Room(r, i, isEmpty) : null!)],
             Written = [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())],
         };
+        // Rows that are only added up keep a few of each key in a small table, as those of Produce do.
+        CpuRows Room(AlongResult result, int i, bool isEmpty)
+        {
+            var room = isEmpty ? 0 : arrays.RoomFor(kernel, i, rows) / parts;
+            return new(Kinds(result.Columns), arrays, isEmpty || result.Folds == 0 ? room : CpuRows.FoldingRoom) { Folds = result.Folds, Expected = result.Folds == 0 ? 0 : room, All = rows / parts };
+        }
+        void Go(int from, int to, CpuRows into)
+        {
+            Run(kernel, from, to, into);
+            foreach (var result in into.Results)
+                if (result is { Folds: not 0 }) result.FoldRest();
+        }
         if (along.Class >= 0) Tabulate(along, rows);
         else if (along.Measure >= 0 && parts > 1)
             Measure(along, rows, starts, along.Totals > 0 ? null : (part, from, to, state) =>
             {
-                Run(kernel, from, to, made[2 * part + 1] = Some(state));
+                Go(from, to, made[2 * part + 1] = Some(state));
                 known[part] = from;
             });
         dividing.For(rows, (part, from, to) =>
         {
-            Run(kernel, from, known[part], made[2 * part] = Some(starts[part] ?? []));
+            Go(from, known[part], made[2 * part] = Some(starts[part] ?? []));
             made[2 * part + 1] ??= Some([], true);
         });
         for (var i = 0; i < along.Results.Length; i++)
@@ -989,7 +1008,14 @@ partial class CpuRun
             if (result.Bytes < 0)
             {
                 arrays.Learn(kernel, i, rows, made.Sum(m => (long)m.Results[at].Count));
-                Collect([.. made.Select(m => m.Results[at])], result.Rows, result.Columns);
+                CpuRows[] given = [.. made.Select(m => m.Results[at])];
+                if (result.Folds != 0)
+                {
+                    given = CpuRows.Together(given, workers);
+                    folded[result.Rows] = given.Sum(r => r.Folded);
+                }
+
+                Collect(given, result.Rows, result.Columns);
                 continue;
             }
 
