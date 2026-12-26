@@ -42,9 +42,9 @@ public sealed class CanopyGenerator : IIncrementalGenerator
 
         // Reading is done again after every change. What it comes to decides what is written again.
         var read = context.CompilationProvider.Combine(settings)
-            .Select(static (source, cancel) => Read(source.Left, source.Right.IsMerged, source.Right.HasCards, source.Right.Budget, cancel))
+            .Select(static (source, cancel) => RoomForDepth.Run(() => Read(source.Left, source.Right.IsMerged, source.Right.HasCards, source.Right.Budget, cancel)))
             .WithTrackingName(ReadingStep);
-        var written = read.Select(static (read, _) => read.Declared).Select((declared, _) => Written.Of(declared, measured)).WithTrackingName(WritingStep);
+        var written = read.Select(static (read, _) => read.Declared).Select((declared, _) => RoomForDepth.Run(() => Written.Of(declared, measured))).WithTrackingName(WritingStep);
 
         context.RegisterSourceOutput(read, static (output, read) =>
         {
