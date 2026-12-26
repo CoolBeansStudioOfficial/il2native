@@ -888,12 +888,12 @@ public partial class CommandTests
     [Fact]
     public void Preparations_are_divided_into_what_fits()
     {
-        const int Fixed = 16, Beginning = 7, InLaunch = 9, Ending = 5;
+        const int Fixed = 16, Beginning = 9, InLaunch = 9, Ending = 5;
         var steps = Enumerable.Range(0, 96).SelectMany(i => new uint[] { (uint)Step.GrowExactly, (uint)(10_000 + 8 * i), (uint)(10_002 + 8 * i), (uint)(10_004 + 8 * i), (uint)i, (uint)(10_005 + 8 * i) }).ToList();
         for (var count = 1; count <= 400; count++)
         {
             var launches = Enumerable.Range(0, count).Select(j => new Launch(100 + 3 * j, j, j, 1, 101 + 3 * j, 102 + 3 * j) { Command = CudaCommands.Fill, Numbers = [100 + 3 * j] }).ToList();
-            var scripts = CudaPreparing.Compile(steps, launches, 80, 40..80, 100, true).ToList();
+            var scripts = CudaPreparing.Compile(steps, launches, 80, 40..80, 100, true, false).ToList();
             var (stepsFound, launched) = (new List<uint>(), new List<(uint Rows, uint Rule)>());
             foreach (var script in scripts)
             {
@@ -933,7 +933,7 @@ public partial class CommandTests
         for (var value = 0; value < End; value++)
         {
             Launch Of(string command, params int[] numbers) => new(20, 0, 0, 256) { Command = command, Numbers = numbers };
-            var script = Assert.Single(CudaPreparing.Compile([], [Of(CudaCommands.Fill, 20, 50, value, 4), Of(CudaGrowing.Rehash, 21, 60, 1, 70)], 80, FirstSlot..80, End, true));
+            var script = Assert.Single(CudaPreparing.Compile([], [Of(CudaCommands.Fill, 20, 50, value, 4), Of(CudaGrowing.Rehash, 21, 60, 1, 70)], 80, FirstSlot..80, End, true, false));
             foreach (var slot in (int[])[50, 60, 70])
             {
                 var at = CudaPreparing.FetchedFor(script, slot);

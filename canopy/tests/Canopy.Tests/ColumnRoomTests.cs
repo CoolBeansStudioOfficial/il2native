@@ -62,8 +62,8 @@ public class ColumnRoomTests
     }
 
     /// <summary>
-    /// One fact after another gets a million rows, and one more in the round after. Room for exactly the rows that there are is enough, and
-    /// room for twice as many would not be. The allowance is said, as a run guesses less at first.
+    /// One fact after another gets a million rows, and one more in the round after. Room for hardly more than the rows that there are is
+    /// enough, though the columns that move leave stretches behind. The allowance is said, as a run guesses less at first.
     /// </summary>
     [Fact]
     public void Room_for_the_rows_there_are_is_enough()
@@ -127,6 +127,7 @@ public class ColumnRoomTests
         }
     }
 
-    // What the run holds at most is 264 MB, and 369 MB where a column that is full gets twice its rows.
-    const long Room = 340L << 20;
+    // What the run holds at most is 264 MB. Where no column is pushed down it needs more than 315 MB, as what is free lies in stretches, and
+    // where a column that is full gets twice its rows it holds 369 MB.
+    const long Room = 270_000_000;
 }

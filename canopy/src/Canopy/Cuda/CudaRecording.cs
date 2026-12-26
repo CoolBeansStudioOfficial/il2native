@@ -341,7 +341,7 @@ sealed class CudaRecording
     void Prepare(IReadOnlyList<Launch> launches, bool isApart = false)
     {
         var launching = 0;
-        foreach (var part in CudaPreparing.Compile(preparation, launches, NodesAt, FirstSlot..TemporaryCounts, TemporaryCounts + counts, bounds.CarriesOutFew))
+        foreach (var part in CudaPreparing.Compile(preparation, launches, NodesAt, FirstSlot..TemporaryCounts, TemporaryCounts + counts, bounds.CarriesOutFew, bounds.PushesAlways))
         {
             // One that follows another in the same round, or both in none, can be done by that. If it decides about a loop after it, that is for itself to say.
             // None can do what follows launches that several had between them: the last does not know whether those before it left kernels to run first.
