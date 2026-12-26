@@ -267,6 +267,17 @@ public sealed class CpuRows
             if (2 * keys > rows) return parts;
         }
 
+        // One core folds all in one table, in place: each further pass over the rows takes as long as folding them, and parts are only for
+        // cores to have their own.
+        if (full.Length == 1)
+        {
+            var (only, left1) = (full[0], new int[1]);
+            only.Folds = folds;
+            only.Choose(new FoldingPart(null, 0, rows, (int)Math.Min(keys * 5 / 4 + 16, rows), left1, 0));
+            (only.Count, only.Folded) = (left1[0], only.Folded + rows - left1[0]);
+            return parts;
+        }
+
         // As many parts as let each part's table and rows stay in the second cache of the core that folds it, and no fewer than there are cores.
         // A key takes its row, the row's place among all, and up to four places of the table.
         var width = 5 * sizeof(int) + kinds.Sum(k => k == 'w' ? sizeof(long) : sizeof(int));
@@ -282,9 +293,8 @@ public sealed class CpuRows
             var (begin, count) = (begins[chunk], full[chunk].Count);
             var part = full[chunk];
             part.Folds = folds;
-            part.Choose(new Ranging(places, begin, count, bits));
             var mine = new int[ranges];
-            for (var i = begin; i < begin + count; i++) mine[places[i]]++;
+            part.Choose(new Ranging(places, begin, count, bits, mine));
             counts[chunk] = mine;
         });
         var starts = new int[ranges + 1];
@@ -439,16 +449,16 @@ public sealed class CpuRows
     }
 
     // Another product than the one that finds the place in a table, so that the keys of one part do not crowd there.
-    readonly struct Ranging(int[] range, int begin, int count, int bits) : IOverColumns
+    readonly struct Ranging(int[] range, int begin, int count, int bits, int[] counts) : IOverColumns
     {
         public void Run<TKey, TValue>(CpuRows rows, TKey key, TValue value) where TKey : struct, IFoldedKey where TValue : struct, IFoldedValue
         {
-            for (var i = 0; i < count; i++) range[begin + i] = (int)((ulong)(key.Hash(i) * 0x85EBCA6Bu) >> (32 - bits));
+            for (var i = 0; i < count; i++) counts[range[begin + i] = (int)((ulong)(key.Hash(i) * 0x85EBCA6Bu) >> (32 - bits))]++;
         }
     }
 
     /// <summary>Folds the rows of one part into the first of each key, which are moved to its beginning.</summary>
-    readonly struct FoldingPart(int[] listed, int from, int to, int expected, int[] kept, int part) : IOverColumns
+    readonly struct FoldingPart(int[]? listed, int from, int to, int expected, int[] kept, int part) : IOverColumns
     {
         public void Run<TKey, TValue>(CpuRows rows, TKey key, TValue value) where TKey : struct, IFoldedKey where TValue : struct, IFoldedValue
         {
@@ -473,7 +483,7 @@ public sealed class CpuRows
                 {
                     key.Move(end, i);
                     value.Move(end, i);
-                    listed[end] = listed[i];
+                    if (listed is not null) listed[end] = listed[i];
                 }
 
                 end++;
