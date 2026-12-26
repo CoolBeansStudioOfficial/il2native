@@ -356,7 +356,8 @@ sealed class GpuRecording
         var (keys, nextKeys, counts_) = (NewSlot(), NewSlot(), NewSlot());
         Place(keys, active);
         Place(nextKeys, active);
-        Place(counts_, blocks, values);
+        if (digits.IsSwept) Place(counts_, Rows(Schedule.One), 4 * values);
+        else Place(counts_, blocks, values);
         for (var part = 0; part < words.Count; part++)
         {
             Run(GpuCommands.SortKey, active, [active, order, keys, difference, part, ranges, .. list], group: GpuCommands.RowsInRun);
@@ -365,14 +366,36 @@ sealed class GpuRecording
             Add(Step.Hear, differs, difference);
             Add(Step.Hear, isMore, ranges, known - 2);
             Add(Step.If, next, active, isMore);
+            var (spineWords, four) = (NewCount(), NewCount());
+            if (digits.IsSwept)
+            {
+                // How many keys have each digit is the same however they are ordered, so it is counted once for all four passes.
+                var all = NewCount();
+                Add(Step.Scale, all, Rows(Schedule.One), 1024);
+                Add(Step.Scale, four, Rows(Schedule.One), 4);
+                Run(GpuCommands.Fill, all, [all, counts_, 0]);
+                Run(GpuCommands.SweepCount, active, [active, keys, counts_], group: digits.Rows);
+                Run(GpuCommands.SweepStarts, four, [four, counts_], group: 1);
+            }
+
             for (var shift = 0; shift < 32; shift += digits.Bits)
             {
                 var (moved, places) = (NewCount(), NewCount());
                 Add(Step.Digit, moved, active, differs, shift, values - 1);
                 Add(Step.Divide, blocks, moved, digits.Rows);
-                Add(Step.Scale, places, blocks, values);
-                Run(digits.Count, moved, [moved, keys, counts_, shift], group: digits.Rows);
-                Total(counts_, 0, places, counts_, isWide: false, hasTotal: false);
+                if (digits.IsSwept)
+                {
+                    // A word for the ticket, and one for each digit of each tile.
+                    Add(Step.Scale, spineWords, blocks, values, 1);
+                    Run(GpuCommands.ClearSaid, spineWords, [spineWords]);
+                }
+                else
+                {
+                    Add(Step.Scale, places, blocks, values);
+                    Run(digits.Count, moved, [moved, keys, counts_, shift], group: digits.Rows);
+                    Total(counts_, 0, places, counts_, isWide: false, hasTotal: false);
+                }
+
                 Run(digits.Scatter, moved, [moved, keys, order, counts_, nextKeys, spare, shift], group: digits.Rows);
                 yield return default;
                 Add(Step.Exchange, keys, nextKeys, differs, shift, values - 1);
@@ -386,7 +409,7 @@ sealed class GpuRecording
     }
 
     /// <summary>Whether the device has what <see cref="GpuCommands.KeepAtOnce"/> and its like need.</summary>
-    bool HasAtOnce => ReferenceEquals(digits, GpuCommands.WideDigits);
+    bool HasAtOnce => digits.Bits == GpuCommands.WideDigits.Bits;
 
     /// <summary>
     /// Whether totals are found and used in one pass. On NVIDIA a short input takes a little longer that way than over a tree, by some 4 µs for

@@ -293,7 +293,7 @@ sealed partial class GpuSession : IDisposable
         if (views.TryGetValue(windows, out var known)) return known;
         var first = api.Layout([(GpuBinding.Storage, false), (GpuBinding.Storage, false), (GpuBinding.ReadOnlyStorage, true), .. Enumerable.Repeat((GpuBinding.Storage, false), windows - 1)]);
         var result = new Views(first, api.PipelineLayout(first, secondLayout), []);
-        IReadOnlyList<string> commands = hasSubgroups ? [.. GpuCommands.All, .. GpuCommands.WithSubgroups] : GpuCommands.All;
+        IReadOnlyList<string> commands = hasSubgroups ? [.. GpuCommands.All, .. GpuCommands.WithSubgroups.Where(c => c != GpuCommands.SweepScatter || api.SweepsDigits)] : GpuCommands.All;
         var made = await Pipelines(commands, windows, result.PipelineLayout);
         for (var i = 0; i < made.Count; i++) result.Commands.Add(commands[i], made[i]);
         return views[windows] = result;
@@ -351,7 +351,9 @@ sealed partial class GpuSession : IDisposable
         Reserve(heap, (ulong)(room + 3 & ~3L) * 4, Storage | CopySource | CopyTarget);
 
         // Two or four words for each workgroup of a kernel that finds totals in one pass, and as many before them.
-        Reserve(said, ((heap.Size / 4 / GpuCommands.RowsAtOnce) + 2) * 16, Storage);
+        // For the sort in one sweep a word for each of 256 digits of each tile of 4,096 rows, of which a heap holds at most an eighth
+        // as many as it has words.
+        Reserve(said, Math.Max(((heap.Size / 4 / GpuCommands.RowsAtOnce) + 2) * 16, heap.Size / 32 + 4096), Storage);
         Reserve(state, (ulong)initial.Length * 4, Storage | CopySource | CopyTarget);
         Reserve(arguments, (ulong)recording.Works * 12, Storage | Indirect);
         Reserve(result, (ulong)results * 4, Storage | CopySource);

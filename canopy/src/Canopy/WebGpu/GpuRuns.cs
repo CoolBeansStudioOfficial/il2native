@@ -145,7 +145,7 @@ sealed partial class GpuSession
         }
 
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, recorded, most, doublings, bounds, hasSubgroups ? GpuCommands.WideDigits : GpuCommands.NarrowDigits);
+        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, recorded, most, doublings, bounds, !hasSubgroups ? GpuCommands.NarrowDigits : api.SweepsDigits ? GpuCommands.SweptDigits : GpuCommands.WideDigits);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Recording.Steps.Count) + recording.Steps.Count > MostSteps)
         {
             var oldest = programs.MinBy(p => p.Value.LastUse);
