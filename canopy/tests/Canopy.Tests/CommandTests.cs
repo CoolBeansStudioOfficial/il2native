@@ -208,6 +208,19 @@ public partial class CommandTests
         foreach (var card in library.Devices.Cast<Canopy.WebGpu.GpuDevice>()) (card.DigitsFrom, card.WindowBits, card.Left) = (0, 20, Enum.Parse<HeapLeft>(left));
         foreach (var size in (int[])[1, 2, 3, 63, 255, 256, 4095, 4096, 4097, 8192, 8193, 100_000])
             SortOn(size, Devices.On(library).Where(d => d.Backend == Backend.WebGpu));
+
+        // Keys that are one column, some of whose digits are the same for all rows: the lowest, a middle one, and all but one.
+        foreach (var size in (int[])[300, 4097, 100_000])
+            foreach (var (times, range) in (ReadOnlySpan<(int, int)>)[(1 << 16, 1000), (256, 3), (1, 200), (1 << 24, 100)])
+            {
+                var random = new Random(size);
+                var bench = new Bench();
+                int[] word = [.. Numbers(random, size, 0, range).Select(n => n * times - 5)];
+                var (rows, table) = bench.Input(word);
+                var order = bench.Column();
+                bench.Output(rows, order);
+                bench.Check([new Sort(table, rows, order)], [[Sorted(size, [word])]], devices: Devices.On(library).Where(d => d.Backend == Backend.WebGpu));
+            }
     });
 
     [Theory, MemberData(nameof(Sizes)), InlineData(3), InlineData(256), InlineData(300), InlineData(3071), InlineData(3072), InlineData(3073), InlineData(5000), InlineData(1_000_000)]

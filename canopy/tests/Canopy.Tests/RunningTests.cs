@@ -120,6 +120,30 @@ public class RunningTests
                 Agreement.Same(typeof(Canopy.Examples.Calls.OwnedByTree), expected, Agreement.Run(typeof(Canopy.Examples.Calls.OwnedByTree), input, device), device.Name);
     });
 
+    /// <summary>A kernel of a rule may run in several dispatches, each of which takes some of its rows. Nothing comes out otherwise.</summary>
+    [Theory, InlineData(2), InlineData(7)]
+    [Trait("Needs", "Cards")]
+    public void Kernels_in_parts_find_the_same(int parts) => Devices.WithOwn(library =>
+    {
+        if (library is null) return;
+        foreach (var card in library.Devices.Cast<Canopy.WebGpu.GpuDevice>()) card.Parts = parts;
+        var input = new CallGraphRuns().ByTree(1);
+        var expected = Agreement.Run(typeof(Canopy.Examples.Calls.OwnedByTree), input, Device.Scalar);
+        foreach (var device in Devices.On(library).Where(d => d.Backend == Backend.WebGpu))
+            Agreement.Same(typeof(Canopy.Examples.Calls.OwnedByTree), expected, Agreement.Run(typeof(Canopy.Examples.Calls.OwnedByTree), input, device), device.Name);
+    });
+
+    /// <summary>
+    /// A join of four matches a row of 10 million rows took an AMD integrated chip 1.45 s in its longest dispatch, so two such in one
+    /// submission are more than Windows allows. A card of its own is taken to be some ten times as fast.
+    /// </summary>
+    [Fact]
+    public void Of_ten_million_rows_an_integrated_chip_gets_one_dispatch_to_a_submission_until_it_has_shown_more()
+    {
+        Assert.Equal(1, (int)(0.5 / GpuSession.Assumed(10_000_000, isIntegrated: true)));
+        Assert.True(0.5 / GpuSession.Assumed(10_000_000, isIntegrated: false) >= 10);
+    }
+
     /// <summary>Every row of one table with every row of another takes far more than a new program is guessed to take.</summary>
     const string Pairs = """
         [Table] public readonly partial record struct N(int X, int Same);

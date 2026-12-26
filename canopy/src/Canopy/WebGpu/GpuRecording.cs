@@ -8,7 +8,8 @@ namespace Canopy.WebGpu;
 /// <param name="Script">Where its part of the script begins, in words.</param>
 /// <param name="Work">Which arguments say how much it does, or -1 for <see cref="GpuCommands.Prepare"/>, which runs once.</param>
 /// <param name="Rule">The rule it belongs to, or -1.</param>
-sealed record GpuStep(int Kernel, string? Command, int Script, int Work, int Rule);
+/// <param name="IsPart">Whether it is one of the parts a kernel is run in, which each go to the card in a submission of their own.</param>
+sealed record GpuStep(int Kernel, string? Command, int Script, int Work, int Rule, bool IsPart = false);
 
 /// <summary>An output in the order in which outputs are published.</summary>
 /// <param name="Slot">Where in the state its place is.</param>
@@ -21,7 +22,7 @@ sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow);
 /// </summary>
 sealed class GpuRecording
 {
-    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Lengthen, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part }
+    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Lengthen, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part, Cut }
 
     readonly Schedule schedule;
     readonly int alignment;
@@ -34,7 +35,7 @@ sealed class GpuRecording
     readonly IReadOnlyList<int> rounds;
     readonly int mostRounds;
     readonly int doublings;
-    readonly int digitsFrom;
+    readonly int digitsFrom, parts;
     readonly GpuBounds bounds;
     readonly GpuCommands.Digits digits;
     readonly int atOnceFrom;
@@ -62,10 +63,10 @@ sealed class GpuRecording
     /// <param name="bounds">From how many rows on it goes which way.</param>
     /// <param name="digits">What sorts by digits on this device.</param>
     /// <param name="doublings">How many rounds a loop needs that doubles a distance until it is as long as the longest input.</param>
-    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, IReadOnlyList<int> rounds, int mostRounds, int doublings, GpuBounds bounds, GpuCommands.Digits digits)
+    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, IReadOnlyList<int> rounds, int mostRounds, int doublings, GpuBounds bounds, GpuCommands.Digits digits, int parts = 1)
     {
         this.bounds = bounds;
-        (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits) = (schedule, alignment, room, rounds, mostRounds, doublings, bounds.DigitsFrom, digits);
+        (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits, this.parts) = (schedule, alignment, room, rounds, mostRounds, doublings, bounds.DigitsFrom, digits, parts);
         this.atOnceFrom = bounds.AtOnceFrom;
 
         (Allowed, ResultRoom) = (NewCount(), NewCount());
@@ -218,6 +219,22 @@ sealed class GpuRecording
         waiting.Add(new(kernel, command, Write(numbers.Select(n => (uint)n)), Works++, rule));
     }
 
+    /// <summary>
+    /// Runs a kernel that has a thread for each row in several dispatches, one after another, so that none takes longer than a driver
+    /// allows. Rows are what any order of the groups of a dispatch may be, so parts change nothing but that.
+    /// </summary>
+    void RunInParts(int rows, int kernel)
+    {
+        while (preparation.Count > 0) Flush();
+        for (var part = 0; part < parts; part++)
+        {
+            Add(Step.Work, Works, rows, 64);
+            Add(Step.Cut, Works, rows, part, parts);
+            waiting.Add(new(kernel, null, Write([]), Works++, rule, IsPart: true));
+            Flush();
+        }
+    }
+
     readonly KernelArguments arguments = new();
 
     int Write(IEnumerable<uint> numbers)
@@ -342,7 +359,10 @@ sealed class GpuRecording
         Add(Step.If, some, one, many);
         Run(GpuCommands.SortSample, some, [many, ranges, digits.Bits, .. list], group: 1);
         Run(GpuCommands.Fill, one, [one, difference, 0]);
-        Run(GpuCommands.Number, many, [many, order]);
+
+        // Keys that are one column are read there by the first pass, which then also says where a row was.
+        var isColumn = digits.IsSwept && words.Count == 1;
+        if (!isColumn) Run(GpuCommands.Number, many, [many, order]);
         yield return default;
         var (isWorth, looked) = (NewCount(), NewCount());
         Add(Step.Hear, isWorth, ranges, known - 1);
@@ -353,6 +373,14 @@ sealed class GpuRecording
         Add(Step.Hear, isSorted, ranges, known - 3);
         Add(Step.IfNot, active, many, isSorted);
         Add(Step.Divide, blocks, active, digits.Rows);
+        if (isColumn)
+        {
+            // Rows that are in order stay where they are, and no pass says where that is.
+            var staying = NewCount();
+            Add(Step.If, staying, many, isSorted);
+            Run(GpuCommands.Number, staying, [staying, order]);
+        }
+
         var (keys, nextKeys, counts_) = (NewSlot(), NewSlot(), NewSlot());
         Place(keys, active);
         Place(nextKeys, active);
@@ -360,13 +388,17 @@ sealed class GpuRecording
         else Place(counts_, blocks, values);
         for (var part = 0; part < words.Count; part++)
         {
-            Run(GpuCommands.SortKey, active, [active, order, keys, difference, part, ranges, .. list], group: GpuCommands.RowsInRun);
-            yield return default;
             var (differs, isMore, next) = (NewCount(), NewCount(), NewCount());
-            Add(Step.Hear, differs, difference);
-            Add(Step.Hear, isMore, ranges, known - 2);
-            Add(Step.If, next, active, isMore);
             var (spineWords, four) = (NewCount(), NewCount());
+            if (!isColumn)
+            {
+                Run(GpuCommands.SortKey, active, [active, order, keys, difference, part, ranges, .. list], group: GpuCommands.RowsInRun);
+                yield return default;
+                Add(Step.Hear, differs, difference);
+                Add(Step.Hear, isMore, ranges, known - 2);
+                Add(Step.If, next, active, isMore);
+            }
+
             if (digits.IsSwept)
             {
                 // How many keys have each digit is the same however they are ordered, so it is counted once for all four passes.
@@ -374,9 +406,15 @@ sealed class GpuRecording
                 Add(Step.Scale, all, Rows(Schedule.One), 1024);
                 Add(Step.Scale, four, Rows(Schedule.One), 4);
                 Run(GpuCommands.Fill, all, [all, counts_, 0]);
-                // Only the digits that differ are counted, since there is no pass over the others.
-                Run(GpuCommands.SweepCount, active, [active, keys, counts_, differs], group: digits.Rows);
-                Run(GpuCommands.SweepStarts, four, [four, counts_], group: 1);
+                // Of keys made before, only the digits that differ are counted, since there is no pass over the others.
+                Run(GpuCommands.SweepCount, active, [active, isColumn ? words[0] : keys, counts_, differs, isColumn ? 1 : 0, ranges], group: digits.Rows);
+                Run(GpuCommands.SweepStarts, four, [four, counts_, difference, isColumn ? 1 : 0, active], group: 1);
+            }
+
+            if (isColumn)
+            {
+                yield return default;
+                Add(Step.Hear, differs, difference);
             }
 
             for (var shift = 0; shift < 32; shift += digits.Bits)
@@ -397,7 +435,7 @@ sealed class GpuRecording
                     Total(counts_, 0, places, counts_, isWide: false, hasTotal: false);
                 }
 
-                Run(digits.Scatter, moved, [moved, keys, order, counts_, nextKeys, spare, shift], group: digits.Rows);
+                Run(digits.Scatter, moved, [moved, keys, order, counts_, nextKeys, spare, shift, .. digits.IsSwept ? (int[])[differs, words[0], ranges, isColumn ? 1 : 0] : []], group: digits.Rows);
                 yield return default;
                 Add(Step.Exchange, keys, nextKeys, differs, shift, values - 1);
                 Add(Step.Exchange, order, spare, differs, shift, values - 1);
@@ -1659,7 +1697,8 @@ sealed class GpuRecording
             {
                 var entries = Enumerable.Range(0, apply.Writes.Length).Select(apply.ScaleOf).Distinct().ToDictionary(s => s, s => s == 1 ? Rows(apply.Rows) : Scaled(Rows(apply.Rows), s));
                 for (var i = 0; i < apply.Writes.Length; i++) PlaceColumn(apply.Writes[i], entries[apply.ScaleOf(i)]);
-                Run(null, Rows(apply.Rows), [], apply.Kernel);
+                if (parts == 1) Run(null, Rows(apply.Rows), [], apply.Kernel);
+                else RunInParts(Rows(apply.Rows), apply.Kernel);
                 break;
             }
 

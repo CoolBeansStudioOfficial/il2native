@@ -120,6 +120,18 @@ sealed partial class GpuSession
     const double UnknownDispatch = 30e-6, UnknownRow = 2.8e-9;
 
     /// <summary>
+    /// The same for each row on a chip that shares the processor's memory, which is what was measured on an AMD one through D3D12,
+    /// where the longest dispatch of a join with four matches a row, one dispatch to a submission, took 0.009 s for 1 million rows of
+    /// each input, 0.044 s for 3 million, 0.20 s for 5 million and 1.45 s for 10 million, 36 ns for each of 40 million pairs. With
+    /// 2.8 ns several of the longest went in one submission, which Windows ended after 2 s. So few dispatches go together, of 10
+    /// million rows one, until a submission of the run has shown what they take.
+    /// </summary>
+    const double IntegratedRow = 36e-9;
+
+    /// <summary>What a dispatch of a program that nothing is known of is taken to need.</summary>
+    internal static double Assumed(double rows, bool isIntegrated) => UnknownDispatch + rows * (isIntegrated ? IntegratedRow : UnknownRow);
+
+    /// <summary>
     /// What a submission takes besides its dispatches, which is not to be counted as theirs, and the least that a dispatch is taken
     /// to need, however quick the ones before were.
     /// </summary>
@@ -137,7 +149,7 @@ sealed partial class GpuSession
     int DispatchesEach(ParallelProgram program, double rows)
     {
         var isKnown = paces.TryGetValue(program, out var last);
-        var each = isKnown ? Math.Max(LeastDispatch, last.Seconds * Math.Max(1, rows / Math.Max(1, last.Rows))) : UnknownDispatch + rows * UnknownRow;
+        var each = isKnown ? Math.Max(LeastDispatch, last.Seconds * Math.Max(1, rows / Math.Max(1, last.Rows))) : Assumed(rows, api.IsIntegrated);
         allowed = isKnown ? 2 * SecondsPerSubmission : SecondsPerSubmission;
         return (int)Math.Clamp(allowed / each, 1, 1 << 24);
     }
@@ -165,7 +177,11 @@ sealed partial class GpuSession
         }
 
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, recorded, most, doublings, bounds, !hasSubgroups ? GpuCommands.NarrowDigits : api.SweepsDigits ? GpuCommands.SweptDigits : GpuCommands.WideDigits);
+        // The longest input is below two to the doublings. A kernel over so many rows that it is taken to need over a second goes in
+        // parts of a quarter of one.
+        var assumed = Assumed(Math.Pow(2, doublings), api.IsIntegrated);
+        var parts = bounds.Parts > 0 ? bounds.Parts : assumed <= 1 ? 1 : (int)Math.Ceiling(assumed / 0.25);
+        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, recorded, most, doublings, bounds, !hasSubgroups ? GpuCommands.NarrowDigits : api.SweepsDigits ? GpuCommands.SweptDigits : GpuCommands.WideDigits, parts);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Recording.Steps.Count) + recording.Steps.Count > MostSteps)
         {
             var oldest = programs.MinBy(p => p.Value.LastUse);

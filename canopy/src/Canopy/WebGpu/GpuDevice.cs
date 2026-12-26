@@ -49,6 +49,12 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
         set => Bounds = Bounds with { FirstRounds = value };
     }
 
+    internal int Parts
+    {
+        get => Bounds.Parts;
+        set => Bounds = Bounds with { Parts = value };
+    }
+
     internal int DigitsFrom
     {
         get => Bounds.DigitsFrom;
@@ -568,6 +574,7 @@ sealed partial class GpuSession : IDisposable
             if (other != second) Record(GpuOp.Second, second = other);
             if (step.Work < 0) Record(GpuOp.Dispatch);
             else Record(GpuOp.Indirect, arguments.Handle, step.Work * 12);
+            if (step.IsPart) dispatched = size;
         }
 
         if (isOpen) Record(GpuOp.EndPass);

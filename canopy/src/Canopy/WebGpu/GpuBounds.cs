@@ -16,6 +16,9 @@ sealed record GpuBounds
         init => field = value >= 1 ? value : throw new ArgumentOutOfRangeException(nameof(value), value, "A repeat that records no round goes nowhere.");
     } = 64;
 
+    /// <summary>In how many parts the kernels of rules are run, or zero for what the longest input and the chip call for.</summary>
+    public int Parts { get; init; }
+
     /// <summary>From how many rows on, as a power of two, sorting goes by digits and not by merging.</summary>
     public int DigitsFrom { get; init; } = GpuRecording.UsualDigitsFrom;
 
@@ -64,7 +67,7 @@ sealed record GpuBounds
             FirstRounds = One(usual.FirstRounds, 1), DigitsFrom = One(usual.DigitsFrom, 0), AtOnceFrom = One(17, 0),
             WindowBits = !isLowest && random.Next(2) == 0 ? usual.WindowBits : NarrowWindow, HashRows = 1u << Math.Min(30, One(GpuHashing.LeastRows, 0)),
             RoundsBeforePeeling = One(usual.RoundsBeforePeeling, 1), RoundsBeforeShortcuts = One(usual.RoundsBeforeShortcuts, 1),
-            SlotsFrom = isLowest || random.Next(3) == 0 ? 70_000 : 0,
+            SlotsFrom = isLowest || random.Next(3) == 0 ? 70_000 : 0, Parts = isLowest || random.Next(4) == 0 ? 3 : 0,
             CloseAfter = random.Next(4) == 0 && !isLowest ? int.MaxValue : One(usual.CloseAfter, 0), CloseLinksForPlace = One(usual.CloseLinksForPlace, 0),
         };
     }

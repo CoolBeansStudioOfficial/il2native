@@ -239,6 +239,8 @@ static class GpuCommands
         fn prepare() {
             var next = 1u;
             var isIdle = false;
+            state[9] = 0u;
+            state[10] = 0xffffffffu;
             loop {
                 let step = order(next);
                 if (step == 0u) { break; }
@@ -254,6 +256,20 @@ static class GpuCommands
                     if (state[0] != 0u || state[1] != 0u || isIdle || (d != 0u && count <= d)) { groups = 0u; }
                     arguments[3u * a] = min(groups, 32768u);
                     arguments[3u * a + 1u] = select(1u, (groups - 1u) / 32768u + 1u, groups > 32768u);
+                    arguments[3u * a + 2u] = 1u;
+                    continue;
+                }
+                if (step == 29u) {
+                    // One part of a kernel's groups: its argument, the rows, which part, and of how many.
+                    let groups = select(0u, (state[b] - 1u) / 64u + 1u, state[b] != 0u);
+                    let size = select(0u, (groups - 1u) / d + 1u, groups != 0u);
+                    let first = min(c * size, groups);
+                    var taken = min(size, groups - first);
+                    if (state[0] != 0u || state[1] != 0u || isIdle) { taken = 0u; }
+                    state[9] = first;
+                    state[10] = first + taken;
+                    arguments[3u * a] = min(taken, 32768u);
+                    arguments[3u * a + 1u] = select(1u, (taken - 1u) / 32768u + 1u, taken > 32768u);
                     arguments[3u * a + 2u] = 1u;
                     continue;
                 }
@@ -847,17 +863,31 @@ static class GpuCommands
     // nothing says that another workgroup goes on. The tile's keys are put in their new order in workgroup memory first, so that they are
     // stored near each other, as Gridwise's sort does. It takes subgroups and about 20 KiB of workgroup memory.
 
-    // Rows, keys, counts of each digit of all four passes, zero at first, a number whose set bits say which bits of the keys differ.
+    // Keys that are one column need no kernel to make them: a row's key is its word less the least one, and at first a row is where
+    // its number says. The first pass reads the column instead, and counting finds which digits differ.
+
+    // Rows, keys or else the column, counts of each digit of all four passes, zero at first, a number whose set bits say which bits
+    // of the keys differ, whether they are one column, ranges.
     public static readonly string SweepCount = (Common + """
         var<workgroup> four: array<atomic<u32>, 1024>;
         @compute @workgroup_size(256)
         fn main(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_index) member: u32) {
             let first = (id.y * 32768u + id.x) * 4096u;
             let rows = at(0u);
+            var low = 0u;
+            var wanted = 0u;
+            if (script[4] == 0u) {
+                for (var p = 0u; p < 4u; p++) { wanted |= select(0u, 1u << p, ((at(3u) >> (8u * p)) & 255u) != 0u); }
+            } else {
+                // A column's keys have no more bits than its range.
+                low = atomicLoad(&heap[at(5u)]);
+                let size = 32u - countLeadingZeros(~atomicLoad(&heap[at(5u) + 1u]) - low);
+                wanted = (1u << ((size + 7u) / 8u)) - 1u;
+            }
             for (var row = first + member; row < min(first + 4096u, rows); row += 256u) {
-                let key = atomicLoad(&heap[at(1u) + row]);
+                let key = atomicLoad(&heap[at(1u) + row]) - low;
                 for (var p = 0u; p < 4u; p++) {
-                    if (((at(3u) >> (8u * p)) & 255u) != 0u) { atomicAdd(&four[256u * p + ((key >> (8u * p)) & 255u)], 1u); }
+                    if (((wanted >> p) & 1u) != 0u) { atomicAdd(&four[256u * p + ((key >> (8u * p)) & 255u)], 1u); }
                 }
             }
             workgroupBarrier();
@@ -868,22 +898,27 @@ static class GpuCommands
         }
         """).Replace("heap: array<u32>", "heap: array<atomic<u32>>");
 
-    // Four, counts. Where each digit of each pass begins.
-    public static readonly string SweepStarts = Common + """
+    // Four, counts, a number whose set bits say which bits of the keys differ, whether to find that here, rows. Where each digit of
+    // each pass begins. A digit differs if rows were counted and they do not all have the same.
+    public static readonly string SweepStarts = (Common + """
         @compute @workgroup_size(1)
         fn main(@builtin(workgroup_id) id: vec3<u32>) {
             if (id.x >= at(0u)) { return; }
             var sum = 0u;
+            var most = 0u;
             for (var digit = 0u; digit < 256u; digit++) {
                 let place = at(1u) + 256u * id.x + digit;
-                let count = heap[place];
-                heap[place] = sum;
+                let count = atomicLoad(&heap[place]);
+                atomicStore(&heap[place], sum);
                 sum += count;
+                most = max(most, count);
             }
+            if (script[3] != 0u && sum == at(4u) && most < sum) { atomicOr(&heap[at(2u)], 255u << (8u * id.x)); }
         }
-        """;
+        """).Replace("heap: array<u32>", "heap: array<atomic<u32>>");
 
-    // Rows, keys, order, starts, new keys, new order, shift. What workgroups say: a ticket, then 256 words for each tile, with 2 bits
+    // Rows, keys, order, starts, new keys, new order, shift, a number whose set bits say which bits of the keys differ, the column,
+    // ranges, whether the keys are that column. What workgroups say: a ticket, then 256 words for each tile, with 2 bits
     // for what a word counts: its tile, or its tile and all before it.
     public static readonly string SweepScatter = Subgroups + Common + """
         @group(1) @binding(0) var<storage, read_write> spine: array<atomic<u32>>;
@@ -913,6 +948,15 @@ static class GpuCommands
             return (atomicLoad(&shared_[digits + (digit >> 1u)]) >> (16u * (digit & 1u))) & 0xffffu;
         }
 
+        // Whether this is the first pass over keys that are one column, which reads them there, and where a row is where it says.
+        var<private> isFirst: bool;
+        var<private> low: u32;
+
+        fn keyOf(row: u32) -> u32 {
+            if (isFirst) { return heap[at(8u) + row] - low; }
+            return heap[at(1u) + row];
+        }
+
         fn highest(mask: vec4<u32>, lane: u32) -> u32 {
             if (mask.w != 0u) { return 96u + firstLeadingBit(mask.w); }
             if (mask.z != 0u) { return 64u + firstLeadingBit(mask.z); }
@@ -929,6 +973,8 @@ static class GpuCommands
             let tile = workgroupUniformLoad(&tile_);
             let rows = at(0u);
             let shift = script[6];
+            isFirst = script[10] != 0u && (at(7u) & ((1u << shift) - 1u)) == 0u;
+            if (isFirst) { low = heap[at(9u)]; }
             let first = tile * 4096u + subgroup * 16u * lanes + lane;
             let own_digits = 128u * subgroup;
             for (var d = lane; d < 128u; d += lanes) { atomicStore(&shared_[own_digits + d], 0u); }
@@ -941,7 +987,7 @@ static class GpuCommands
                 let row = first + i * lanes;
                 let is_there = row < rows;
                 var key = 0u;
-                if (is_there) { key = heap[at(1u) + row]; }
+                if (is_there) { key = keyOf(row); }
                 keys[i] = key;
                 let digit = (key >> shift) & 255u;
                 var mask = subgroupBallot(is_there);
@@ -1006,7 +1052,7 @@ static class GpuCommands
                 atomicStore(&found[member], 0u);
                 workgroupBarrier();
                 for (var row = (wanted - 1u) * 4096u + member; row < min(wanted * 4096u, rows); row += 256u) {
-                    atomicAdd(&found[(heap[at(1u) + row] >> shift) & 255u], 1u);
+                    atomicAdd(&found[(keyOf(row) >> shift) & 255u], 1u);
                 }
                 workgroupBarrier();
                 atomicMax(&spine[1u + 256u * (wanted - 1u) + member], select(ONE_TILE, ALL_BEFORE, wanted == 1u) | atomicLoad(&found[member]));
@@ -1038,7 +1084,11 @@ static class GpuCommands
             workgroupBarrier();
             for (var i = 0u; i < 16u; i++) {
                 let row = first + i * lanes;
-                if (row < rows) { atomicStore(&shared_[places[i]], heap[at(2u) + row]); }
+                if (row < rows) {
+                    var value = row;
+                    if (!isFirst) { value = heap[at(2u) + row]; }
+                    atomicStore(&shared_[places[i]], value);
+                }
             }
             workgroupBarrier();
             for (var i = 0u; i < 16u; i++) {
