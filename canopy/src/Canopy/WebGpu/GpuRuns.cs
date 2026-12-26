@@ -215,11 +215,11 @@ sealed partial class GpuSession
         var words = WordsOf(schedule, input);
         var allowed = Math.Min((options.Memory ?? UsualRoom) / 4, mostWords);
 
-        // After a run that lacked memory comes one with several times what it knew to be needed, because nobody knows what lies
-        // beyond the first table that had no place. Only a second lack in a row shows that this was far too little: then much in any
-        // case, since a run that starts over costs more here than memory held for a moment. A third gets all that the host allows.
+        // After a run that lacked memory comes one with several times what it knew to be needed, and much in any case, because
+        // nobody knows what lies beyond the first table that had no place, and a run that starts over costs more than memory held
+        // for a moment. A second one in a row gets all that the host allows. A card that has refused is not asked for that much.
         var guess = lacked.TryGetValue(program, out var lack)
-            ? lack.Runs > 2 ? allowed : Math.Max(Margin * lack.Words, lack.Runs > 1 ? AfterLack : LeastRoom)
+            ? lack.Runs > 1 ? allowed : Math.Max(Margin * lack.Words, Refused == ulong.MaxValue ? AfterLack : LeastRoom)
             : options.StartingMemory is { } known ? Math.Max(LeastRoom, Math.Max(words, (known + known / 4) / 4))
             : Math.Max(LeastRoom, (long)(Math.Max(words, 1) * learned.GetValueOrDefault(program, FirstGuess)));
         if (WindowsOf(Math.Min(allowed, guess)) > 1 && !await SeesWindows()) allowed = Math.Min(allowed, 1L << windowBits);
