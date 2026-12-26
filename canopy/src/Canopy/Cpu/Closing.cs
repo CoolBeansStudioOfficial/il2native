@@ -109,8 +109,9 @@ static class Closing
     /// Whether links begin and lead to more places than that. It is found out without numbering them, and most graphs with few links for each
     /// place are done with after the first of their links.
     /// </summary>
-    static bool HasManyPlaces(int[] from, int[] to, int links, int most)
+    static bool HasManyPlaces(int[] from, int[] to, int links, int most, Workers workers)
     {
+        if (workers.PartsOf(links) > 1) return HasManyPlacesTogether(from, to, links, most, workers);
         var (least, largest) = (int.MaxValue, int.MinValue);
         for (var i = 0; i < links; i++) (least, largest) = (Math.Min(least, Math.Min(from[i], to[i])), Math.Max(largest, Math.Max(from[i], to[i])));
         var range = (long)largest - least + 1;
@@ -163,7 +164,7 @@ static class Closing
     public static (int[] First, int[] Second)? Find(
         bool isKeptFirst, int[] kept, int[] moved, int before, int[] from, int[] to, int links, int keptSign, int movedSign, long memory, Workers workers, Arrays arrays)
     {
-        if (links < workers.Bounds.CloseLinks || before == 0 || HasManyPlaces(from, to, links, links / LinksForPlace)) return null;
+        if (links < workers.Bounds.CloseLinks || before == 0 || HasManyPlaces(from, to, links, links / LinksForPlace, workers)) return null;
         var (starts, startNumbers) = Number([(kept, before)], keptSign, workers);
         var (places, numbers) = Number([(from, links), (to, links), (moved, before)], movedSign, workers);
         var (startCount, placeCount) = (starts.Length, places.Length);
@@ -171,24 +172,27 @@ static class Closing
         var (fromPlaces, toPlaces, movedPlaces) = (numbers[0], numbers[1], numbers[2]);
         var (part, facts) = Parts(fromPlaces, toPlaces, links, startNumbers[0], movedPlaces, before, placeCount, startCount, workers);
 
-        // Setting up rows of bits costs each link some, whatever the rows are.
+        // Setting up rows of bits costs each link some, whatever the rows are. So this alone says rounds where the bound is under some 0.6 facts a
+        // link, which only few starts give: nothing cheaper than the parts is looked at first, for graphs like that are rare here.
         var setup = (double)workers.Bounds.CloseSetup * links;
         if (setup >= (double)workers.Bounds.ClosePrice * facts) return null;
 
-        // A row has a bit for each place, or each start, of its own part only. Those of a part are numbered among themselves, in the order of
-        // their values, and listed one part after another, each at the number of its part.
+        // From here on a part is one core's work: its places lie together, numbered in their order behind those of the parts before it, and so do its
+        // starts. A row has a bit for each place, or each start, of its own part only, numbered among those in the order of their values.
+        var (placeBegins, placeSpot) = Grouped(part.AsSpan(0, placeCount), part.Length);
+        var (startBegins, startSpot) = Grouped(part.AsSpan(placeCount, startCount), part.Length);
         var bitCount = isKeptFirst ? placeCount : startCount;
         var firstOfBits = isKeptFirst ? 0 : placeCount;
-        var begins = new int[part.Length + 1];
-        for (var i = 0; i < bitCount; i++) begins[part[firstOfBits + i] + 1]++;
-        for (var p = 0; p < part.Length; p++) begins[p + 1] += begins[p];
-        var (local, listed, taken) = (new int[bitCount], new int[bitCount], begins.AsSpan(0, part.Length).ToArray());
-        for (var i = 0; i < bitCount; i++)
+        var (begins, spotOfBit) = isKeptFirst ? (placeBegins, placeSpot) : (startBegins, startSpot);
+        var (local, listed) = (new int[bitCount], new int[bitCount]);
+        workers.For(bitCount, (_, begin, end) =>
         {
-            var of = part[firstOfBits + i];
-            local[i] = taken[of] - begins[of];
-            listed[taken[of]++] = i;
-        }
+            for (var i = begin; i < end; i++)
+            {
+                local[i] = spotOfBit[i] - begins[part[firstOfBits + i]];
+                listed[spotOfBit[i]] = i;
+            }
+        });
 
         // Where the bits are places, those of a part without starts are never read.
         var wide = new int[part.Length];
@@ -203,41 +207,43 @@ static class Closing
         }
 
         // Rows of bits cost their words for every link. The rounds cost each fact.
-        var cost = 0L;
-        for (var i = 0; i < links; i++) cost += wide[part[fromPlaces[i]]];
+        var costs = new long[workers.PartsOf(links)];
+        workers.For(links, (some, begin, end) =>
+        {
+            var own = 0L;
+            for (var i = begin; i < end; i++) own += wide[part[fromPlaces[i]]];
+            costs[some] = own;
+        });
+        var cost = Workers.Accumulate(costs);
         if (isKeptFirst)
             for (var i = 0; i < before; i++) cost += wide[part[movedPlaces[i]]];
         if (setup + cost >= (double)workers.Bounds.ClosePrice * facts) return null;
 
-        // From here on a part is one core's work: its places lie together, numbered in their order behind those of the parts before it, and no link
-        // leads out of them. Who needs whom: a place needs those that its links lead to where the first column is kept, and otherwise those whose links
-        // lead to it.
-        var (placeBegins, placeSpot) = Grouped(part.AsSpan(0, placeCount), part.Length);
-        var (startBegins, startSpot) = Grouped(part.AsSpan(placeCount, startCount), part.Length);
+        // Who needs whom: a place needs those that its links lead to where the first column is kept, and otherwise those whose links lead to it.
+        // Both are listed by where the places lie, and so are the facts found before, by the place of the moving column.
         var (ones, others) = isKeptFirst ? (fromPlaces, toPlaces) : (toPlaces, fromPlaces);
-        var needs = new int[placeCount + 1];
-        var isDivided = workers.PartsOf(links) > 1;
-        workers.For(links, (_, begin, end) =>
+        var (needs, needed) = Gather(Spots(ones, links), Spots(others, links), links, placeCount, workers);
+        var (factBegins, facts_) = Gather(Spots(movedPlaces, before), Numbered(before), before, placeCount, workers);
+
+        int[] Spots(int[] of, int count)
         {
-            for (var i = begin; i < end; i++)
-                if (isDivided) Interlocked.Increment(ref needs[placeSpot[ones[i]] + 1]);
-                else needs[placeSpot[ones[i]] + 1]++;
-        });
-        for (var i = 0; i < placeCount; i++) needs[i + 1] += needs[i];
-        var (needed, next) = (new int[links], needs.AsSpan(0, placeCount).ToArray());
-        workers.For(links, (_, begin, end) =>
-        {
-            for (var i = begin; i < end; i++)
+            var spots = new int[count];
+            workers.For(count, (_, begin, end) =>
             {
-                var one = placeSpot[ones[i]];
-                needed[isDivided ? Interlocked.Increment(ref next[one]) - 1 : next[one]++] = placeSpot[others[i]];
-            }
-        });
-        var factParts = new int[before];
-        for (var i = 0; i < before; i++) factParts[i] = part[movedPlaces[i]];
-        var (factBegins, factSpot) = Grouped(factParts, part.Length);
-        var facts_ = new int[before];
-        for (var i = 0; i < before; i++) facts_[factSpot[i]] = i;
+                for (var i = begin; i < end; i++) spots[i] = placeSpot[of[i]];
+            });
+            return spots;
+        }
+
+        int[] Numbered(int count)
+        {
+            var numbers_ = new int[count];
+            workers.For(count, (_, begin, end) =>
+            {
+                for (var i = begin; i < end; i++) numbers_[i] = i;
+            });
+            return numbers_;
+        }
 
         // Each part has room for a row for each of its places, of which places that lead to each other share one, and where the first column is kept
         // for a row for each of its starts.
@@ -267,7 +273,7 @@ static class Closing
         List<int> chunks = [0];
         for (var (p, filled) = (0, 0); p < part.Length; p++)
         {
-            if (placeBegins[p + 1] > placeBegins[p]) filled += needs[placeBegins[p + 1]] - needs[placeBegins[p]] + factBegins[p + 1] - factBegins[p];
+            if (placeBegins[p + 1] > placeBegins[p]) filled += needs[placeBegins[p + 1]] - needs[placeBegins[p]] + factBegins[placeBegins[p + 1]] - factBegins[placeBegins[p]];
             if (filled < share && p + 1 < part.Length) continue;
             chunks.Add(p + 1);
             filled = 0;
@@ -390,7 +396,7 @@ static class Closing
                     if (bit / 64 >= lower && bit / 64 < upper) bits[RowOf(p, node[place]) + bit / 64] |= 1UL << bit;
                 }
             else
-                for (var i = factBegins[p]; i < factBegins[p + 1]; i++)
+                for (var i = factBegins[from_]; i < factBegins[end]; i++)
                 {
                     var bit = local[startNumbers[0][facts_[i]]];
                     if (bit / 64 >= lower && bit / 64 < upper) bits[RowOf(p, node[placeSpot[movedPlaces[facts_[i]]]]) + bit / 64] |= 1UL << bit;
@@ -407,7 +413,7 @@ static class Closing
             }
 
             if (!isKeptFirst) return;
-            for (var i = factBegins[p]; i < factBegins[p + 1]; i++)
+            for (var i = factBegins[from_]; i < factBegins[end]; i++)
             {
                 var fact = facts_[i];
                 Or(bits.AsSpan(RowOfStart(p, startSpot[startNumbers[0][fact]]) + lower, width), bits.AsSpan(RowOf(p, node[placeSpot[movedPlaces[fact]]]) + lower, width));
@@ -427,6 +433,83 @@ static class Closing
                 (counts[item], itemRows[item], itemParts[item]) = (count, row, p);
             }
         }
+    }
+
+    /// <summary>The same by all cores, which go through all links: each marks the places that it sees.</summary>
+    static bool HasManyPlacesTogether(int[] from, int[] to, int links, int most, Workers workers)
+    {
+        var (lows, highs) = (new int[workers.PartsOf(links)], new int[workers.PartsOf(links)]);
+        workers.For(links, (part, begin, end) =>
+        {
+            var (low, high) = (int.MaxValue, int.MinValue);
+            for (var i = begin; i < end; i++) (low, high) = (Math.Min(low, Math.Min(from[i], to[i])), Math.Max(high, Math.Max(from[i], to[i])));
+            (lows[part], highs[part]) = (low, high);
+        });
+        var least = lows.Min();
+        var range = (long)highs.Max() - least + 1;
+        if (range <= most || range > 1L << 26) return false;
+        var seen = new byte[range];
+        workers.For(links, (_, begin, end) =>
+        {
+            for (var i = begin; i < end; i++) seen[from[i] - least] = seen[to[i] - least] = 1;
+        });
+        var counts = new long[workers.PartsOf((int)range)];
+        workers.For((int)range, (part, begin, end) => counts[part] = seen.AsSpan(begin, end - begin).Count((byte)1));
+        return Workers.Accumulate(counts) > most;
+    }
+
+    /// <summary>
+    /// Lists values by their keys, which are less than the rows: where each key's begin, and the values, key by key. Cores count and write by themselves,
+    /// first into a few hundred ranges of keys, and then each range is one core's to order by key, so that no counter is shared.
+    /// </summary>
+    static (int[] Begins, int[] Members) Gather(int[] keys, int[] values, int count, int rows, Workers workers)
+    {
+        var (begins, members) = (new int[rows + 1], new int[count]);
+        var parts = workers.PartsOf(count);
+        if (parts == 1)
+        {
+            for (var i = 0; i < count; i++) begins[keys[i] + 1]++;
+            for (var k = 0; k < rows; k++) begins[k + 1] += begins[k];
+            var next = begins.AsSpan(0, rows).ToArray();
+            for (var i = 0; i < count; i++) members[next[keys[i]]++] = values[i];
+            return (begins, members);
+        }
+
+        var shift = Math.Max(0, 32 - BitOperations.LeadingZeroCount((uint)Math.Max(rows - 1, 1)) - 9);
+        var ranges = (Math.Max(rows - 1, 0) >> shift) + 1;
+        var cursors = new int[parts * ranges];
+        workers.For(count, (part, from, to) =>
+        {
+            var own = cursors.AsSpan(part * ranges, ranges);
+            for (var i = from; i < to; i++) own[keys[i] >> shift]++;
+        });
+        var rangeBegins = new int[ranges + 1];
+        for (var (range, sum) = (0, 0); range < ranges; range++)
+        {
+            for (var part = 0; part < parts; part++) (cursors[part * ranges + range], sum) = (sum, sum + cursors[part * ranges + range]);
+            rangeBegins[range + 1] = sum;
+        }
+
+        var (byKey, byValue) = (new int[count], new int[count]);
+        workers.For(count, (part, from, to) =>
+        {
+            var own = cursors.AsSpan(part * ranges, ranges);
+            for (var i = from; i < to; i++)
+            {
+                var at = own[keys[i] >> shift]++;
+                (byKey[at], byValue[at]) = (keys[i], values[i]);
+            }
+        });
+        workers.Each(ranges, range =>
+        {
+            var (low, high) = (range << shift, (int)Math.Min(rows, (long)(range + 1) << shift));
+            var next = new int[high - low + 1];
+            for (var i = rangeBegins[range]; i < rangeBegins[range + 1]; i++) next[byKey[i] - low + 1]++;
+            next[0] = rangeBegins[range];
+            for (var k = 0; k < high - low; k++) begins[low + k + 1] = next[k + 1] += next[k];
+            for (var i = rangeBegins[range]; i < rangeBegins[range + 1]; i++) members[next[byKey[i] - low]++] = byValue[i];
+        });
+        return (begins, members);
     }
 
     /// <summary>Where the things of each part begin, one part after another, and the spot of each thing there, in their order.</summary>
