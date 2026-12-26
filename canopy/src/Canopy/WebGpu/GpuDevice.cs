@@ -521,8 +521,8 @@ sealed partial class GpuSession : IDisposable
                     await ahead.Dequeue()();
                     var ended = unended.Dequeue();
                     var took = Ended(ended.Since, ended.Dispatches);
-                    if (took < SecondsPerSubmission / 4) size = (int)Math.Min((long)size * 2, dispatchesEach);
-                    else if (took > SecondsPerSubmission / 2) size = Math.Max(size / 2, 1);
+                    if (took < allowed / 4) size = (int)Math.Min((long)size * 2, dispatchesEach);
+                    else if (took > allowed / 2) size = Math.Max(size / 2, 1);
                 }
             }
 

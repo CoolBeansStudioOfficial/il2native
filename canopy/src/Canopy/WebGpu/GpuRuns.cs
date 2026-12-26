@@ -79,7 +79,8 @@ sealed partial class GpuSession
     // A driver gives up on a submission that takes too long, mostly after 2 s, and the device is then lost. So a long run is
     // recorded once and given to the queue in several submissions, with one wait after the last. No submission has more dispatches
     // than are taken to be done in what it may take. For a program that nothing is known of, that is if each dispatch went over
-    // every row of the longest input. Once it has run, it is what its slowest submission took for each of its dispatches. The slowest
+    // every row of the longest input. Once it has run, it is what its slowest submission took for each of its dispatches, and
+    // a submission of it may take twice as long, half of what the driver allows, because that is measured. The slowest
     // one, because rounds recorded ahead that have nothing to do are quick and would make the rest look so: a submission of
     // them must not lengthen the next run's. One piece is always ahead on the card, and as each before it is done, one that
     // took over half of what it may halves the next, and one that took under a quarter lets it grow back. A dispatch is not
@@ -110,11 +111,15 @@ sealed partial class GpuSession
     /// <summary>How many dispatches the submissions of the run that is going on have at most.</summary>
     int dispatchesEach;
 
+    /// <summary>What a submission of the run that is going on is meant to take at most.</summary>
+    double allowed;
+
     int DispatchesEach(ParallelProgram program, double rows)
     {
-        var each = paces.TryGetValue(program, out var last) ? Math.Max(LeastDispatch, last.Seconds * Math.Max(1, rows / Math.Max(1, last.Rows)))
-            : UnknownDispatch + rows * UnknownRow;
-        return (int)Math.Clamp(SecondsPerSubmission / each, 1, 1 << 24);
+        var isKnown = paces.TryGetValue(program, out var last);
+        var each = isKnown ? Math.Max(LeastDispatch, last.Seconds * Math.Max(1, rows / Math.Max(1, last.Rows))) : UnknownDispatch + rows * UnknownRow;
+        allowed = isKnown ? 2 * SecondsPerSubmission : SecondsPerSubmission;
+        return (int)Math.Clamp(allowed / each, 1, 1 << 24);
     }
 
     /// <summary>For tests: what the card has, as if it had no more.</summary>
