@@ -213,6 +213,7 @@ sealed partial class GpuSession
         // nobody knows what lies beyond the first table that had no place. A second one in a row gets all that the host allows.
         var guess = lacked.TryGetValue(program, out var lack)
             ? lack.Runs > 1 ? allowed : Math.Max(Margin * lack.Words, AfterLack)
+            : options.StartingMemory is { } known ? Math.Max(LeastRoom, Math.Max(words, (known + known / 4) / 4))
             : Math.Max(LeastRoom, (long)(Math.Max(words, 1) * learned.GetValueOrDefault(program, FirstGuess)));
         if (WindowsOf(Math.Min(allowed, guess)) > 1 && !await SeesWindows()) allowed = Math.Min(allowed, 1L << windowBits);
         if (words > allowed) return NoRoom($"The input alone needs {words * 4} bytes.", words, words * 4, []);

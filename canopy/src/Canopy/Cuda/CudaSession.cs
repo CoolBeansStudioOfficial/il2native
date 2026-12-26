@@ -483,6 +483,7 @@ sealed unsafe class CudaSession : IDisposable
         // that one had, and twice what it knew to be needed. That is not all the host allows: others may want the card's memory.
         var room = Math.Min(allowed, lacked.TryGetValue(program, out var lack)
             ? Math.Max(AfterLack, 2 * Math.Max(lack.Had, lack.Needed))
+            : options.StartingMemory is { } known ? Math.Max((ulong)LeastRoom, Math.Max(used, (ulong)known + (ulong)known / 4))
             : Math.Max((ulong)LeastRoom, (ulong)(used * learned.GetValueOrDefault(program, FirstGuess))));
         if (Refused != ulong.MaxValue)
         {

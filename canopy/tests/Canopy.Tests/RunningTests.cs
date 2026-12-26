@@ -128,11 +128,13 @@ public class RunningTests
                 return (result.Status, result.IsBeyondDevice);
             }
 
-            static (RunStatus, long, int) Of(int rows, Device device, long? memory)
+            public static (RunStatus, long, int) Told(Device device, long memory, long needed) => Of(6000, device, memory, needed);
+
+            static (RunStatus, long, int) Of(int rows, Device device, long? memory, long? needed = null)
             {
                 var input = new P.Input();
                 for (var i = 0; i < rows; i++) input.N.Add(new(i, 0));
-                var result = P.Run(input, device, new RunOptions { Memory = memory });
+                var result = P.Run(input, device, new RunOptions { Memory = memory, StartingMemory = needed });
                 return (result.Status, result.MemoryNeeded, result.Output?.F.Count ?? 0);
             }
         }
@@ -193,6 +195,49 @@ public class RunningTests
                     (status, isBeyond) = ((RunStatus, bool))beyond.Invoke(null, [card, 1L << 31])!;
                 Assert.True(fits ? status == RunStatus.Done : isBeyond, $"{card.Name}, {holds} of {needed} bytes: {status}, beyond {isBeyond}, after {count} runs");
             }
+        }
+    }
+
+    /// <summary>
+    /// What a run that was done needed, given to one on a card that knows nothing of the program, has room for it from the start.
+    /// </summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void A_run_told_what_it_needs_is_done_at_once()
+    {
+        var host = Build.Load(Pairs).GetType("Host")!;
+        var (run, told) = (host.GetMethod("Many")!, host.GetMethod("Told")!);
+        foreach (var name in Names())
+        {
+            var needed = 0L;
+            With(name, device =>
+            {
+                var (status, memory, runs) = (RunStatus.NeedsMoreRoom, 0L, 0);
+                for (; runs < 8 && status == RunStatus.NeedsMoreRoom; runs++) (status, memory, _) = ((RunStatus, long, int))run.Invoke(null, [device, 1L << 31])!;
+                Assert.True(status == RunStatus.Done && runs > 1, $"{name}: {status} after {runs} runs, though nothing was known");
+                needed = memory;
+            });
+            With(name, device =>
+            {
+                var (status, _, rows) = ((RunStatus, long, int))told.Invoke(null, [device, 1L << 31, needed])!;
+                Assert.True(status == RunStatus.Done, $"{name}: {status} with the {needed} bytes it needed");
+                Assert.Equal(36_000_000, rows);
+            });
+        }
+
+        static IReadOnlyList<string> Names()
+        {
+            using var library = WebGpuLibrary.Open(Devices.LibraryPath);
+            using var cuda = CudaDriver.Open();
+            return [.. library.Devices.Select(d => d.Name), .. cuda.Devices.Select(d => d.Name)];
+        }
+
+        // Each time with the cards opened anew, so that nothing is left of the time before.
+        static void With(string name, Action<Device> use)
+        {
+            using var library = WebGpuLibrary.Open(Devices.LibraryPath);
+            using var cuda = CudaDriver.Open();
+            use(((Device[])[.. library.Devices, .. cuda.Devices]).Single(d => d.Name == name));
         }
     }
 
