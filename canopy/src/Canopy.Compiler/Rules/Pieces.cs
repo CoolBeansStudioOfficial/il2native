@@ -1,24 +1,38 @@
 namespace Canopy.Compiler.Rules;
 
 // The places for the pieces that a row writes. Pieces that exclude each other share places, so there are as many as the longest row needs.
+//
+// An output's pieces are a list, and so are a description's. A call of a description is one piece that names its list, so there is one row
+// for each piece that a program says, however often it is written. How many places a list needs depends on nothing that a call gives it.
 
-/// <summary>A piece that an output writes. Called descriptions are expanded.</summary>
-/// <param name="Number">Which of the output's pieces it is.</param>
+/// <summary>A list of pieces: those of an output, or those of a description.</summary>
+/// <param name="Output">The output, or null for a description.</param>
+[Table] public readonly partial record struct PieceList(Ref<Node>? Output);
+
+/// <summary>A piece of a list.</summary>
+/// <param name="Number">Which of the list's pieces it is.</param>
 /// <param name="Choice">The piece that it is a part of, which writes one of two lists of pieces, or -1.</param>
 /// <param name="Branch">Which of the two lists.</param>
 /// <param name="Place">Its place in the list.</param>
 /// <param name="IsChoice">Whether it is such a choice itself.</param>
+/// <param name="Calls">The list of the description that it calls, if it is a call.</param>
 /// <param name="Input">The bytes that it is copied from, if it is.</param>
-[Table] public readonly partial record struct PieceRow(Ref<Node> Output, int Number, int Choice, int Branch, int Place, bool IsChoice, Ref<Declared>? Input);
+[Table] public readonly partial record struct PieceRow(Ref<PieceList> In, int Number, int Choice, int Branch, int Place, bool IsChoice, Ref<PieceList>? Calls, Ref<Declared>? Input);
 
 /// <summary>An output that writes bytes.</summary>
 [Table] public readonly partial record struct WritesBytes(Ref<Node> Output);
 
-/// <summary>How many places a piece takes: one, or the most that a list of its choice needs.</summary>
+/// <summary>How many places a piece takes: one, the most that a list of its choice needs, or all that the list it calls needs.</summary>
 [Fact(Combine.Max)] public readonly partial record struct PieceWidth(Ref<PieceRow> Of, int Width);
 
 /// <summary>Its first place among those of its list.</summary>
 [Fact(Combine.Max)] public readonly partial record struct PieceAt(Ref<PieceRow> Of, int At);
+
+/// <summary>How many places a list needs.</summary>
+[Fact(Combine.Max)] public readonly partial record struct ListEnd(Ref<PieceList> In, int Width);
+
+/// <summary>Bytes that pieces of a list, or of a list that they call, are copied from.</summary>
+[Fact(Combine.Any)] public readonly partial record struct ListReads(Ref<PieceList> In, Ref<Declared> Input);
 
 /// <summary>How many places the pieces of an output take.</summary>
 [Fact(Combine.Max)] public readonly partial record struct PiecesEnd(Ref<Node> Output, int Width);
@@ -30,10 +44,20 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Input">The bytes that some of them are copied from, if any are.</param>
 [Fact(Combine.Any)] public readonly partial record struct PiecesIn(Ref<Node> Output, int Number, Ref<Declared>? Input);
 
-[Repeat(BoundedBy = "how deep pieces are nested and how many a list has")]
+// A call takes what the list that it names needs, which is found with the rest: a caller's places grow as those of what it calls do, and
+// all has stopped growing when the repeat has ended. No description calls itself, so it does end.
+[Repeat(BoundedBy = "how deep pieces are nested, how deep calls go and how many a list has")]
 static class Widening
 {
-    [Rule] static Facts<PieceWidth> Plain(Table<PieceRow> all) => from one in all.Rows select new PieceWidth(one, one.IsChoice ? 0 : 1);
+    [Rule] static Facts<PieceWidth> Plain(Table<PieceRow> all) => from one in all.Rows where one.Calls == null select new PieceWidth(one, one.IsChoice ? 0 : 1);
+
+    [Rule] static Facts<ListEnd> Empty(Table<PieceList> lists) => from list in lists.Rows select new ListEnd(list, 0);
+
+    [Rule]
+    static Facts<PieceWidth> Calling(Table<ListEnd> all, Table<PieceRow> pieces) =>
+        from end in all.Rows
+        join one in pieces.Rows on (Ref<PieceList>?)end.In equals one.Calls
+        select new PieceWidth(one, end.Width);
 
     [Rule] static Facts<PieceAt> First(Table<PieceRow> all) => from one in all.Rows where one.Place == 0 select new PieceAt(one, 0);
 
@@ -41,28 +65,43 @@ static class Widening
     static Facts<PieceAt> Next(Table<PieceAt> all, Table<PieceWidth> widths, Table<PieceRow> pieces) =>
         from before in all.Rows
         join width in widths.Rows on before.Of equals width.Of
-        join next in pieces.Rows on new { before.Of.Output, before.Of.Choice, before.Of.Branch, Place = before.Of.Place + 1 } equals new { next.Output, next.Choice, next.Branch, next.Place }
+        join next in pieces.Rows on new { before.Of.In, before.Of.Choice, before.Of.Branch, Place = before.Of.Place + 1 } equals new { next.In, next.Choice, next.Branch, next.Place }
         select new PieceAt(next, Arithmetic.AddSaturating(before.At, width.Width));
 
     [Rule]
     static Facts<PieceWidth> Holding(Table<PieceAt> all, Table<PieceWidth> widths, Table<PieceRow> pieces) =>
         from part in all.Rows
         join width in widths.Rows on part.Of equals width.Of
-        join choice in pieces.Rows on new { part.Of.Output, Number = part.Of.Choice } equals new { choice.Output, choice.Number }
+        join choice in pieces.Rows on new { part.Of.In, Number = part.Of.Choice } equals new { choice.In, choice.Number }
         select new PieceWidth(choice, Arithmetic.AddSaturating(part.At, width.Width));
+
+    [Rule]
+    static Facts<ListEnd> Ending(Table<PieceAt> all, Table<PieceWidth> widths) =>
+        from one in all.Rows where one.Of.Choice < 0 join width in widths.Rows on one.Of equals width.Of select new ListEnd(one.Of.In, Arithmetic.AddSaturating(one.At, width.Width));
 }
 
-[Stage(Reads = [typeof(PieceRow), typeof(Node), typeof(Declared)], Rules = [typeof(Widening)])]
+[Repeat(BoundedBy = "how deep calls go")]
+static class ReadingLists
+{
+    [Rule] static Facts<ListReads> Own(Table<PieceRow> all) => from one in all.Rows where one.Input is not null from input in one.Input select new ListReads(one.In, input);
+
+    [Rule]
+    static Facts<ListReads> Called(Table<ListReads> all, Table<PieceRow> pieces) =>
+        from read in all.Rows
+        join one in pieces.Rows on (Ref<PieceList>?)read.In equals one.Calls
+        select new ListReads(one.In, read.Input);
+}
+
+[Stage(Reads = [typeof(PieceRow), typeof(PieceList), typeof(Node), typeof(Declared)], Rules = [typeof(Widening), typeof(ReadingLists)])]
 public static class Widths;
 
-[Stage(Reads = [typeof(PieceRow), typeof(WritesBytes), typeof(Node), typeof(Declared), typeof(PieceAt), typeof(PieceWidth)])]
+[Stage(Reads = [typeof(PieceList), typeof(WritesBytes), typeof(Node), typeof(Declared), typeof(ListEnd), typeof(ListReads)])]
 public static class PiecesPlaced
 {
     [Rule]
-    static Facts<PiecesEnd> Ends(Table<PieceAt> all, Table<PieceWidth> widths) =>
-        from one in all.Rows where one.Of.Choice < 0 join width in widths.Rows on one.Of equals width.Of select new PiecesEnd(one.Of.Output, Arithmetic.AddSaturating(one.At, width.Width));
+    static Facts<PiecesEnd> Ends(Table<ListEnd> all) => from one in all from output in one.In.Output select new PiecesEnd(output, one.Width);
 
-    [Rule] static Facts<PiecesRead> Reads(Table<PieceRow> all) => from one in all.Rows where one.Input is not null from input in one.Input select new PiecesRead(one.Output, input);
+    [Rule] static Facts<PiecesRead> Reads(Table<ListReads> all) => from one in all.Rows from output in one.In.Output select new PiecesRead(output, one.Input);
 }
 
 [Stage(Reads = [typeof(WritesBytes), typeof(Node), typeof(Declared), typeof(PiecesEnd), typeof(PiecesRead)])]
