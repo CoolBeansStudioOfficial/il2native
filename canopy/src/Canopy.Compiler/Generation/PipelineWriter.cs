@@ -76,7 +76,7 @@ static class PipelineWriter
                 Uses(step is Repeat repeat ? repeat.Grows : []))).ToArray();
             input.Pipe.Add(new(
                 tables.Bytes(pipeline.Namespace), tables.Bytes(pipeline.Name),
-                Uses(plan.Inputs), Uses(plan.Outputs), input.StepOf.AddRange(steps), tables.Bytes(PackedText.Pack(PlanText.Write(plan))),
+                Uses(plan.Inputs), Uses(plan.Outputs), input.StepOf.AddRange(steps), tables.Bytes(PackedText.Pack(PlanText.Write(NumberedAlone(plan)))),
                 schedules.Add(unsolved, "ParallelParts", depth), solution is null ? null : schedules.Add(solution, "SolvedParts", depth), parts));
             Report(at, (solution ?? unsolved).Plan);
         }
@@ -121,6 +121,16 @@ static class PipelineWriter
         if (forCards is not null) plans.Add((forCards, true));
         var byRules = new PlanDivision(plans, isMerged, hasCards, measured);
         return ScheduleWriter.Divide(plan, bodies, byRules, isMerged, hasCards, depth, forCards);
+    }
+
+    /// <summary>
+    /// A plan whose variables are numbered in the order in which it has them. Reading numbers them through all rules of a project, so
+    /// with those numbers what a pipeline carries would change with the rules of others.
+    /// </summary>
+    static Pipeline NumberedAlone(Pipeline plan)
+    {
+        var numbers = new Dictionary<int, int>();
+        return Nodes.Rewrite(plan, node => node is Local local ? new Local(local.Type, numbers.TryGetValue(local.Id, out var known) ? known : numbers[local.Id] = numbers.Count) : node);
     }
 
     /// <summary>How deep everything is that is in the class of a pipeline.</summary>
