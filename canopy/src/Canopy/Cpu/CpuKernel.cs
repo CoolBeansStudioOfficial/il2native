@@ -143,8 +143,11 @@ public sealed class CpuRows
         return CountKeys(shown, begins, shown[0].Folds, workers);
     }
 
-    /// <summary>How many keys a core folds in a table that stays in its second cache: each takes its row and up to four places.</summary>
-    long MostInCache => Sorting.SecondCache / (4 * sizeof(int) + kinds.Sum(k => k == 'w' ? sizeof(long) : sizeof(int)));
+    /// <summary>
+    /// How many keys a core folds in a table that stays in a cache, its own or its share of the one that all have: each takes its row and up to four
+    /// places. And there have to be fewer than half as many keys as the core has rows, or it puts little together.
+    /// </summary>
+    long MostToFold => Math.Min(Math.Max(Sorting.SecondCache, Sorting.LastCache / Environment.ProcessorCount) / (4 * sizeof(int) + kinds.Sum(k => k == 'w' ? sizeof(long) : sizeof(int))), All / 2);
 
     /// <summary>For rows that were to be folded and are not: how many there may be.</summary>
     internal int Expected { private get; init; }
@@ -781,7 +784,7 @@ public sealed class CpuRows
                 {
                     // Others may have met what this core has not. While too few have shown their rows it goes on, which is not for long.
                     var keys = Seen?.Show(this) ?? long.MaxValue;
-                    if (keys > MostInCache) EndFolding();
+                    if (keys > MostToFold) EndFolding();
                 }
 
                 (decidedAt, decidedKept) = (fed, Count);

@@ -1017,9 +1017,13 @@ partial class CpuRun
     void Execute(Along along)
     {
         var rows = counts[along.Rows];
-        var parts = workers.PartsOf(rows);
+
+        // Where rows are only added up, each part leaves a row for each of its keys, so there are only two parts for each core, which still even out what
+        // they take: one for each took 39 ms and not 23 where keys repeat in the second half of the rows only.
+        var sharing = along.Class < 0 && along.Measure < 0 && along.Results.Any(r => r.Folds != 0) ? workers with { Grain = Math.Max(workers.Grain, rows / (2 * workers.Count) + 1) } : workers;
+        var parts = sharing.PartsOf(rows);
         if (along.Class < 0 && along.Measure >= 0 && parts > 1 && !PaysToDivide(along, rows, parts)) parts = 1;
-        var dividing = workers.In(parts > 1);
+        var dividing = sharing.In(parts > 1);
         var starts = new long[parts][];
         starts[0] = new long[along.States[0].Length + along.Totals];
         var kernel = program.Cpu[along.Kernel];
