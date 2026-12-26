@@ -65,6 +65,12 @@ sealed partial class GpuSession
     /// <summary>The fewest bytes that the card has refused, as far as its device remembers.</summary>
     public ulong Refused { get; set; } = ulong.MaxValue;
 
+    /// <summary>How many refusals the device has had since a run was done.</summary>
+    public int Refusing { get; set; }
+
+    /// <summary>Whether the last run was said to be beyond the card because nothing was left to try.</summary>
+    public bool SearchEnded { get; private set; }
+
     /// <summary>Takes over what a session that was given up had learned: that is about programs, not about its memory.</summary>
     public void Take(GpuSession from)
     {
@@ -219,12 +225,18 @@ sealed partial class GpuSession
         if (WindowsOf(Math.Min(allowed, guess)) > 1 && !await SeesWindows()) allowed = Math.Min(allowed, 1L << windowBits);
         if (words > allowed) return NoRoom($"The input alone needs {words * 4} bytes.", words, words * 4, []);
         var room = Math.Min(guess, allowed);
-        if (Refused != ulong.MaxValue)
+        // One refusal may be only that the card was full for a moment: a program that has not lacked memory asks the same again. A search
+        // for what the card holds begins after a lack, or after a second refusal.
+        SearchEnded = false;
+        if (Refused != ulong.MaxValue && (lacked.ContainsKey(program) || Refusing > 1))
         {
             var before = lacked.GetValueOrDefault(program);
             var had = before.Had * 4;
             if (Refusals.MostToAsk((long)Refused, had, Math.Max(before.Words, words) * 4) is not { } asking)
+            {
+                SearchEnded = true;
                 return NoRoom($"The card refused {Refused} bytes, and a run of {had} had too few.", Math.Max(before.Words, words), Math.Max(before.Words, words) * 4, [], isBeyond: true);
+            }
             room = Math.Min(room, Math.Max(asking / 4, words));
         }
 

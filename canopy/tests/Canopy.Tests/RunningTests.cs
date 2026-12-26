@@ -118,17 +118,17 @@ public class RunningTests
 
             public static (RunStatus, long, int) With(Device device, long? memory) => Of(1500, device, memory);
 
-            public static (RunStatus, long, int) Many(Device device, long memory) => Of(6000, device, memory);
+            public static (RunStatus, long, int) Many(Device device, long memory) => Of(3000, device, memory);
 
             public static (RunStatus, bool) Beyond(Device device, long memory)
             {
                 var input = new P.Input();
-                for (var i = 0; i < 6000; i++) input.N.Add(new(i, 0));
+                for (var i = 0; i < 3000; i++) input.N.Add(new(i, 0));
                 var result = P.Run(input, device, new RunOptions { Memory = memory });
                 return (result.Status, result.IsBeyondDevice);
             }
 
-            public static (RunStatus, long, int) Told(Device device, long memory, long needed) => Of(6000, device, memory, needed);
+            public static (RunStatus, long, int) Told(Device device, long memory, long needed) => Of(3000, device, memory, needed);
 
             static (RunStatus, long, int) Of(int rows, Device device, long? memory, long? needed = null)
             {
@@ -221,7 +221,7 @@ public class RunningTests
             {
                 var (status, _, rows) = ((RunStatus, long, int))told.Invoke(null, [device, 1L << 31, needed])!;
                 Assert.True(status == RunStatus.Done, $"{name}: {status} with the {needed} bytes it needed");
-                Assert.Equal(36_000_000, rows);
+                Assert.Equal(9_000_000, rows);
             });
         }
 

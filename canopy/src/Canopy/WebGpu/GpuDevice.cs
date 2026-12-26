@@ -19,6 +19,7 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
 
     /// <summary>The fewest bytes of memory that the card has refused: sessions come and go, this stays.</summary>
     ulong refused = ulong.MaxValue;
+    int refusals;
 
     /// <summary>A new session takes over what the one that was given up had learned.</summary>
     GpuSession Keeping(GpuSession made)
@@ -214,12 +215,13 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
             }
 
             (session.Preparing, session.MostBytes, session.FailsProbe, session.SecondsPerSubmission) = (default, MostBytes, FailsProbe, SecondsPerSubmission);
-            (session.Left, session.Refused) = (Left, refused);
+            (session.Left, session.Refused, session.Refusing) = (Left, refused, refusals);
             session.SubmissionEnded = SubmissionEnded is { } told ? seconds => told(Name, seconds) : null;
             var result = await session.RunAsync(program, input, options, Bounds, AfterSubmit);
 
             // Whoever else had the memory may be gone by the next time, so a refusal counts only until a run is done.
-            if (result.Status == RunStatus.Done) refused = ulong.MaxValue;
+            // So does a search that ended: the card is said to be beyond for that run, and the next one looks again.
+            if (result.Status == RunStatus.Done || session.SearchEnded) (refused, refusals) = (ulong.MaxValue, 0);
             (Submissions, Waits) = (session.Submissions, session.Waits);
             ready[program] = true;
             return result with { Preparation = opening + session.Preparing };
@@ -228,7 +230,7 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
         {
             // Section 4.1 of CANOPY.md: memory that ran out is a run that needs more room, whoever has the rest.
             var asked = (long)(session?.Asked ?? 0);
-            if (failure.IsOutOfMemory && asked > 0) refused = Math.Min(refused, (ulong)asked);
+            if (failure.IsOutOfMemory && asked > 0) (refused, refusals) = (Math.Min(refused, (ulong)asked), refusals + 1);
             return failure.IsOutOfMemory
                 ? new(RunStatus.NeedsMoreRoom, $"The card had no memory left for the {asked} bytes asked for.", asked, [])
                 : new(RunStatus.DeviceLost, failure.Message, 0, []);

@@ -91,6 +91,12 @@ sealed unsafe class CudaSession : IDisposable
     /// <summary>The fewest bytes that the card has refused, as far as its device remembers.</summary>
     public ulong Refused { get; set; } = ulong.MaxValue;
 
+    /// <summary>How many refusals the device has had since a run was done.</summary>
+    public int Refusing { get; set; }
+
+    /// <summary>Whether the last run was said to be beyond the card because nothing was left to try.</summary>
+    public bool SearchEnded { get; private set; }
+
     /// <summary>Takes over what a session that was given up had learned: that is about programs, not about its memory.</summary>
     public void Take(CudaSession from)
     {
@@ -485,11 +491,17 @@ sealed unsafe class CudaSession : IDisposable
             ? Math.Max(AfterLack, 2 * Math.Max(lack.Had, lack.Needed))
             : options.StartingMemory is { } known ? Math.Max((ulong)LeastRoom, Math.Max(used, (ulong)known + (ulong)known / 4))
             : Math.Max((ulong)LeastRoom, (ulong)(used * learned.GetValueOrDefault(program, FirstGuess))));
-        if (Refused != ulong.MaxValue)
+        // One refusal may be only that the card was full for a moment: a program that has not lacked memory asks the same again. A search
+        // for what the card holds begins after a lack, or after a second refusal.
+        SearchEnded = false;
+        if (Refused != ulong.MaxValue && (lacked.ContainsKey(program) || Refusing > 1))
         {
             var before = lacked.GetValueOrDefault(program);
             if (Refusals.MostToAsk((long)Refused, (long)before.Had, (long)Math.Max(before.Needed, used)) is not { } asking)
+            {
+                SearchEnded = true;
                 return NoRoom($"The card refused {Refused} bytes, and a run of {before.Had} had too few.", Math.Max(before.Needed, used), [], isBeyond: true);
+            }
             room = Math.Min(room, (ulong)asking);
         }
 
