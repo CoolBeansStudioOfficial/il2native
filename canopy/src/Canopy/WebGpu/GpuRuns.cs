@@ -77,12 +77,13 @@ sealed partial class GpuSession
     public ulong Asked { get; private set; }
 
     // A driver gives up on a submission that takes too long, mostly after 2 s, and the device is then lost. So a long run is
-    // recorded once and given to the queue in several submissions, with one wait after the last. A program that nothing is known of
-    // begins with a piece of as many dispatches as are sure to take less than a submission may, if each went over every row of the
-    // longest input. Nothing but the card knows how many rows each really goes over, so the run finds out: one piece is always
-    // ahead on the card, and as each before it is done, the next is twice as long while those done took under a quarter of what one
-    // may, and half as long after one that took over half. Once a whole run of a program took less than a submission may, it is
-    // not cut again. A dispatch is not cut: one that alone takes longer than the driver allows still loses the device.
+    // recorded once and given to the queue in several submissions, with one wait after the last. No submission has more dispatches
+    // than are sure to take less than it may, if each went over every row of the longest input. That holds however many of them
+    // turn out to have nothing to do, as rounds recorded ahead do, and whatever an earlier run of the program took: empty rounds
+    // ran quickly and made the next submissions longer, and then the full ones fell into one. One piece is always ahead on the
+    // card, and as each before it is done, one that took over half of what it may halves the next, and one that took under a
+    // quarter lets it grow back. A dispatch is not cut: one that alone takes longer than the driver allows still loses the
+    // device, and so may dispatches that go over far more rows than the longest input has.
 
     /// <summary>What a submission is meant to take. A quarter of what the driver allows.</summary>
     public double SecondsPerSubmission { get; set; } = UsualSecondsPerSubmission;
@@ -90,27 +91,16 @@ sealed partial class GpuSession
     public const double UsualSecondsPerSubmission = 0.5;
 
     /// <summary>
-    /// What a dispatch is taken to need if nothing is known of its program, and what each row of the longest input adds. Both are four
-    /// times what was measured on the slowest card here, an AMD integrated one: 7.5 us for each of 398 dispatches over little data, and
-    /// 0.7 ns for each row of the longest input of the strong groups of 900,000 links.
+    /// What a dispatch is taken to need, and what each row of the longest input adds. Both are four times what was measured on the
+    /// slowest card here, an AMD integrated one: 7.5 us for each of 398 dispatches over little data, and 0.7 ns for each row of
+    /// the longest input of the strong groups of 900,000 links.
     /// </summary>
     const double UnknownDispatch = 30e-6, UnknownRow = 2.8e-9;
 
-    /// <summary>What the last run of a program had as its longest input, and how long it took.</summary>
-    readonly Dictionary<ParallelProgram, (double Rows, double Seconds)> paces = [];
-
-    /// <summary>How many dispatches the next submissions have at most.</summary>
+    /// <summary>How many dispatches the submissions of the run that is going on have at most.</summary>
     int dispatchesEach;
 
-    /// <summary>How long the card took for what the last run gave it, without what only the host did.</summary>
-    double taken;
-
-    /// <summary>How many dispatches the first submission of a run has.</summary>
-    int DispatchesEach(ParallelProgram program, double rows)
-    {
-        if (paces.TryGetValue(program, out var last) && last.Seconds * Math.Max(1, rows / last.Rows) <= SecondsPerSubmission) return int.MaxValue;
-        return (int)Math.Clamp(SecondsPerSubmission / (UnknownDispatch + rows * UnknownRow), 1, 1 << 24);
-    }
+    int DispatchesEach(double rows) => (int)Math.Clamp(SecondsPerSubmission / (UnknownDispatch + rows * UnknownRow), 1, 1 << 24);
 
     /// <summary>For tests: what the card has, as if it had no more.</summary>
     public ulong MostBytes { get; set; } = ulong.MaxValue;
@@ -179,7 +169,7 @@ sealed partial class GpuSession
     /// </summary>
     public async ValueTask<DeviceResult> RunAsync(ParallelProgram program, InputColumns input, RunOptions options, GpuBounds bounds, Action? afterSubmit)
     {
-        (Submissions, Waits, isTimedByRule) = (0, 0, options.TimeRules);
+        (Submissions, Waits, MostDispatches, longestSeconds, isTimedByRule) = (0, 0, 0, 0, options.TimeRules);
         var schedule = program.WebGpuSchedule;
         var longest = input.Tables.Select(t => t.Rows).Append(input.Bytes?.Length ?? 0).Max();
         var words = WordsOf(schedule, input);
@@ -219,10 +209,9 @@ sealed partial class GpuSession
         initial[recording.Allowed] = (uint)allowed;
         initial[recording.ResultRoom] = (uint)given;
         var rows = (double)Math.Max(longest, 1);
-        dispatchesEach = DispatchesEach(program, rows);
+        dispatchesEach = DispatchesEach(rows);
         var result = await Execute(prepared, schedule, input, initial, room, given, afterSubmit,
             (answers, passes) => Finish(program, options, prepared, initial.Length, words, room, answers, passes));
-        paces[program] = (rows, taken);
         return result;
     }
 
