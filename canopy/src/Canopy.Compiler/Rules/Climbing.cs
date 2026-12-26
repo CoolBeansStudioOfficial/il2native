@@ -468,9 +468,12 @@ public static class Climbing
             Tree.UpPlaces or Tree.UpFew or Tree.UpUpdate => Tree.AllRows(n),
             Tree.UpSlowUpdate => Tree.Some(n, Tree.UpSlowRest),
             // What goes over all rows goes over none if the climb has solved them, but what gives each row what it gets.
-            _ => IsRisingCard(tree) && number >= Tree.PickFlags && number != Tree.Give ? Tree.Some(n, Tree.FreeRest) : Divided(tree),
+            _ => number >= Tree.PickFlags && number != Tree.Give ? Open(tree) : Divided(tree),
         };
     }
+
+    /// <summary>The rows that are left after a climb: all or none where there is one.</summary>
+    static Label Open(Ref<TreeAt> tree) => IsRisingCard(tree) ? Tree.Some(tree.Tree.Number, Tree.FreeRest) : Divided(tree);
 
     // Arguments that are one thing.
 
@@ -563,7 +566,7 @@ public static class Climbing
             CommandKind.Scatter => number switch
             {
                 0 => Hand.Column(PutBy(n, one.Number, false)), 1 => Hand.Column(PutBy(n, one.Number, true)), 2 => Hand.Count(RowsOf(tree, one.Number)),
-                3 => Hand.Count(one.Number == Tree.UpPlaces ? Tree.Some(n, Tree.UpRest) : Divided(tree)), 4 => Hand.NewColumn(Stored.Narrow), 5 => Hand.Number(one.Number == Tree.FarSteps ? 0 : -1), _ => Hand.Nothing(),
+                3 => Hand.Count(one.Number == Tree.UpPlaces ? Tree.Some(n, Tree.UpRest) : Open(tree)), 4 => Hand.NewColumn(Stored.Narrow), 5 => Hand.Number(one.Number == Tree.FarSteps ? 0 : -1), _ => Hand.Nothing(),
             },
             CommandKind.Take => number switch { 0 => Hand.Column(TakenBy(n, one.Number)), 1 => Hand.Count(RowsOf(tree, one.Number)), _ => Hand.Nothing() },
             CommandKind.Sort => number switch { 1 => Hand.Count(RowsOf(tree, one.Number)), 2 => Hand.NewColumn(Stored.Narrow), _ => Hand.Nothing() },
