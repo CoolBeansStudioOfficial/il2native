@@ -40,14 +40,13 @@ public static class OrderedPairs
     // What one rule makes of a fact that nothing asks about, and that has two references as its key and nothing else, is in order if the rows
     // are.
 
-    // A card with CUDA can put buckets in the order of their rows, so that the pairs of a join come in order. A processor lists the rows of
-    // each bucket in their order always.
-    static bool OrdersPairs(Target target) => target is Target.Cuda or Target.Cpu;
+    // A processor lists the rows of each bucket in their order always, and a card does where it is asked to, so that the pairs of a join come in
+    // order on every back end.
 
     [Rule]
     static Facts<CanBeInOrder> Candidates(Table<FactIn> facts) =>
         from fact in facts.Rows
-        where OrdersPairs(fact.In.Target) && fact.In.IsMerged && fact.IsOfPairs
+        where fact.In.IsMerged && fact.IsOfPairs
         where fact.Way == FinishingWay.Sorted && !fact.IsRead && fact.HasTable
         where fact.Fact.Keys == 2 && fact.Fact.Columns.Count == 2
         where fact.Fact.Nesting == 0 && fact.Fact.Limit == 0 && fact.Fact.Combine != Combining.Sum
