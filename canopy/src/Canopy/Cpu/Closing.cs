@@ -171,11 +171,9 @@ static class Closing
         var (fromPlaces, toPlaces, movedPlaces) = (numbers[0], numbers[1], numbers[2]);
         var (part, facts) = Parts(fromPlaces, toPlaces, links, startNumbers[0], movedPlaces, before, placeCount, startCount, workers);
 
-        // Setting up rows of bits costs each link some, whatever the rows are, and much of it is one core's work. The rounds are divided among all, so a
-        // fact costs them the less the more cores there are.
+        // Setting up rows of bits costs each link some, whatever the rows are.
         var setup = (double)workers.Bounds.CloseSetup * links;
-        var price = workers.Bounds.ClosePrice / (1 + (workers.Count - 1) / 3.0);
-        if (setup >= price * facts) return null;
+        if (setup >= (double)workers.Bounds.ClosePrice * facts) return null;
 
         // A row has a bit for each place, or each start, of its own part only. Those of a part are numbered among themselves, in the order of
         // their values, and listed one part after another, each at the number of its part.
@@ -209,7 +207,7 @@ static class Closing
         for (var i = 0; i < links; i++) cost += wide[part[fromPlaces[i]]];
         if (isKeptFirst)
             for (var i = 0; i < before; i++) cost += wide[part[movedPlaces[i]]];
-        if (setup + cost >= price * facts) return null;
+        if (setup + cost >= (double)workers.Bounds.ClosePrice * facts) return null;
 
         // From here on a part is one core's work: its places lie together, numbered in their order behind those of the parts before it, and no link
         // leads out of them. Who needs whom: a place needs those that its links lead to where the first column is kept, and otherwise those whose links
