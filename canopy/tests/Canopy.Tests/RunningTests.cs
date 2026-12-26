@@ -103,6 +103,23 @@ public class RunningTests
         }
     });
 
+    /// <summary>
+    /// What a round only moves at its end is done at the start of the next one. So loops that end after no round, one, two and more, while
+    /// many are recorded ahead: chains of so many links, many of them side by side.
+    /// </summary>
+    [Theory, InlineData(1), InlineData(2), InlineData(3), InlineData(4), InlineData(5), InlineData(8), InlineData(9), InlineData(17), InlineData(33), InlineData(1023), InlineData(1024)]
+    [Trait("Needs", "Cards")]
+    public void Loops_that_end_after_so_many_rounds_carry_what_they_found(int links) => OnCards(devices =>
+    {
+        var input = new Canopy.Examples.Calls.OwnedByTree.Input();
+        var all = input.Parameter.AddRange([.. Enumerable.Range(0, 1024).Select(i => new Canopy.Examples.Calls.Parameter(i % links == links - 1))]);
+        input.Pass.AddRange([.. Enumerable.Range(0, 1023).Where(i => i % links != links - 1).Select(i => new Canopy.Examples.Calls.Pass(all[i], all[i + 1], 1))]);
+        var expected = Agreement.Run(typeof(Canopy.Examples.Calls.OwnedByTree), input, Device.Scalar);
+        foreach (var device in devices)
+            for (var run = 0; run < 2; run++)
+                Agreement.Same(typeof(Canopy.Examples.Calls.OwnedByTree), expected, Agreement.Run(typeof(Canopy.Examples.Calls.OwnedByTree), input, device), device.Name);
+    });
+
     /// <summary>Every row of one table with every row of another takes far more than a new program is guessed to take.</summary>
     const string Pairs = """
         [Table] public readonly partial record struct N(int X, int Same);

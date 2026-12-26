@@ -196,6 +196,20 @@ public partial class CommandTests
         foreach (var size in ((IEnumerable<object[]>)Sizes).Select(s => (int)s[0]).Append(300_000)) SortOn(size, Devices.On(library));
     });
 
+    /// <summary>
+    /// Cards with large enough subgroups sort by a digit in one pass. Here they do it at every size, with a heap seen through several
+    /// bindings that holds whatever a run before may have left.
+    /// </summary>
+    [Theory, InlineData(nameof(HeapLeft.Ones)), InlineData(nameof(HeapLeft.One)), InlineData(nameof(HeapLeft.Random))]
+    [Trait("Needs", "Cards")]
+    public void Sort_in_one_sweep(string left) => Devices.WithOwn(library =>
+    {
+        if (library is null) return;
+        foreach (var card in library.Devices.Cast<Canopy.WebGpu.GpuDevice>()) (card.DigitsFrom, card.WindowBits, card.Left) = (0, 20, Enum.Parse<HeapLeft>(left));
+        foreach (var size in (int[])[1, 2, 3, 63, 255, 256, 4095, 4096, 4097, 8192, 8193, 100_000])
+            SortOn(size, Devices.On(library).Where(d => d.Backend == Backend.WebGpu));
+    });
+
     [Theory, MemberData(nameof(Sizes)), InlineData(3), InlineData(256), InlineData(300), InlineData(3071), InlineData(3072), InlineData(3073), InlineData(5000), InlineData(1_000_000)]
     public void Sort(int size) => SortOn(size, null);
 
