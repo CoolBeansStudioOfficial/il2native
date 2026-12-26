@@ -1,9 +1,10 @@
 # How steps are put into kernels where that cannot be proven best: one line for each kind of device and number, "kind name value".
-# Written by the measuring mode of canopy/tests/Canopy.Timing, never by a build. A line of # before a value says on which machine, at
-# which commit and from which times it was chosen.
-
-# Not yet measured by the tool: the values that the rules had as constants. columns-per-loop 10 is from a Ryzen 9 9950X, 68 columns
-# of a million rows: 180 ms in one loop on one core, 48 to 57 ms in loops of 6 to 10 columns, 42 against 14 ms on all cores.
+# Written by "dotnet run -c Release --project tests/Canopy.Timing choose", never by a build. Only the CPU's loops read columns-per-loop.
+# Chosen on HOMELAB at commit e28946ebf, 2026-12-26 20:55:35Z, from Cpu 10 and 20, WebGpu 10 and 20, Cuda 10 and 20.
+# columns-per-loop on made programs, cpu, first, 16 cores: 10 is best over all sizes; times of the best of each size: 4: 1.082, 6: 1.040, 8: 1.039, 10: 1.024, 16: 1.046, 24: 1.034, 1000: 1.089
+# columns-per-loop on made programs, cpu, later, 16 cores: 8 is best over all sizes; times of the best of each size: 4: 1.148, 6: 1.227, 8: 1.118, 10: 1.126, 16: 1.136, 24: 1.136, 1000: 1.289
+# columns-per-loop on made programs, cpu, first, single core: 8 is best over all sizes; times of the best of each size: 4: 1.056, 6: 1.074, 8: 1.043, 10: 1.095, 16: 1.121, 24: 1.145, 1000: 1.203
+# columns-per-loop on made programs, cpu, later, single core: 4 is best over all sizes; times of the best of each size: 4: 1.058, 6: 1.196, 8: 1.089, 10: 1.133, 16: 1.422, 24: 1.543, 1000: 1.585
 cpu columns-per-loop 10
 webgpu columns-per-loop 10
 cuda columns-per-loop 10
