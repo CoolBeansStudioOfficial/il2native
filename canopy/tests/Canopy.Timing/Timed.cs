@@ -57,8 +57,8 @@ public static class Timed
         var all = input.Method.Reserve(methods);
         for (var i = 0; i < methods; i++) input.Method[all[i]] = new(new(0, i), input.Op.AddRange([.. Enumerable.Range(0, 100).Select(_ => new Op((OpKind)random.Next(3)))]));
         input.Call.AddRange([.. Enumerable.Range(0, 3 * methods).Select(_ => new Call(all[random.Next(methods)], all[random.Next(methods)]))]);
-        input.Root.AddRange([.. Enumerable.Range(0, 10).Select(i => new Root(all[i]))]);
-        input.Local.AddRange([.. Enumerable.Range(0, 100_000).Select(_ => new Local((TypeKind)random.Next(4)))]);
+        input.Root.AddRange([.. Enumerable.Range(0, 10).Select(i => new Canopy.Examples.Root(all[i]))]);
+        input.Local.AddRange([.. Enumerable.Range(0, 100_000).Select(_ => new Local((Canopy.Examples.TypeKind)random.Next(4)))]);
         return input;
     }
 
