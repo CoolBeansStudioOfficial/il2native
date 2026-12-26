@@ -303,11 +303,18 @@ sealed class GpuRecording
     /// <summary>Below so many doublings merging takes so few passes that it is faster than going by digits.</summary>
     public const int UsualDigitsFrom = 20;
 
+    /// <summary>
+    /// How much lower that is where a digit is sorted by in one pass. The card's time of a sort of 262,144 rows with four digits that
+    /// differ was 0.43 ms in one pass a digit and 0.42 ms by merging on an RTX 5070 Laptop, 1.73 and 2.11 on an Arc 140T. With one digit
+    /// that differs it was 0.28 and 0.32, 1.36 and 2.16. Of 65,536 rows merging was faster on both, 0.18 against 0.31 and 0.58 against 1.00.
+    /// </summary>
+    const int SweptIsSooner = 1;
+
     /// <param name="areSlots">Whether the words are places in the state already, and not columns.</param>
     IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order, bool areSlots = false)
     {
         var slotsOfWords = areSlots ? words : [.. words.Select(Slot)];
-        if (doublings >= digitsFrom) return SortByDigits(slotsOfWords, rows, order);
+        if (doublings >= (digits.IsSwept ? digitsFrom - SweptIsSooner : digitsFrom)) return SortByDigits(slotsOfWords, rows, order);
         Merge(slotsOfWords, rows, order);
         return [];
     }
@@ -374,7 +381,8 @@ sealed class GpuRecording
                 Add(Step.Scale, all, Rows(Schedule.One), 1024);
                 Add(Step.Scale, four, Rows(Schedule.One), 4);
                 Run(GpuCommands.Fill, all, [all, counts_, 0]);
-                Run(GpuCommands.SweepCount, active, [active, keys, counts_], group: digits.Rows);
+                // Only the digits that differ are counted, since there is no pass over the others.
+                Run(GpuCommands.SweepCount, active, [active, keys, counts_, differs], group: digits.Rows);
                 Run(GpuCommands.SweepStarts, four, [four, counts_], group: 1);
             }
 

@@ -847,7 +847,7 @@ static class GpuCommands
     // nothing says that another workgroup goes on. The tile's keys are put in their new order in workgroup memory first, so that they are
     // stored near each other, as Gridwise's sort does. It takes subgroups and about 20 KiB of workgroup memory.
 
-    // Rows, keys, counts of each digit of all four passes, zero at first.
+    // Rows, keys, counts of each digit of all four passes, zero at first, a number whose set bits say which bits of the keys differ.
     public static readonly string SweepCount = (Common + """
         var<workgroup> four: array<atomic<u32>, 1024>;
         @compute @workgroup_size(256)
@@ -856,7 +856,9 @@ static class GpuCommands
             let rows = at(0u);
             for (var row = first + member; row < min(first + 4096u, rows); row += 256u) {
                 let key = atomicLoad(&heap[at(1u) + row]);
-                for (var p = 0u; p < 4u; p++) { atomicAdd(&four[256u * p + ((key >> (8u * p)) & 255u)], 1u); }
+                for (var p = 0u; p < 4u; p++) {
+                    if (((at(3u) >> (8u * p)) & 255u) != 0u) { atomicAdd(&four[256u * p + ((key >> (8u * p)) & 255u)], 1u); }
+                }
             }
             workgroupBarrier();
             for (var i = member; i < 1024u; i += 256u) {
