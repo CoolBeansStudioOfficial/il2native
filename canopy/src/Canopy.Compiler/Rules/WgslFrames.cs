@@ -191,7 +191,7 @@ static class WgslFrames
             loop {
                 if (member == 0u) {
                     var spins = 0u;
-                    while (looks_at > 0u && spins < 8u) {
+                    while (looks_at > 0u && spins < 512u) {
                         let place = 2u * looks_at;
                         let x = atomicLoad(&spine[place]);
                         let y = atomicLoad(&spine[place + 1u]);

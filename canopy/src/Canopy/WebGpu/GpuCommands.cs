@@ -1041,7 +1041,7 @@ static class GpuCommands
             var looks_at = tile;
             loop {
                 var spins = 0u;
-                while (looks_at > 0u && spins < 8u) {
+                while (looks_at > 0u && spins < 512u) {
                     let said = atomicLoad(&spine[1u + 256u * (looks_at - 1u) + member]);
                     if (said < ONE_TILE) {
                         spins++;
@@ -1454,7 +1454,7 @@ static class GpuCommands
                 loop {
                     if (member == 0u) {
                         var spins = 0u;
-                        while (looks_at > 0u && spins < 8u) {
+                        while (looks_at > 0u && spins < 512u) {
                             let place = {{words}}u * looks_at;
                             var said = vec4<u32>();
                             for (var i = 0u; i < {{words}}u; i++) { said[i] = atomicLoad(&spine[place + i]); }
