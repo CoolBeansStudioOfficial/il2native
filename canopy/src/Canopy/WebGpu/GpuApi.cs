@@ -29,7 +29,7 @@ abstract class GpuApi : IDisposable
     /// <summary>Whether the threads of a subgroup can work together, and there are enough of them.</summary>
     public abstract bool HasSubgroups { get; }
 
-    /// <summary>Whether it can sort by a digit in one pass: subgroups of at least 32 threads and enough workgroup memory.</summary>
+    /// <summary>Whether it can sort by a digit in one pass: subgroups and enough workgroup memory.</summary>
     public virtual bool SweepsDigits => false;
 
     public abstract bool HasTimestamps { get; }

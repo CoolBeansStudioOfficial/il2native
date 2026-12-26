@@ -33,8 +33,7 @@ export async function open(id, preference) {
         if (subgroups) requiredFeatures.push('subgroups');
         if (timestamps) requiredFeatures.push('timestamp-query');
         const device = await adapter.requestDevice({ requiredLimits, requiredFeatures });
-        // A browser that does not say how large subgroups are sorts as one without them does.
-        const sweeps = subgroups && adapter.info.subgroupMinSize >= 32 && device.limits.maxComputeWorkgroupStorageSize >= 20 * 1024;
+        const sweeps = subgroups && device.limits.maxComputeWorkgroupStorageSize >= 20 * 1024;
         const state = { device, subgroups, sweeps, timestamps, objects: new Map(), checks: [], lost: '', error: '' };
         device.lost.then(info => state.lost ||= `The device was lost. ${info.message}`);
         device.onuncapturederror = event => fail(state, event.error);

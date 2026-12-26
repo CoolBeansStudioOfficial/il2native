@@ -845,7 +845,7 @@ static class GpuCommands
     // workgroup takes a tile of 4,096 rows, ranks its keys with the threads of each subgroup together, as their warp-level multisplit does,
     // and learns from the tiles before it how many of each digit they have. It looks a few times, and then counts such a tile itself, since
     // nothing says that another workgroup goes on. The tile's keys are put in their new order in workgroup memory first, so that they are
-    // stored near each other, as Gridwise's sort does. It takes subgroups of at least 32 threads and about 20 KiB of workgroup memory.
+    // stored near each other, as Gridwise's sort does. It takes subgroups and about 20 KiB of workgroup memory.
 
     // Rows, keys, counts of each digit of all four passes, zero at first.
     public static readonly string SweepCount = (Common + """
@@ -888,9 +888,10 @@ static class GpuCommands
         const ONE_TILE = 0x40000000u;
         const ALL_BEFORE = 0x80000000u;
         const MASK = 0x3fffffffu;
-        // While keys are ranked: 256 digits for each of at most 8 subgroups. Then the tile's keys, and then its values, in their new order.
+        // While keys are ranked: 256 digits for each of at most 32 subgroups, two counts to a word, since a tile has no more rows than
+        // 16 bits count and the smallest subgroups have eight threads. Then the tile's keys, and then its values, in their new order.
         var<workgroup> shared_: array<atomic<u32>, 4096>;
-        var<workgroup> parts: array<u32, 8>;
+        var<workgroup> parts: array<u32, 32>;
         var<workgroup> found: array<atomic<u32>, 256>;
         var<workgroup> starts: array<u32, 256>;
         var<workgroup> goes: array<u32, 256>;
@@ -904,6 +905,10 @@ static class GpuCommands
             low[word] = (1u << (lane & 31u)) - 1u;
             let both = countOneBits(mask & low);
             return both.x + both.y + both.z + both.w;
+        }
+
+        fn counted(digits: u32, digit: u32) -> u32 {
+            return (atomicLoad(&shared_[digits + (digit >> 1u)]) >> (16u * (digit & 1u))) & 0xffffu;
         }
 
         fn highest(mask: vec4<u32>, lane: u32) -> u32 {
@@ -923,8 +928,8 @@ static class GpuCommands
             let rows = at(0u);
             let shift = script[6];
             let first = tile * 4096u + subgroup * 16u * lanes + lane;
-            let own_digits = 256u * subgroup;
-            for (var d = lane; d < 256u; d += lanes) { atomicStore(&shared_[own_digits + d], 0u); }
+            let own_digits = 128u * subgroup;
+            for (var d = lane; d < 128u; d += lanes) { atomicStore(&shared_[own_digits + d], 0u); }
             workgroupBarrier();
 
             // Each key's place among the keys with its digit that its subgroup holds, in order.
@@ -947,7 +952,8 @@ static class GpuCommands
                 var before = 0u;
                 if (is_there && peer == lane) {
                     let all = countOneBits(mask);
-                    before = atomicAdd(&shared_[own_digits + digit], all.x + all.y + all.z + all.w);
+                    let half = 16u * (digit & 1u);
+                    before = (atomicAdd(&shared_[own_digits + (digit >> 1u)], (all.x + all.y + all.z + all.w) << half) >> half) & 0xffffu;
                 }
                 ranks[i] = subgroupShuffle(before, peer) + below(mask, lane);
                 workgroupBarrier();
@@ -956,8 +962,9 @@ static class GpuCommands
             // For each digit how many the subgroups ahead of each have, how many the tile has, and where it begins in the tile's order.
             var total = 0u;
             for (var s = 0u; s < 256u / lanes; s++) {
-                let count = atomicLoad(&shared_[256u * s + member]);
-                atomicStore(&shared_[256u * s + member], total);
+                // The thread of the other count of the word adds to it too. In whatever order, both halves come out right.
+                let count = counted(128u * s, member);
+                atomicAdd(&shared_[128u * s + (member >> 1u)], (total - count) << (16u * (member & 1u)));
                 total += count;
             }
             let inside = subgroupExclusiveAdd(total);
@@ -1010,7 +1017,7 @@ static class GpuCommands
             var places: array<u32, 16>;
             for (var i = 0u; i < 16u; i++) {
                 let digit = (keys[i] >> shift) & 255u;
-                places[i] = starts[digit] + atomicLoad(&shared_[own_digits + digit]) + ranks[i];
+                places[i] = starts[digit] + counted(own_digits, digit) + ranks[i];
             }
             workgroupBarrier();
             for (var i = 0u; i < 16u; i++) {

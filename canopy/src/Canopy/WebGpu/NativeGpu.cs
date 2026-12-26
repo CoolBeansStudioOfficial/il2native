@@ -46,7 +46,7 @@ sealed unsafe class NativeGpu : GpuApi
         var info = new Native.AdapterInfo();
         native.AdapterGetInfo(adapter, &info);
         hasSubgroups = library.Features.Subgroups && info.SubgroupMinSize >= FewestInSubgroup && native.AdapterHasFeature(adapter, Subgroups) != 0;
-        sweepsDigits = hasSubgroups && info.SubgroupMinSize >= 32 && limits.MaxComputeWorkgroupStorageSize >= 20 * 1024;
+        sweepsDigits = hasSubgroups && limits.MaxComputeWorkgroupStorageSize >= 20 * 1024;
         identity = $"{info.VendorId}/{info.DeviceId}/{info.Device}/{info.Description}/{info.BackendType}";
         native.AdapterInfoFreeMembers(info);
         hasTimes = library.Features.Timestamps && native.AdapterHasFeature(adapter, Times) != 0;
