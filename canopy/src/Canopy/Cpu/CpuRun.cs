@@ -412,45 +412,60 @@ partial class CpuRun
     {
         var rows = counts[mark.Rows];
         var kernel = program.Cpu[mark.Kernel];
-        var parts = Over();
-        if (mark.Swept >= 0) Sweep();
+        var factRows = mark.Swept >= 0 ? counts[mark.SweptRows] : 0;
+        if (mark.Swept >= 0 && rows > (long)workers.Bounds.SweptLinks * factRows)
+        {
+            columns.Frontier = Sweep();
+            return;
+        }
+
+        var parts = Over(false);
+
+        // The lists are needed. A kernel of rows that could be gone over again may say what is so by bits alone.
+        if (mark.Swept >= 0)
+        {
+            counts[mark.Left] = 1;
+            if (parts.All(p => p.Count == 0)) parts = Waiting(columns.Narrow(mark.Swept), null);
+        }
+
         columns.Frontier = parts;
 
-        CpuSpread[] Over()
+        CpuSpread[] Over(bool onlyMarks)
         {
             var made = new CpuSpread[workers.PartsOf(rows)];
-            workers.For(rows, (part, from, to) => Run(kernel, from, to, new("") { Spread = made[part] = new() { IsShared = made.Length > 1 } }));
+            workers.For(rows, (part, from, to) => Run(kernel, from, to, new("") { Spread = made[part] = new() { IsShared = made.Length > 1, OnlyMarks = onlyMarks } }));
             return made;
         }
 
         // Goes over the rows of all rules again while that finds much that is new, or ever less, before anyone builds the lists of those that wait, as the
         // cards do. A pass reads the rows one after another, so where they are many for each row of the fact, and lead far in few passes, it costs less
-        // than the lists and the queue. What the last pass found is all that has not been gone on with.
-        void Sweep()
+        // than the lists and the queue. What a pass finds is told by the bits before and after it, so that no core lists it. Only what the last pass has
+        // found has not been gone on with.
+        CpuSpread[] Sweep()
         {
-            const int Passes = 16, Much = 64, Less = 8;
-            var factRows = counts[mark.SweptRows];
+            const int Passes = 17, Much = 64, Less = 8;
             var bits = columns.Narrow(mark.Swept);
-            var (before, previous, found) = (0L, 0L, 1L);
-            if (rows > (long)workers.Bounds.SweptLinks * factRows)
-                for (var pass = 0; pass < Passes; pass++)
-                {
-                    var total = Marked(bits, factRows);
-                    (found, before) = (total - before, total);
-                    if (!(found * Much > factRows || found > 0 && previous > found * Less)) break;
-                    previous = found;
-                    parts = Over();
-                }
+            var words = (factRows + 31) / 32;
+            var known = arrays.Rent<int>(words);
+            var (previous, found) = (0L, 0L);
+            for (var pass = 0; pass < Passes; pass++)
+            {
+                Array.Copy(bits, known, words);
+                Over(true);
+                found = New(bits, known);
+                if (!(found * Much > factRows || found > 0 && previous > found * Less)) break;
+                previous = found;
+            }
 
             // Nothing is left to spread, so no lists are needed.
             counts[mark.Left] = (int)Math.Min(found, int.MaxValue);
-            // What was so before the last pass, that pass has gone on with. A kernel that says which rows got a bit leaves only those.
-            if (found == 0) parts = [];
-            else if (parts.All(p => p.Count == 0)) parts = Waiting(bits, factRows);
+            CpuSpread[] left = found == 0 ? [] : Waiting(bits, known);
+            arrays.Return(known);
+            return left;
         }
 
-        // The kernel of rows that are gone over says what is so by bits alone. So everything that is goes on once, as the one fact there is.
-        CpuSpread[] Waiting(int[] bits, int factRows)
+        // The rows that have a bit, and had none before, as what waits for the one fact that there is.
+        CpuSpread[] Waiting(int[] bits, int[]? known)
         {
             var words = (factRows + 31) / 32;
             var made = new CpuSpread[workers.PartsOf(words)];
@@ -459,7 +474,7 @@ partial class CpuRun
                 var spread = made[part] = new() { IsShared = made.Length > 1 };
                 Span<int> one = [0, 0];
                 for (var i = from; i < to; i++)
-                    for (var word = (uint)bits[i]; word != 0; word &= word - 1)
+                    for (var word = (uint)(bits[i] & ~(known is null ? 0 : known[i])); word != 0; word &= word - 1)
                     {
                         one[1] = 32 * i + BitOperations.TrailingZeroCount(word);
                         spread.Add(one);
@@ -468,13 +483,15 @@ partial class CpuRun
             return made;
         }
 
-        long Marked(int[] bits, int factRows)
+        long New(int[] bits, int[] known)
         {
             var words = (factRows + 31) / 32;
             var sums = new long[workers.PartsOf(words)];
             workers.For(words, (part, from, to) =>
             {
-                for (var i = from; i < to; i++) sums[part] += BitOperations.PopCount((uint)bits[i]);
+                var sum = 0L;
+                for (var i = from; i < to; i++) sum += BitOperations.PopCount((uint)(bits[i] & ~known[i]));
+                sums[part] = sum;
             });
             return sums.Sum();
         }
