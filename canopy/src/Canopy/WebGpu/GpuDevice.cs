@@ -456,7 +456,8 @@ sealed partial class GpuSession : IDisposable
             var inside = word & ((1L << windowBits) - 1);
             var here = (int)Math.Min(bytes.Length, (long)WindowSize - inside * 4);
             Write(heap[word >> windowBits].Handle, inside, bytes[..here]);
-            (word, bytes) = (word + here / 4, bytes[here..]);
+            word += here / 4;
+            bytes = bytes[here..];
         }
     }
 
