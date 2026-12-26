@@ -118,7 +118,8 @@ sealed partial class Divider
             else if (step is Solved solved)
             {
                 var made = divided[plan, target, number]!;
-                if (isGpu) Take(made, solved, divided.Folds[(made.Partition, now)]);
+                // Rules say where a solution is a fold.
+                if (divided.Folds.TryGetValue((made.Partition, now), out var folded)) Take(made, solved, folded);
                 else Take(made, solved);
             }
             else
