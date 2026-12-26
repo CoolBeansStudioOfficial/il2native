@@ -27,7 +27,7 @@ static class Windows
         // A window has as many words whatever its entries are.
         if (isFours) bits -= 2;
         var declaration = $"@group(0) @binding(0) var<storage, read_write> heap: array<{element}>;";
-        var body = text.Remove(text.IndexOf(declaration, StringComparison.Ordinal), declaration.Length);
+        var body = text.Remove(text.IndexOf(declaration, StringComparison.Ordinal), declaration.Length).TrimStart();
         var all = new StringBuilder();
 
         // What a kernel asks for comes before anything else in it.
