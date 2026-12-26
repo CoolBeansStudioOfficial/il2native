@@ -32,7 +32,7 @@ sealed record Fill(Role Role, params IReadOnlyList<int> Numbers)
 }
 
 /// <summary>All kernels of a program, in the tables that Canopy's own rules read to write them.</summary>
-sealed class Kernels
+sealed class Kernels(IReadOnlyList<Chosen> measured)
 {
     readonly KernelWriting.Input input = new();
     readonly List<DividedKernels> divisions = [];
@@ -54,6 +54,7 @@ sealed class Kernels
     public void Write(Bodies bodies)
     {
         if (divisions.All(d => d.Count == 0)) return;
+        input.Chosen.AddRange([.. measured]);
         var only = input.Instruction.AddRange(new Instruction(Act.Blank, default, default, 0, Range<byte>.Empty, Range<Operand>.Empty, 0, 0));
         var fields = input.NumberOf.AddRange([.. Enumerable.Range(0, Roles.Index).Select(i => new NumberOf(i))]);
 

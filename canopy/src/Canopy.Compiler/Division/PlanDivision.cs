@@ -232,7 +232,7 @@ sealed class PlanDivision
     public IReadOnlyDictionary<SolveUp, StatesTogether> Together { get; }
 
     /// <param name="hasCards">Whether there are kernels for graphics cards.</param>
-    public PlanDivision(IReadOnlyList<(Pipeline Plan, bool IsSolved)> plans, bool isMerged, bool hasCards)
+    public PlanDivision(IReadOnlyList<(Pipeline Plan, bool IsSolved)> plans, bool isMerged, bool hasCards, IReadOnlyList<Chosen>? measured = null)
     {
         foreach (var (plan, found) in plans.Zip(FactUses.Of(plans, isMerged))) factUses[plan.Plan] = found;
         Together = StatesTogether.Of(plans.SelectMany(p => Nodes.All(p.Plan.Contents).OfType<SolveUp>().Select(tree => (p.Plan.Contents, tree))));
@@ -243,6 +243,7 @@ sealed class PlanDivision
         var helpers = new Dictionary<string, FactTable>();
         var written = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => s.Step is Repeat).Select(s => (Plan: i, s.Number, Repeat: (Repeat)s.Step))).ToList();
         var input = new RuleDividing.Input();
+        input.Chosen.AddRange([.. measured ?? Measured.All]);
         var (tableOf, typeOf) = (new Dictionary<string, TableDeclaration>(), new Dictionary<string, TypeDeclaration>());
         foreach (var (plan, _) in plans)
         {
