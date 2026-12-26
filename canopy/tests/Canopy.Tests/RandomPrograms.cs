@@ -263,6 +263,7 @@ public abstract class RandomPrograms
             if (further) Further();
             if (Chance(3)) Flags();
             if (Chance(3)) Joined();
+            if (Chance(2)) Begun();
             var names = string.Join(", ", facts.Select(f => $"typeof({f[(f.IndexOf("struct ") + 7)..f.IndexOf('(', f.IndexOf("struct "))]})"));
 
             // A fact that is no output may be solved away. Some programs have most of them as outputs, some few, and
@@ -466,6 +467,32 @@ public abstract class RandomPrograms
             random.Shuffle(written);
             repeats.Add($"[Repeat(BoundedBy = \"the graph\")] static class {New("Joined")} {{ {string.Concat(written.Select(r => $"[Rule] static {r};\n"))} }}");
             kept.Add($"typeof({pairs})");
+        }
+
+        /// <summary>
+        /// A repeat that begins with a join of what was known before it, and goes on over the same table by the same key. A device may spread it
+        /// while another goes in rounds, and each has to make the lists that its own way looks into.
+        /// </summary>
+        void Begun()
+        {
+            var before = Fact("Any", "Ref<N> N");
+            var got = Fact("Any", "Ref<N> N");
+            rules.Add($"[Rule] static Facts<{before}> R{before}(Table<N> ns) => from n in ns.Rows where {Bool(1)} select new {before}(n);");
+            string Where() => Pick("", $" where l.W != {random.Next(-2, 5)}", " where l.W >= 0");
+            string[] written =
+            [
+                $"Facts<{got}> A(Table<{before}> bs, Table<L> ls) => from b in bs join l in ls on b.N equals l.From{Where()} select new {got}(l.To)",
+                $"Facts<{got}> B(Table<{before}> bs, Table<L> ls) => from b in bs join l in ls on b.N equals l.To{Where()} select new {got}(l.From)",
+                $"Facts<{got}> C(Table<{got}> gs, Table<L> ls) => from g in gs join l in ls on g.N equals l.From{Where()} select new {got}(l.To)",
+                $"Facts<{got}> D(Table<{got}> gs, Table<L> ls) => from g in gs join l in ls on g.N equals l.To{Where()} select new {got}(l.From)",
+            ];
+
+            // At least one that begins and one that goes on.
+            string[] taken = Chance(3) ? written : [written[random.Next(2)], written[2 + random.Next(2)]];
+            random.Shuffle(taken);
+            repeats.Add($"[Repeat(BoundedBy = \"the graph\")] static class {New("Begun")} {{ {string.Concat(taken.Select(r => $"[Rule] static {r};\n"))} }}");
+            finished.Add($"n.{got}");
+            kept.Add($"typeof({got})");
         }
 
         void Repeat()
