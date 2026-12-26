@@ -35,7 +35,7 @@ sealed class GpuRecording
     readonly IReadOnlyList<int> rounds;
     readonly int mostRounds;
     readonly int doublings;
-    readonly int digitsFrom, parts, leastInPart;
+    readonly int digitsFrom, parts;
     readonly GpuBounds bounds;
     readonly GpuCommands.Digits digits;
     readonly int atOnceFrom;
@@ -64,11 +64,10 @@ sealed class GpuRecording
     /// <param name="bounds">From how many rows on it goes which way.</param>
     /// <param name="digits">What sorts by digits on this device.</param>
     /// <param name="doublings">How many rounds a loop needs that doubles a distance until it is as long as the longest input.</param>
-    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, IReadOnlyList<int> rounds, int mostRounds, int doublings, GpuBounds bounds, GpuCommands.Digits digits, int parts = 1, int leastInPart = 0)
+    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, IReadOnlyList<int> rounds, int mostRounds, int doublings, GpuBounds bounds, GpuCommands.Digits digits, int parts = 1)
     {
         this.bounds = bounds;
         (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits, this.parts) = (schedule, alignment, room, rounds, mostRounds, doublings, bounds.DigitsFrom, digits, parts);
-        this.leastInPart = leastInPart;
         this.atOnceFrom = bounds.AtOnceFrom;
         this.sortsBucketsFrom = bounds.SortsBucketsFrom;
 
@@ -232,7 +231,7 @@ sealed class GpuRecording
         for (var part = 0; part < parts; part++)
         {
             Add(Step.Work, Works, rows, 64);
-            Add(Step.Cut, Works, rows, part, parts, leastInPart);
+            Add(Step.Cut, Works, rows, part, parts);
             waiting.Add(new(kernel, null, Write([]), Works++, rule, IsPart: true));
             Flush();
         }

@@ -260,10 +260,9 @@ static class GpuCommands
                     continue;
                 }
                 if (step == 29u) {
-                    // One part of a kernel's groups: its argument, the rows, which part, of how many at most, and the least a part takes.
+                    // One part of a kernel's groups: its argument, the rows, which part, and of how many.
                     let groups = select(0u, (state[b] - 1u) / 64u + 1u, state[b] != 0u);
-                    // The first parts take that least, so that what would be done before it is over is not cut.
-                    let size = max(e, select(0u, (groups - 1u) / d + 1u, groups != 0u));
+                    let size = select(0u, (groups - 1u) / d + 1u, groups != 0u);
                     let first = min(c * size, groups);
                     var taken = min(size, groups - first);
                     if (state[0] != 0u || state[1] != 0u || isIdle) { taken = 0u; }

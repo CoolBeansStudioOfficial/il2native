@@ -128,23 +128,6 @@ sealed partial class GpuSession
     /// </summary>
     const double IntegratedRow = 36e-9;
 
-    /// <summary>
-    /// In how many dispatches at most the kernels of rules run, and how many groups of rows one of them takes at least: what takes
-    /// a quarter of a second.
-    /// <para>
-    /// A kernel may have far more rows than any input, as one over what a join made does, and only a preparation knows how many. So
-    /// on a chip that shares the processor's memory every such kernel may run in eight parts: then none of them takes over a second
-    /// before the kernel would need eight, and all but those of rows enough for it take their rows in the first one. A card of its
-    /// own is some ten times as fast, and cuts only where the longest input, which is below two to the doublings, already calls for it.
-    /// </para>
-    /// </summary>
-    internal static (int Parts, int LeastGroups) Cutting(int doublings, bool isIntegrated)
-    {
-        var assumed = Assumed(Math.Pow(2, doublings), isIntegrated);
-        var parts = assumed <= 1 ? 1 : (int)Math.Ceiling(assumed / 0.25);
-        return (Math.Max(parts, isIntegrated ? 8 : 1), (int)(0.25 / (isIntegrated ? IntegratedRow : UnknownRow) / 64));
-    }
-
     /// <summary>What a dispatch of a program that nothing is known of is taken to need.</summary>
     internal static double Assumed(double rows, bool isIntegrated) => UnknownDispatch + rows * (isIntegrated ? IntegratedRow : UnknownRow);
 
@@ -194,8 +177,11 @@ sealed partial class GpuSession
         }
 
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var (parts, leastInPart) = bounds.Parts > 0 ? (bounds.Parts, 0) : Cutting(doublings, api.IsIntegrated);
-        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, recorded, most, doublings, bounds, !hasSubgroups ? GpuCommands.NarrowDigits : api.SweepsDigits ? GpuCommands.SweptDigits : GpuCommands.WideDigits, parts, leastInPart);
+        // The longest input is below two to the doublings. A kernel over so many rows that it is taken to need over a second goes in
+        // parts of a quarter of one.
+        var assumed = Assumed(Math.Pow(2, doublings), api.IsIntegrated);
+        var parts = bounds.Parts > 0 ? bounds.Parts : assumed <= 1 ? 1 : (int)Math.Ceiling(assumed / 0.25);
+        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, recorded, most, doublings, bounds, !hasSubgroups ? GpuCommands.NarrowDigits : api.SweepsDigits ? GpuCommands.SweptDigits : GpuCommands.WideDigits, parts);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Recording.Steps.Count) + recording.Steps.Count > MostSteps)
         {
             var oldest = programs.MinBy(p => p.Value.LastUse);
