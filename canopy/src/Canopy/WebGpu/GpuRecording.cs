@@ -1,4 +1,4 @@
-﻿using Canopy.Parallel;
+using Canopy.Parallel;
 
 namespace Canopy.WebGpu;
 
