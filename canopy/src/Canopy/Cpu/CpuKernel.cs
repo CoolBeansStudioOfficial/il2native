@@ -280,6 +280,9 @@ public sealed class CpuRows
     /// <summary>The most parts that rows are put apart into: more places than these are more than a core's write buffers take.</summary>
     const int MostApart = 64;
 
+    /// <summary>How many rows are put apart at once: where they go fits the nearest cache of a core, beside the lines that it writes to.</summary>
+    const int Block = 2048;
+
     /// <summary>How many times the square root of the rows the sample has by which keys are counted.</summary>
     const int PairsAtBorder = 8;
 
@@ -327,17 +330,16 @@ public sealed class CpuRows
         var bits = BitOperations.Log2(BitOperations.RoundUpToPowerOf2((uint)wanted));
         var ranges = 1 << bits;
 
-        // The part of each row, then its place: the rows of each part one after another, in their order.
-        var places = arrays?.Rent<int>(rows) ?? new int[rows];
+        // The rows of each part one after another, in their order. How many each core has for each part is counted first. Then each goes over its rows
+        // in blocks: where those of a block go is worked out once for all columns, and stays in the core's nearest cache until they are there. The part
+        // of a row is found twice, which costs less than an array as long as all rows that keeps it.
         var counts = new int[full.Length][];
         workers.Each(full.Length, chunk =>
         {
-            var (begin, count) = (begins[chunk], full[chunk].Count);
-            var part = full[chunk];
+            var (part, count) = (full[chunk], full[chunk].Count);
             part.Folds = folds;
-            var mine = new int[ranges];
-            part.Choose(new Ranging(places, begin, count, bits, mine));
-            counts[chunk] = mine;
+            var (mine, block) = (counts[chunk] = new int[ranges], new int[Block]);
+            for (var from = 0; from < count; from += Block) part.Choose(new Ranging(block, from, Math.Min(Block, count - from), bits, mine));
         });
         var starts = new int[ranges + 1];
         var next = 0;
@@ -349,31 +351,34 @@ public sealed class CpuRows
 
         starts[ranges] = next;
         var listed = arrays?.Rent<int>(rows) ?? new int[rows];
+        var apart = new Array[kinds.Length];
+        for (var c = 0; c < kinds.Length; c++) apart[c] = kinds[c] == 'w' ? arrays?.Rent<long>(rows) ?? new long[rows] : arrays?.Rent<int>(rows) ?? new int[rows];
         workers.Each(full.Length, chunk =>
         {
-            var mine = counts[chunk];
-            for (var i = begins[chunk]; i < begins[chunk + 1]; i++) listed[places[i] = mine[places[i]]++] = i;
-        });
-        var apart = new Array[kinds.Length];
-        for (var c = 0; c < kinds.Length; c++)
-        {
-            apart[c] = kinds[c] == 'w' ? Scattered<long>(c) : Scattered<int>(c);
-        }
-
-        T[] Scattered<T>(int column) where T : unmanaged
-        {
-            var into = arrays?.Rent<T>(rows) ?? new T[rows];
-            workers.Each(full.Length, chunk =>
+            var (part, count, begin) = (full[chunk], full[chunk].Count, begins[chunk]);
+            var (mine, block) = (counts[chunk], new int[Block]);
+            for (var from = 0; from < count; from += Block)
             {
-                var from = (T[])full[chunk].Columns[column];
-                var (begin, count) = (begins[chunk], full[chunk].Count);
-                for (var i = 0; i < count; i++) into[places[begin + i]] = from[i];
-            });
-            foreach (var part in parts) arrays?.Return(part.Columns[column]);
-            return into;
+                var length = Math.Min(Block, count - from);
+                part.Choose(new Ranging(block, from, length, bits, null));
+                for (var i = 0; i < length; i++) listed[block[i] = mine[block[i]]++] = begin + from + i;
+                for (var c = 0; c < apart.Length; c++)
+                {
+                    if (apart[c] is long[] wide) Scatter((long[])part.Columns[c], wide, block, from, length);
+                    else Scatter((int[])part.Columns[c], (int[])apart[c], block, from, length);
+                }
+            }
+        });
+        foreach (var part in parts)
+            foreach (var column in part.Columns)
+                arrays?.Return(column);
+
+        static void Scatter<T>(T[] from, T[] into, int[] places, int first, int count)
+        {
+            var (rows, to) = (from.AsSpan(first, count), places.AsSpan(0, count));
+            for (var i = 0; i < rows.Length; i++) into[to[i]] = rows[i];
         }
 
-        arrays?.Return(places);
         var kept = new int[ranges];
         var each = (int)Math.Min(keys / ranges * 5 / 4 + 16, rows);
         var view = new CpuRows(kinds, apart, arrays) { Folds = folds };
@@ -536,12 +541,18 @@ public sealed class CpuRows
     }
 
     // Another product than the one that finds the place in a table, so that the keys of one part do not crowd there.
-    readonly struct Ranging(int[] range, int begin, int count, int bits, int[] counts) : IOverColumns
+    /// <summary>Finds the parts of some rows from one on, and either counts how many each part has or keeps the part of each row.</summary>
+    readonly struct Ranging(int[] range, int first, int count, int bits, int[]? counts) : IOverColumns
     {
         public void Run<TKey, TValue>(CpuRows rows, TKey key, TValue value) where TKey : struct, IFoldedKey where TValue : struct, IFoldedValue
         {
-            for (var i = 0; i < count; i++) counts[range[begin + i] = (int)((ulong)(key.Hash(i) * 0x85EBCA6Bu) >> (32 - bits))]++;
+            if (counts is { } all)
+                for (var i = 0; i < count; i++) all[PartOf(key.Hash(first + i))]++;
+            else
+                for (var i = 0; i < count; i++) range[i] = PartOf(key.Hash(first + i));
         }
+
+        int PartOf(uint hash) => (int)((ulong)(hash * 0x85EBCA6Bu) >> (32 - bits));
     }
 
     /// <summary>Folds the rows of one part into the first of each key, which are moved to its beginning.</summary>
