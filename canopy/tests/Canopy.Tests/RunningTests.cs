@@ -95,8 +95,9 @@ public class RunningTests
                 var result = Agreement.Run(typeof(Canopy.Examples.Coverage.Collapsed), input, device);
                 Agreement.Same(typeof(Canopy.Examples.Coverage.Collapsed), expected, result, device.Name);
 
-                // No dispatch is taken to need less than 30 us, so a submission of 1 ms has at most 33.
-                Assert.InRange(device.MostDispatches, 1, 33);
+                // Of a program that nothing is known of no dispatch is taken to need less than 30 us, and later none less than 10 us,
+                // so a submission of 1 ms has at most 33 and then at most 100.
+                Assert.InRange(device.MostDispatches, 1, run == 0 ? 33 : 100);
                 Assert.True(Asked(device).Submissions > 1, $"{device.Name}: {Asked(device).Submissions} submissions");
             }
         }

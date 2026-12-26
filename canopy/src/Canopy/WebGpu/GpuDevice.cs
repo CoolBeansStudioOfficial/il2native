@@ -378,7 +378,7 @@ sealed partial class GpuSession : IDisposable
             return await api.Read(answer.Handle, answerSize, answers =>
             {
                 // Reading waits for all that was given to the queue. What was still out ended no later than now.
-                if (unended.Count > 0) Ended(unended.Peek().Since);
+                if (unended.Count > 0) Ended(unended.Peek().Since, unended.Sum(s => s.Dispatches));
                 unended.Clear();
                 return finish(answers, passes);
             });
@@ -469,7 +469,7 @@ sealed partial class GpuSession : IDisposable
 
     /// <summary>When a submission of the run that is going on was last seen to have ended, and the longest that one of them took.</summary>
     long lastEnded;
-    double longestSeconds;
+    double longestSeconds, slowestDispatch;
 
     /// <summary>For tests: the most dispatches that a submission of the last run had.</summary>
     public int MostDispatches { get; private set; }
@@ -519,7 +519,8 @@ sealed partial class GpuSession : IDisposable
                 if (ahead.Count > 1)
                 {
                     await ahead.Dequeue()();
-                    var took = Ended(unended.Dequeue().Since);
+                    var ended = unended.Dequeue();
+                    var took = Ended(ended.Since, ended.Dispatches);
                     if (took < SecondsPerSubmission / 4) size = (int)Math.Min((long)size * 2, dispatchesEach);
                     else if (took > SecondsPerSubmission / 2) size = Math.Max(size / 2, 1);
                 }
@@ -585,12 +586,13 @@ sealed partial class GpuSession : IDisposable
     /// Notes that the oldest submission still out has ended, and gives the time it took: since it was submitted, or since the one
     /// before it was seen to have ended, if that was later.
     /// </summary>
-    double Ended(long since)
+    double Ended(long since, int dispatches)
     {
         var now = System.Diagnostics.Stopwatch.GetTimestamp();
         var seconds = System.Diagnostics.Stopwatch.GetElapsedTime(Math.Max(since, lastEnded), now).TotalSeconds;
         lastEnded = now;
         longestSeconds = Math.Max(longestSeconds, seconds);
+        slowestDispatch = Math.Max(slowestDispatch, (seconds - SubmissionItself) / Math.Max(1, dispatches));
         SubmissionEnded?.Invoke(seconds);
         return seconds;
     }
