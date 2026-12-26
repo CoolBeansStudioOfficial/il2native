@@ -159,21 +159,17 @@ public abstract class RandomPrograms
                         {
                             card.Bounds = Canopy.Cuda.CudaBounds.Usual with { PushesAlways = always };
 
-                            // The first guess of a run is small, and the one after it gets what the host allows.
-                            (object Result, RunStatus Status, string? Problem) Twice(long memory)
-                            {
-                                var one = Agreement.TryRun(pipeline, input, card, memory);
-                                return one.Status == RunStatus.NeedsMoreRoom ? Agreement.TryRun(pipeline, input, card, memory) : one;
-                            }
+                            // The first guess of a run is small. What it lacked is given to the next one, which gets more, up to what the host allows.
+                            (object Result, RunStatus Status, string? Problem) Allowing(long memory) => Agreement.TryRun(pipeline, input, card, memory, mayLack: true);
 
                             var where = $"seed {seed}, {size} rows, {card.Name}, pushes always: {always}";
-                            var (ample, status, problem) = Twice(1L << 30);
+                            var (ample, status, problem) = Allowing(1L << 30);
                             Assert.True(status == RunStatus.Done, $"{where}: {status} {problem}");
                             var needed = (long)ample.GetType().GetProperty("MemoryNeeded")!.GetValue(ample)!;
                             Agreement.Same(pipeline, expected, ample, where);
 
                             // A column whose gap is less than a 64th of it stays, and every column begins at a multiple of 16 bytes.
-                            var (tight, second, why) = Twice(needed + needed / 32 + 4096);
+                            var (tight, second, why) = Allowing(needed + needed / 32 + 4096);
                             Assert.True(second == RunStatus.Done, $"{where}, {needed} bytes: {second} {why}");
                             Agreement.Same(pipeline, expected, tight, $"{where}, {needed} bytes");
                         }
