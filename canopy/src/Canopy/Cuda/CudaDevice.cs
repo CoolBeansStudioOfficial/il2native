@@ -147,6 +147,9 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
                 session.Preparing = default;
                 (session.MostBytes, session.Left, session.Refused) = (MostBytes, Left, refused);
                 var result = session.Run(program, input, options, Bounds, AfterSubmit);
+
+                // Whoever else had the memory may be gone by the next time, so a refusal counts only until a run is done.
+                if (result.Status == RunStatus.Done) refused = ulong.MaxValue;
                 Asked = session.Asked;
                 ready[program] = true;
                 (Submissions, Waits) = (session.Submissions, session.Waits);

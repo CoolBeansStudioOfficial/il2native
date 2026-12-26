@@ -217,6 +217,9 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
             (session.Left, session.Refused) = (Left, refused);
             session.SubmissionEnded = SubmissionEnded is { } told ? seconds => told(Name, seconds) : null;
             var result = await session.RunAsync(program, input, options, Bounds, AfterSubmit);
+
+            // Whoever else had the memory may be gone by the next time, so a refusal counts only until a run is done.
+            if (result.Status == RunStatus.Done) refused = ulong.MaxValue;
             (Submissions, Waits) = (session.Submissions, session.Waits);
             ready[program] = true;
             return result with { Preparation = opening + session.Preparing };

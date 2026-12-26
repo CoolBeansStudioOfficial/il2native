@@ -177,8 +177,8 @@ public sealed class RunResult<O> where O : class
     public long MemoryNeeded { get; }
 
     /// <summary>
-    /// Set with <see cref="RunStatus.NeedsMoreRoom"/> when this device can never hold the run, whatever the host allows. Running it
-    /// again there is of no use.
+    /// Set with <see cref="RunStatus.NeedsMoreRoom"/> when this device cannot hold the run, whatever the host allows. Running it again
+    /// there is of no use as long as the device's memory is as it is: a card that others have since given back may hold it.
     /// </summary>
     public bool IsBeyondDevice { get; internal init; }
 
