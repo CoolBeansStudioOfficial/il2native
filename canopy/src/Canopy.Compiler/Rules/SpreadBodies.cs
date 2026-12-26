@@ -12,6 +12,7 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That a part of a body finds out whether a rule's row gives something.</summary>
 /// <param name="Known">What it takes as known, a read of a fact or the scan of the facts.</param>
 /// <param name="OnlyFinished">Whether it leaves out all that depends on growing facts.</param>
+/// <param name="Counts">Whether it goes over all rows of a rule that waits, not only over those whose facts are new, so that it has to ask for these.</param>
 [Fact(Combine.Any)] public readonly partial record struct SpreadWalk(Ref<Partition> In, Label Body, int Part, Ref<Owner> Rule, Ref<Node>? Known, bool OnlyFinished, bool Counts);
 
 /// <summary>That a part of a body marks what a rule's row gives, if it gives something.</summary>
@@ -210,7 +211,7 @@ public static class SpreadTelling
         from fact in source.GrownOf
         select new Reckoning(one.In, one.Body, Of(one.Rule.Root, Initially), Reckoned.Bit, 0, Spread.BitsOf(fact.Number), Nowhere(), null, Of(one.Rule.Root, AtHand), Marks.Kernel(), Marks.Kernel());
 
-    // To count what a rule that joins has made, it is asked whether the row that is looked for has the fact.
+    // To count what a rule that joins has made, and where it goes over its rows again, it is asked whether the row that is looked for has the fact.
     [Rule]
     static Facts<Reckoning> HadJoined(Table<SpreadWalk> all) =>
         from one in all.Rows
@@ -447,7 +448,7 @@ public static class SpreadTelling
         where one.What == Spread.Mark
         join rule in rules.Rows on one.In.Rules equals rule.Rule.In
         where IsInFirst(one.In, rule.Rule)
-        select new SpreadWalk(one.In.In, SpreadDividing.BodyOf(one), Starting + NumberOf(rule.Rule), rule.Rule, null, false, false);
+        select new SpreadWalk(one.In.In, SpreadDividing.BodyOf(one), Starting + NumberOf(rule.Rule), rule.Rule, null, false, rule.Rule.MustWait);
 
     [Rule]
     static Facts<SpreadEmit> Starts(Table<SpreadCommand> all, Table<SpreadsFrom> rules) =>

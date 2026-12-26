@@ -496,7 +496,7 @@ public static class SpreadDividing
     [Rule]
     static Facts<IsSwept> Sweeping(Table<SpreadRepeat> repeats) =>
         from repeat in repeats.Rows
-        where repeat.In.Target != Target.Cpu && !repeat.Rules.SpreadsValues && repeat.Rules.AwaitedIn > 0 && repeat.Rules.HasStarts && repeat.Grows.At(1) == null
+        where !repeat.Rules.SpreadsValues && repeat.Rules.AwaitedIn > 0 && repeat.Rules.HasStarts && repeat.Grows.At(1) == null
         select new IsSwept(repeat);
 
     // A rule that waits for something gives nothing before anything is known, unless the rows are gone over again.
@@ -576,7 +576,7 @@ public static class SpreadDividing
         5 => one.Do == CommandKind.Mark ? Hand.Column(Spread.ChangedIn(one.Of)) : Hand.Nothing(),
         6 => one.Do != CommandKind.Mark ? Hand.Nothing() : one.In.IsSwept ? Hand.Column(Spread.BitsOf(one.Of)) : Hand.Number(-1),
         7 => one.Do != CommandKind.Mark ? Hand.Nothing() : one.In.IsSwept && one.In.Grows.At(0) is { } fact ? Hand.Count(RowsFor(fact)) : Hand.Number(-1),
-        8 => one.Do != CommandKind.Mark ? Hand.Nothing() : one.In.IsSwept ? Hand.Column(Spread.NewOf(one.Of, false)) : Hand.Number(-1),
+        8 => one.Do != CommandKind.Mark ? Hand.Nothing() : one.In.IsSwept && !IsCpu(one.In) ? Hand.Column(Spread.NewOf(one.Of, false)) : Hand.Number(-1),
         9 => one.Do != CommandKind.Mark ? Hand.Nothing() : one.In.IsSwept ? Hand.NewCount() : Hand.Number(-1),
         _ => Hand.Nothing(),
     };
