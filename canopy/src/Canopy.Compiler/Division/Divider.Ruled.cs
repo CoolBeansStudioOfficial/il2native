@@ -173,8 +173,8 @@ sealed partial class Divider
         foreach (var (command, part) in step.Commands.SelectMany(PartsOf))
         {
             if (step.Rules.Count > 0) rule = command.Rule is { } of ? costsOf.GetValueOrDefault(of.Index, -1) : -1;
-            // What finds rows is part of that.
-            if (isAtOnce && command.Do == CommandKind.Chain && command.At.Inside > 0) continue;
+            // Rules say what is part of a flow, and so is not a command of its own.
+            if (divided.InFlows.Contains((partition, command.At))) continue;
             commands = command.At.Inside > 0 ? loops[command.At.At] : all;
             var (_, count, lists) = CommandTables.Forms[(int)command.Do];
             var arguments = new object?[count];
