@@ -46,16 +46,22 @@ static class Components
         workers.For(rows, (_, start, end) => Array.Fill(group, -1, start, end - start));
         var isDivided = workers.PartsOf(links) > 1;
 
-        // A link that does not count has no key on either side.
-        var (sources, targets) = (arrays.Rent<int>(links), arrays.Rent<int>(links));
-        workers.For(links, (_, start, end) =>
+        int[] sources, targets;
+        if (isDivided && links > (long)workers.Bounds.SweptLinks * rows && TakeByPasses(from, to, links, group, rows, workers, arrays) is { } rest) (sources, targets, links) = rest;
+        else
         {
-            for (var i = start; i < end; i++)
+            // A link that does not count has no key on either side.
+            (sources, targets) = (arrays.Rent<int>(links), arrays.Rent<int>(links));
+            workers.For(links, (_, start, end) =>
             {
-                var counts = (uint)from[i] < (uint)rows && (uint)to[i] < (uint)rows && from[i] != to[i];
-                (sources[i], targets[i]) = counts ? (from[i], to[i]) : (-1, -1);
-            }
-        });
+                for (var i = start; i < end; i++)
+                {
+                    var counts = (uint)from[i] < (uint)rows && (uint)to[i] < (uint)rows && from[i] != to[i];
+                    (sources[i], targets[i]) = counts ? (from[i], to[i]) : (-1, -1);
+                }
+            });
+        }
+
         var starts = arrays.Rent<int>(rows + 1);
         var graph = new Graph(rows, starts, null, Lists.Make(new ByColumn(sources, targets), links, rows, starts, arrays.Rent<int>, workers, arrays), null);
         if (isDivided)
@@ -240,6 +246,133 @@ static class Components
 
             return row;
         }
+    }
+
+    /// <summary>
+    /// Where links are many for each row, most rows tend to be in one group. This takes out the group of a row with many links before there are
+    /// lists, which take most of the time: it goes over all links, as they are, until the row leads to nothing more, and the same against their
+    /// direction. What has both marks is the group. A group has no links to rows with other marks, so few links are left, and only
+    /// these are returned. Gives nothing if the ways are long.
+    /// </summary>
+    static (int[] Sources, int[] Targets, int Links)? TakeByPasses(int[] from, int[] to, int links, int[] group, int rows, Workers workers, Arrays arrays)
+    {
+        const int Sampled = 1024, MostOverAll = 8, Most = 64;
+        Span<int> some = stackalloc int[Sampled];
+        for (var i = 0; i < Sampled; i++)
+        {
+            var mixed = (uint)i * 0x85EBCA6Bu;
+            mixed = (mixed ^ (mixed >> 13)) * 0xC2B2AE35u;
+            some[i] = from[(int)((ulong)(mixed ^ (mixed >> 16)) * (ulong)links >> 32)];
+        }
+
+        // The row that most links of the sample begin at.
+        some.Sort();
+        var (row, longest) = (-1, 0);
+        for (int i = 0, begin = 0; i < Sampled; i++)
+        {
+            if (some[i] != some[begin]) begin = i;
+            if ((uint)some[i] < (uint)rows && i - begin + 1 > longest) (row, longest) = (some[i], i - begin + 1);
+        }
+
+        if (row < 0) return null;
+        var words = (rows + 63) / 64;
+        var (after, before) = (arrays.Rent<long>(words), arrays.Rent<long>(words));
+        try
+        {
+            if (!Mark(from, to, after) || !Mark(to, from, before)) return null;
+            workers.For(rows, (_, start, end) =>
+            {
+                for (var i = start; i < end; i++)
+                    if (Has(after, i) && Has(before, i)) group[i] = row;
+            });
+
+            // Only links between rows with the same marks can be inside of a group.
+            bool IsLeft(int i) =>
+                from[i] is var a && to[i] is var b && (uint)a < (uint)rows && (uint)b < (uint)rows && a != b && Has(after, a) == Has(after, b) && Has(before, a) == Has(before, b) && !(Has(after, a) && Has(before, a));
+            var counts = new long[workers.PartsOf(links)];
+            workers.For(links, (part, start, end) =>
+            {
+                var count = 0L;
+                for (var i = start; i < end; i++) count += IsLeft(i) ? 1 : 0;
+                counts[part] = count;
+            });
+            var left = (int)Workers.Accumulate(counts);
+            var (sources, targets) = (arrays.Rent<int>(left), arrays.Rent<int>(left));
+            workers.For(links, (part, start, end) =>
+            {
+                var at = (int)counts[part];
+                for (var i = start; i < end; i++)
+                    if (IsLeft(i)) (sources[at], targets[at++]) = (from[i], to[i]);
+            });
+            return (sources, targets, left);
+        }
+        finally
+        {
+            arrays.Return(after);
+            arrays.Return(before);
+        }
+
+        static bool Has(long[] marks, int i) => (Volatile.Read(ref marks[i >> 6]) >> i & 1) != 0;
+
+        // Marks all that the row leads to, and says whether that is all. Once many rows have a mark, each core keeps the links whose end has none,
+        // and goes over only these from then on.
+        bool Mark(int[] heads, int[] tails, long[] marks)
+        {
+            Array.Clear(marks, 0, words);
+            marks[row >> 6] |= 1L << row;
+            List<int>[]? open = null;
+            var marked = 1L;
+            for (var pass = 0; pass < Most; pass++)
+            {
+                if (open is null && pass == MostOverAll) return false;
+                var found = new long[open?.Length ?? workers.PartsOf(links)];
+                if (open is null)
+                {
+                    var kept = 4 * marked >= rows ? new List<int>[found.Length] : null;
+                    workers.For(links, (part, start, end) =>
+                    {
+                        var (mine, count) = (kept is null ? null : new List<int>(), 0L);
+                        for (var i = start; i < end; i++)
+                        {
+                            var (a, b) = (heads[i], tails[i]);
+                            if ((uint)a >= (uint)rows || (uint)b >= (uint)rows || Has(marks, b)) continue;
+                            if (Has(marks, a)) count += Put(marks, b);
+                            else mine?.Add(i);
+                        }
+
+                        found[part] = count;
+                        if (kept is not null) kept[part] = mine!;
+                    });
+                    open = kept;
+                }
+                else
+                {
+                    var held = open;
+                    workers.Each(held.Length, part =>
+                    {
+                        var (mine, count, still) = (held[part], 0L, 0);
+                        for (var k = 0; k < mine.Count; k++)
+                        {
+                            var i = mine[k];
+                            if (Has(marks, tails[i])) continue;
+                            if (Has(marks, heads[i])) count += Put(marks, tails[i]);
+                            else mine[still++] = i;
+                        }
+
+                        mine.RemoveRange(still, mine.Count - still);
+                        found[part] = count;
+                    });
+                }
+
+                var sum = found.Sum();
+                if (sum == 0) return true;
+                marked += sum;
+            }
+
+            return false;
+        }
+
+        static long Put(long[] marks, int i) => (Interlocked.Or(ref marks[i >> 6], 1L << i) >> i & 1) == 0 ? 1 : 0;
     }
 
     /// <summary>
