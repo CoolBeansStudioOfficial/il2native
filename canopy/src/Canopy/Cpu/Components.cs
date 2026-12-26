@@ -122,10 +122,11 @@ static class Components
             }
 
             if (large is { } known)
+            {
+                var (ones, others, count) = (from, to, rows);
                 for (var i = 0; i < links; i++)
-                {
-                    if (!AreBoth(known, from[i], to[i])) JoinAlone(i);
-                }
+                    if (!AreBoth(known, ones[i], others[i], count)) JoinAlone(i);
+            }
             else
                 for (var i = 0; i < links; i++) JoinAlone(i);
 
@@ -157,11 +158,13 @@ static class Components
 
         workers.For(links, (_, start, end) =>
         {
-            if (large is { } known)
+            if (large is not null)
+            {
+                // What the loop reads is its own, not that of whoever made it: then it stays in registers.
+                var (known, ones, others, count) = (large, from, to, rows);
                 for (var i = start; i < end; i++)
-                {
-                    if (!AreBoth(known, from[i], to[i])) Join(i);
-                }
+                    if (!AreBoth(known, ones[i], others[i], count)) Join(i);
+            }
             else
                 for (var i = start; i < end; i++) Join(i);
         });
@@ -169,7 +172,7 @@ static class Components
         if (large is not null) arrays?.Return(large);
 
         // A row that is missing is in no group.
-        bool AreBoth(long[] known, int a, int b) => (uint)a < (uint)rows && (uint)b < (uint)rows && (known[a >> 6] >> a & known[b >> 6] >> b & 1) != 0;
+        static bool AreBoth(long[] known, int a, int b, int rows) => (uint)a < (uint)rows && (uint)b < (uint)rows && (known[a >> 6] >> a & known[b >> 6] >> b & 1) != 0;
 
         // A bit for each row of the group that most links of a sample begin in, or nothing if that is less than half of them. All rows know their first.
         // Rows without links say nothing: there may be as many as there are others.
