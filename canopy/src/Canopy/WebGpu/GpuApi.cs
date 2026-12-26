@@ -32,6 +32,9 @@ abstract class GpuApi : IDisposable
     /// <summary>Whether it can sort by a digit in one pass: subgroups and enough workgroup memory.</summary>
     public virtual bool SweepsDigits => false;
 
+    /// <summary>Whether the adapter says that it shares the processor's memory. Browsers do not say.</summary>
+    public virtual bool IsIntegrated => false;
+
     public abstract bool HasTimestamps { get; }
 
     /// <summary>What tells this card and its driver from others, if answers about them may be kept.</summary>
