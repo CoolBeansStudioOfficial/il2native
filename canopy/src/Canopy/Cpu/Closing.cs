@@ -11,9 +11,8 @@ namespace Canopy.Cpu;
 static class Closing
 {
     /// <summary>
-    /// The least links, links for each place, and facts that there could be, for which rows of bits are taken. A graph with several links for each place leads from
-    /// most places to most, so it has about as many facts as there are starts times places, each of which takes far more than a bit. With fewer links the
-    /// facts stay few.
+    /// The least links for each place for which rows of bits are taken: with fewer the facts stay few. Whether there could be facts enough is told by the
+    /// parts that the links join, see <see cref="Parts"/>.
     /// </summary>
     public const int LinksForPlace = 2;
 
@@ -116,6 +115,43 @@ static class Closing
         return false;
     }
 
+    /// <summary>
+    /// Which part each place and then each start is in: what is joined by links, or by facts found before, is in one part, named by one of them. No
+    /// fact leads out of a part, so a closure has at most as many facts as the starts of each part times its places, all added. That is exact where
+    /// each place of a part is reached by each of its starts, as in clusters and dense graphs, twice too much for a long chain, and far too much
+    /// where many starts each reach little of one large part.
+    /// </summary>
+    static (int[] Part, long Facts) Parts(int[] from, int[] to, int links, int[] starts, int[] moved, int before, int places, int startCount)
+    {
+        var part = new int[places + startCount];
+        for (var i = 0; i < part.Length; i++) part[i] = i;
+        for (var i = 0; i < links; i++) Join(from[i], to[i]);
+        for (var i = 0; i < before; i++) Join(places + starts[i], moved[i]);
+        var (placesOf, startsOf) = (new int[part.Length], new int[part.Length]);
+        for (var i = 0; i < part.Length; i++)
+        {
+            part[i] = Root(i);
+            (i < places ? placesOf : startsOf)[part[i]]++;
+        }
+
+        var facts = 0L;
+        for (var i = 0; i < part.Length; i++) facts += (long)placesOf[i] * startsOf[i];
+        return (part, facts);
+
+        // Each root is the least of its part, and whoever looks for it halves the way there.
+        int Root(int of)
+        {
+            while (part[of] != of) of = part[of] = part[part[of]];
+            return of;
+        }
+
+        void Join(int one, int other)
+        {
+            var (a, b) = (Root(one), Root(other));
+            if (a != b) part[Math.Max(a, b)] = Math.Min(a, b);
+        }
+    }
+
     /// <summary>The nodes that each node needs.</summary>
     static (int[] Starts, int[] Members) Lists(int[] node, int[] needed, int count, int nodes)
     {
@@ -141,11 +177,17 @@ static class Closing
         var (starts, startNumbers) = Number([(kept, before)], keptSign, workers);
         var (places, numbers) = Number([(from, links), (to, links), (moved, before)], movedSign, workers);
         var (startCount, placeCount) = (starts.Length, places.Length);
-        if (links < (long)LinksForPlace * placeCount || (long)startCount * placeCount < workers.Bounds.CloseFacts) return null;
+        if (links < (long)LinksForPlace * placeCount) return null;
+        var (fromPlaces, toPlaces, movedPlaces) = (numbers[0], numbers[1], numbers[2]);
+        var (_, facts) = Parts(fromPlaces, toPlaces, links, startNumbers[0], movedPlaces, before, placeCount, startCount);
+        if (facts < workers.Bounds.CloseFacts) return null;
+
+        // Rows of bits cost a word for every 64 bits of a row and every link. The rounds cost each fact.
+        var each = ((long)(isKeptFirst ? placeCount : startCount) + 63) / 64;
+        if ((double)each * (links + (isKeptFirst ? before : 0)) >= (double)workers.Bounds.ClosePrice * facts) return null;
 
         // Each start has a row of bits at least, if not one of its own then in the node of a place, so this is told before nodes are found.
         if (((long)(isKeptFirst ? placeCount : startCount) + 63) / 64 * (isKeptFirst ? startCount : 1) > Math.Min(MostWords, memory / 64)) return null;
-        var (fromPlaces, toPlaces, movedPlaces) = (numbers[0], numbers[1], numbers[2]);
 
         // Places that lead to each other are one node.
         var group = new int[placeCount];
