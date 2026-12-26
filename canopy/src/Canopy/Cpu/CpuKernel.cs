@@ -238,8 +238,8 @@ public sealed class CpuRows
     /// <summary>The most parts that rows are put apart into: more places than these are more than a core's write buffers take.</summary>
     const int MostApart = 64;
 
-    /// <summary>The fewest rows of the sample by which keys are counted, and one row in how many it has where there are many.</summary>
-    const int Sampled = 2048, SampledShare = 128;
+    /// <summary>How many times the square root of the rows the sample has by which keys are counted.</summary>
+    const int PairsAtBorder = 8;
 
     /// <summary>
     /// Where several cores have folded rows, a key may be among those of each, and where a core has stopped folding, among its rows as often as a
@@ -263,7 +263,7 @@ public sealed class CpuRows
         long keys = rows;
         if (isStopped)
         {
-            keys = CountKeys(full, begins, folds);
+            keys = CountKeys(full, begins, folds, workers);
             if (2 * keys > rows) return parts;
         }
 
@@ -378,42 +378,50 @@ public sealed class CpuRows
     }
 
     /// <summary>
-    /// How many keys there may be among the rows of all parts, by how many of a sample are seen once and twice (Chao, 1984). One row of each
-    /// stretch is taken, at a place in it as if by chance, so that no cycle in the keys falls in step with the sample. Keys that come unevenly
-    /// often are more than this says.
+    /// How many keys there may be among the rows of all parts, by how many of a sample are seen once and twice (Chao, 1984). Of s rows of one
+    /// of g keys alike about s * s / 2g pairs meet, so at the border of rows / 2 keys a sample of <see cref="PairsAtBorder"/> times the
+    /// square root of the rows meets the square of that many pairs, whatever the rows are: enough to tell which side of it the keys are, and
+    /// a share of the rows that vanishes as they grow. One row of each stretch is taken, at a place in it as if by chance, so that no cycle in
+    /// the keys falls in step with the sample. Keys that come unevenly often are more than this says.
     /// </summary>
-    static long CountKeys(CpuRows[] full, int[] begins, int folds)
+    static long CountKeys(CpuRows[] full, int[] begins, int folds, Workers workers)
     {
         var rows = begins[^1];
-        var sampled = Math.Min(rows, Math.Max(Sampled, rows / SampledShare));
-        var taken = new int[sampled];
-        for (var i = 0; i < sampled; i++)
+        var sampled = (int)Math.Min(rows, PairsAtBorder * (long)Math.Ceiling(Math.Sqrt(rows)));
+        var (arrays, kinds) = (full[0].arrays, full[0].kinds);
+        var taken = arrays?.Rent<int>(sampled) ?? new int[sampled];
+        var cores = workers.Count;
+        workers.Each(cores, core =>
         {
-            var (from, to) = (Workers.FirstOf(i, sampled, rows), Workers.FirstOf(i + 1, sampled, rows));
-            var mixed = (uint)i * 0x85EBCA6Bu;
-            mixed = (mixed ^ (mixed >> 13)) * 0xC2B2AE35u;
-            taken[i] = from + (int)((ulong)(mixed ^ (mixed >> 16)) * (ulong)(to - from) >> 32);
-        }
-
-        var kinds = full[0].kinds;
+            for (var i = Workers.FirstOf(core, cores, sampled); i < Workers.FirstOf(core + 1, cores, sampled); i++)
+            {
+                var (from, to) = (Workers.FirstOf(i, sampled, rows), Workers.FirstOf(i + 1, sampled, rows));
+                var mixed = (uint)i * 0x85EBCA6Bu;
+                mixed = (mixed ^ (mixed >> 13)) * 0xC2B2AE35u;
+                taken[i] = from + (int)((ulong)(mixed ^ (mixed >> 16)) * (ulong)(to - from) >> 32);
+            }
+        });
         var columns = new Array[kinds.Length];
         for (var c = 0; c < kinds.Length; c++) columns[c] = kinds[c] == 'w' ? Taken<long>(c) : Taken<int>(c);
-        var arrays = full[0].arrays;
         var counted = new long[1];
         new CpuRows(kinds, columns, arrays) { Folds = folds }.Choose(new Counting(sampled, counted));
         foreach (var column in columns) arrays?.Return(column);
+        arrays?.Return(taken);
         return counted[0];
 
         T[] Taken<T>(int column) where T : unmanaged
         {
-            var into = full[0].arrays?.Rent<T>(sampled) ?? new T[sampled];
-            var chunk = 0;
-            for (var i = 0; i < sampled; i++)
+            var into = arrays?.Rent<T>(sampled) ?? new T[sampled];
+            workers.Each(cores, core =>
             {
-                while (taken[i] >= begins[chunk + 1]) chunk++;
-                into[i] = ((T[])full[chunk].Columns[column])[taken[i] - begins[chunk]];
-            }
-
+                // The places rise, so each core goes over the parts once.
+                var chunk = 0;
+                for (var i = Workers.FirstOf(core, cores, sampled); i < Workers.FirstOf(core + 1, cores, sampled); i++)
+                {
+                    while (taken[i] >= begins[chunk + 1]) chunk++;
+                    into[i] = ((T[])full[chunk].Columns[column])[taken[i] - begins[chunk]];
+                }
+            });
             return into;
         }
     }
@@ -423,9 +431,10 @@ public sealed class CpuRows
         public void Run<TKey, TValue>(CpuRows all, TKey key, TValue value) where TKey : struct, IFoldedKey where TValue : struct, IFoldedValue
         {
             var length = (int)BitOperations.RoundUpToPowerOf2((uint)(2 * rows));
-            var table = new int[length];
-            Array.Fill(table, -1);
-            var times = new int[rows];
+            var table = all.arrays?.Rent<int>(length) ?? new int[length];
+            Array.Fill(table, -1, 0, length);
+            var times = all.arrays?.Rent<int>(rows) ?? new int[rows];
+            Array.Clear(times, 0, rows);
             var (last, different) = (length - 1, 0);
             for (var i = 0; i < rows; i++)
             {
@@ -438,13 +447,15 @@ public sealed class CpuRows
             }
 
             var (once, twice) = (0L, 0L);
-            foreach (var count in times)
+            for (var i = 0; i < rows; i++)
             {
-                if (count == 1) once++;
-                else if (count == 2) twice++;
+                if (times[i] == 1) once++;
+                else if (times[i] == 2) twice++;
             }
 
             keys[0] = different + once * once / (2 * twice + 1);
+            all.arrays?.Return(table);
+            all.arrays?.Return(times);
         }
     }
 
