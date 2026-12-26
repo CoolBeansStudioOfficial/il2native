@@ -281,7 +281,7 @@ sealed class ProgramReader
             reader.Pipelines = [.. pipelines.Index().Where(p => !silent.Contains(p.Index)).Select(p => new PipelineSource(p.Item.Symbol, new(
                 Names.Of(p.Item.Symbol), p.Item.Inputs!.ToSeq(), p.Item.Outputs!.ToSeq(), Contents(p.Index, [.. p.Item.Stages.Select(s => plans[s]!)]), Seq<Tiling>.Empty)))];
 
-            Library Contents(int? pipeline, IReadOnlyList<Stage> all) => Knowledge.Of(SetChoices.Resolved(model.Contents(all, usedTypes[pipeline ?? -1], usedTables[pipeline ?? -1], usedFunctions[pipeline ?? -1])), []);
+            Library Contents(int? pipeline, IReadOnlyList<Stage> all) => Knowledge.Of(LongChoices.Shallow(SetChoices.Resolved(model.Contents(all, usedTypes[pipeline ?? -1], usedTables[pipeline ?? -1], usedFunctions[pipeline ?? -1]))), []);
 
             PlanStep StepOf(IGrouping<Ref<HeldRule>, RuleInStage> step)
             {

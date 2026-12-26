@@ -43,7 +43,7 @@ public sealed class CanopyAnalyzer : DiagnosticAnalyzer
 
         public IReadOnlyList<Diagnostic> Read(CancellationToken cancel)
         {
-            lock (turn) return problems ??= SharedReading.Find(compilation) ?? ProgramReader.Read(compilation, cancel).Problems;
+            lock (turn) return problems ??= SharedReading.Find(compilation) ?? RoomForDepth.Run(() => ProgramReader.Read(compilation, cancel)).Problems;
         }
     }
 }
