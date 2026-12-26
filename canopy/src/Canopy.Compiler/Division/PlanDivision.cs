@@ -113,6 +113,9 @@ sealed class PlanDivision
     /// <summary>For a step that is a repeat: the closure that it is.</summary>
     /// <summary>The form as which the back end of a partition makes a kernel of a form.</summary>
     public IReadOnlyDictionary<(int Partition, KernelForm Form), KernelForm> MadeAs { get; } = new Dictionary<(int, KernelForm), KernelForm>();
+    /// <summary>What the back end of each partition does another way than the others.</summary>
+    public IReadOnlyDictionary<int, BackEnd> BackEnds { get; } = new Dictionary<int, BackEnd>();
+
     /// <summary>The commands that are part of the flow of their repeat.</summary>
     public IReadOnlySet<(int Partition, Time At)> InFlows { get; } = new HashSet<(int, Time)>();
 
@@ -420,6 +423,7 @@ sealed class PlanDivision
         Closures = output.Closure.ToDictionary(x => (x.In.Index, x.Step));
         MadeAs = output.MadeAs.ToDictionary(m => (m.In.Index, m.Form), m => m.As);
         FoldPasses = output.FoldPass.OrderBy(p => p.Number).ToLookup(p => p.In.Index);
+        BackEnds = output.BackEnd.ToDictionary(b => b.In.Index);
         InFlows = output.IsInItsFlow.Select(f => (f.In.Index, f.At)).ToHashSet();
         Begun = output.BegunAt.Select(b => (b.In.Index, b.Step, tables.Tables[b.Table.Index].Name)).ToHashSet();
         Walks = output.Walks.ToDictionary(w => (w.In.Index, w.Body), w => w.Next);
