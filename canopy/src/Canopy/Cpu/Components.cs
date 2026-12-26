@@ -99,8 +99,8 @@ static class Components
     /// Union Algorithms", 1984). No core waits for another. Where links are many for each row, some of them spread over all go first. After them most
     /// rows know the first of their group, so for most of the other links both ends know the same one, which one look at each end says (Sutton,
     /// Ben-Nun and Barak, "Optimizing Parallel Graph Connectivity Computation via Subgraph Sampling", 2018, who take some of each row's links).
-    /// Where half of the rows or more are in one group by then, a bit for each row says so. The bits of a million rows are in a core's own cache, what
-    /// each row knows is not, and a link between two such rows is done with that.
+    /// Where half of the links or more begin in one group by then, a bit for each row says whether it is in that. The bits of a million rows are in a
+    /// core's own cache, what each row knows is not, and a link between two such rows is done with that.
     /// </summary>
     public static void Unite(int[] from, int[] to, int links, int[] group, int rows, Workers workers, Arrays? arrays = null)
     {
@@ -171,7 +171,8 @@ static class Components
         // A row that is missing is in no group.
         bool AreBoth(long[] known, int a, int b) => (uint)a < (uint)rows && (uint)b < (uint)rows && (known[a >> 6] >> a & known[b >> 6] >> b & 1) != 0;
 
-        // A bit for each row of the group that most rows of a sample are in, or nothing if that is less than half of them. All rows know their first.
+        // A bit for each row of the group that most links of a sample begin in, or nothing if that is less than half of them. All rows know their first.
+        // Rows without links say nothing: there may be as many as there are others.
         long[]? Largest()
         {
             const int Sampled = 1024;
@@ -180,13 +181,13 @@ static class Components
             {
                 var mixed = (uint)i * 0x85EBCA6Bu;
                 mixed = (mixed ^ (mixed >> 13)) * 0xC2B2AE35u;
-                firsts[i] = group[(int)((ulong)(mixed ^ (mixed >> 16)) * (ulong)rows >> 32)];
+                firsts[i] = from[(int)((ulong)(mixed ^ (mixed >> 16)) * (ulong)links >> 32)] is var row && (uint)row < (uint)rows ? group[row] : -1;
             }
 
             // In their order, one that at least half of them are is in the middle.
             firsts.Sort();
             var middle = firsts[Sampled / 2];
-            if (2 * firsts.Count(middle) < Sampled) return null;
+            if (middle < 0 || 2 * firsts.Count(middle) < Sampled) return null;
             var words = (rows + 63) / 64;
             var bits = arrays?.Rent<long>(words) ?? new long[words];
             workers.For(words, (_, start, end) =>
@@ -249,62 +250,109 @@ static class Components
     }
 
     /// <summary>
-    /// Where links are many for each row, most rows tend to be in one group. This takes out the group of a row with many links before there are
-    /// lists, which take most of the time: it goes over all links, as they are, until the row leads to nothing more, and the same against their
-    /// direction. What has both marks is the group. A group has no links to rows with other marks, so few links are left, and only
-    /// these are returned. Gives nothing if the ways are long.
+    /// Where links are many for each row, most of them tend to be in one group. This takes out the group of a row with many links before there are
+    /// lists, which take most of the time: it goes over all links, as they are, until the row leads to nothing more and nothing more leads to it.
+    /// What has both marks is the group. No other group has links to it and from it, and none has rows with different marks, so few links are
+    /// left, and only these are returned. Gives nothing if the ways are long or if the group of that row is a small one.
     /// </summary>
     static (int[] Sources, int[] Targets, int Links)? TakeByPasses(int[] from, int[] to, int links, int[] group, int rows, Workers workers, Arrays arrays)
     {
-        const int Sampled = 1024, MostOverAll = 8, Most = 64;
-        Span<int> some = stackalloc int[Sampled];
+        const int Sampled = 1024, MostPasses = 6, FewOf = 8, MostAfter = 64;
+        var sample = new int[Sampled];
         for (var i = 0; i < Sampled; i++)
         {
             var mixed = (uint)i * 0x85EBCA6Bu;
             mixed = (mixed ^ (mixed >> 13)) * 0xC2B2AE35u;
-            some[i] = from[(int)((ulong)(mixed ^ (mixed >> 16)) * (ulong)links >> 32)];
+            sample[i] = (int)((ulong)(mixed ^ (mixed >> 16)) * (ulong)links >> 32);
         }
 
         // The row that most links of the sample begin at.
-        some.Sort();
+        int[] heads = [.. sample.Select(i => from[i]).Order()];
         var (row, longest) = (-1, 0);
         for (int i = 0, begin = 0; i < Sampled; i++)
         {
-            if (some[i] != some[begin]) begin = i;
-            if ((uint)some[i] < (uint)rows && i - begin + 1 > longest) (row, longest) = (some[i], i - begin + 1);
+            if (heads[i] != heads[begin]) begin = i;
+            if ((uint)heads[i] < (uint)rows && i - begin + 1 > longest) (row, longest) = (heads[i], i - begin + 1);
         }
 
         if (row < 0) return null;
         var words = (rows + 63) / 64;
         var (after, before) = (arrays.Rent<long>(words), arrays.Rent<long>(words));
+        Array.Clear(after, 0, words);
+        Array.Clear(before, 0, words);
+        after[row >> 6] = before[row >> 6] = 1L << row;
         try
         {
-            if (!Mark(from, to, after) || !Mark(to, from, before)) return null;
+            // The links whose further end has no mark, once these are few: from then on each core goes only over its own.
+            List<int>[]? openAfter = null, openBefore = null;
+            for (var pass = 0; openAfter is null || openBefore is null; pass++)
+            {
+                if (pass == MostPasses) return null;
+                var parts = workers.PartsOf(links);
+                var (found, keptAfter, keptBefore) = (new long[parts], openAfter is null && IsFew(after, to) ? new List<int>[parts] : null, openBefore is null && IsFew(before, from) ? new List<int>[parts] : null);
+                var (goesAfter, goesBefore) = (openAfter is null, openBefore is null);
+                workers.For(links, (part, start, end) =>
+                {
+                    var (sources, targets, ahead, behind, count) = (from, to, after, before, 0L);
+                    var (leftAfter, leftBefore) = (keptAfter is null ? null : new List<int>(), keptBefore is null ? null : new List<int>());
+                    for (var i = start; i < end; i++)
+                    {
+                        var (a, b) = (sources[i], targets[i]);
+                        if ((uint)a >= (uint)rows || (uint)b >= (uint)rows) continue;
+                        if (goesAfter && !Has(ahead, b))
+                        {
+                            if (Has(ahead, a)) count += Put(ahead, b);
+                            else leftAfter?.Add(i);
+                        }
+
+                        if (goesBefore && !Has(behind, a))
+                        {
+                            if (Has(behind, b)) count += Put(behind, a);
+                            else leftBefore?.Add(i);
+                        }
+                    }
+
+                    found[part] = count;
+                    if (keptAfter is not null) keptAfter[part] = leftAfter!;
+                    if (keptBefore is not null) keptBefore[part] = leftBefore!;
+                });
+                openAfter ??= keptAfter;
+                openBefore ??= keptBefore;
+
+                // Nothing more is found while many links lead to rows without a mark: the row is not in the group that most are in.
+                if ((openAfter is null || openBefore is null) && found.Sum() < rows / 64) return null;
+            }
+
+            if (!Finish(openAfter, from, to, after) || !Finish(openBefore, to, from, before)) return null;
+
+            // From here on a bit of the one says whether a row is in the group.
+            var taken = arrays.Rent<long>(words);
+            for (var w = 0; w < words; w++) taken[w] = after[w] & before[w];
             workers.For(rows, (_, start, end) =>
             {
                 for (var i = start; i < end; i++)
-                    if (Has(after, i) && Has(before, i)) group[i] = row;
+                    if (Has(taken, i)) group[i] = row;
             });
 
             // Only links between rows with the same marks can be inside of a group.
-            bool IsLeft(int i) =>
-                from[i] is var a && to[i] is var b && (uint)a < (uint)rows && (uint)b < (uint)rows && a != b && Has(after, a) == Has(after, b) && Has(before, a) == Has(before, b) && !(Has(after, a) && Has(before, a));
-            var counts = new long[workers.PartsOf(links)];
+            var left = new List<int>[workers.PartsOf(links)];
             workers.For(links, (part, start, end) =>
             {
-                var count = 0L;
-                for (var i = start; i < end; i++) count += IsLeft(i) ? 1 : 0;
-                counts[part] = count;
-            });
-            var left = (int)Workers.Accumulate(counts);
-            var (sources, targets) = (arrays.Rent<int>(left), arrays.Rent<int>(left));
-            workers.For(links, (part, start, end) =>
-            {
-                var at = (int)counts[part];
+                var (sources, targets, gone, mine) = (from, to, taken, left[part] = []);
                 for (var i = start; i < end; i++)
-                    if (IsLeft(i)) (sources[at], targets[at++]) = (from[i], to[i]);
+                {
+                    var (a, b) = (sources[i], targets[i]);
+                    if ((uint)a >= (uint)rows || (uint)b >= (uint)rows || Has(gone, a) || Has(gone, b)) continue;
+                    if (a != b && Has(after, a) == Has(after, b) && Has(before, a) == Has(before, b)) mine.Add(i);
+                }
             });
-            return (sources, targets, left);
+            arrays.Return(taken);
+            var count = left.Sum(l => l.Count);
+            var (restFrom, restTo, at) = (arrays.Rent<int>(count), arrays.Rent<int>(count), 0);
+            foreach (var part in left)
+                foreach (var i in part)
+                    (restFrom[at], restTo[at++]) = (from[i], to[i]);
+            return (restFrom, restTo, count);
         }
         finally
         {
@@ -314,65 +362,36 @@ static class Components
 
         static bool Has(long[] marks, int i) => (Volatile.Read(ref marks[i >> 6]) >> i & 1) != 0;
 
-        // Marks all that the row leads to, and says whether that is all. Once many rows have a mark, each core keeps the links whose end has none,
-        // and goes over only these from then on.
-        bool Mark(int[] heads, int[] tails, long[] marks)
+        static long Put(long[] marks, int i) => (Interlocked.Or(ref marks[i >> 6], 1L << i) >> i & 1) == 0 ? 1 : 0;
+
+        // Whether of the links of the sample no more than one in so many lead to a row without a mark.
+        bool IsFew(long[] marks, int[] tails) => FewOf * sample.Count(i => (uint)tails[i] < (uint)rows && !Has(marks, tails[i])) <= Sampled;
+
+        // Goes on over the links that are left until nothing more is found, and says whether it came to that.
+        bool Finish(List<int>[] open, int[] ones, int[] others, long[] marks)
         {
-            Array.Clear(marks, 0, words);
-            marks[row >> 6] |= 1L << row;
-            List<int>[]? open = null;
-            var marked = 1L;
-            for (var pass = 0; pass < Most; pass++)
+            for (var pass = 0; pass < MostAfter; pass++)
             {
-                if (open is null && pass == MostOverAll) return false;
-                var found = new long[open?.Length ?? workers.PartsOf(links)];
-                if (open is null)
+                var found = new long[open.Length];
+                workers.Each(open.Length, part =>
                 {
-                    var kept = 4 * marked >= rows ? new List<int>[found.Length] : null;
-                    workers.For(links, (part, start, end) =>
+                    var (mine, count, still) = (open[part], 0L, 0);
+                    for (var k = 0; k < mine.Count; k++)
                     {
-                        var (mine, count) = (kept is null ? null : new List<int>(), 0L);
-                        for (var i = start; i < end; i++)
-                        {
-                            var (a, b) = (heads[i], tails[i]);
-                            if ((uint)a >= (uint)rows || (uint)b >= (uint)rows || Has(marks, b)) continue;
-                            if (Has(marks, a)) count += Put(marks, b);
-                            else mine?.Add(i);
-                        }
+                        var i = mine[k];
+                        if (Has(marks, others[i])) continue;
+                        if (Has(marks, ones[i])) count += Put(marks, others[i]);
+                        else mine[still++] = i;
+                    }
 
-                        found[part] = count;
-                        if (kept is not null) kept[part] = mine!;
-                    });
-                    open = kept;
-                }
-                else
-                {
-                    var held = open;
-                    workers.Each(held.Length, part =>
-                    {
-                        var (mine, count, still) = (held[part], 0L, 0);
-                        for (var k = 0; k < mine.Count; k++)
-                        {
-                            var i = mine[k];
-                            if (Has(marks, tails[i])) continue;
-                            if (Has(marks, heads[i])) count += Put(marks, tails[i]);
-                            else mine[still++] = i;
-                        }
-
-                        mine.RemoveRange(still, mine.Count - still);
-                        found[part] = count;
-                    });
-                }
-
-                var sum = found.Sum();
-                if (sum == 0) return true;
-                marked += sum;
+                    mine.RemoveRange(still, mine.Count - still);
+                    found[part] = count;
+                });
+                if (found.Sum() == 0) return true;
             }
 
             return false;
         }
-
-        static long Put(long[] marks, int i) => (Interlocked.Or(ref marks[i >> 6], 1L << i) >> i & 1) == 0 ? 1 : 0;
     }
 
     /// <summary>
