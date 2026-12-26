@@ -656,7 +656,7 @@ static class WgslLibrary
         // Which owner a row belongs to, among rows of which the column says where each owner's begin, with their number after the last: the last
         // owner that does not begin after the row. An invocation's rows rise, so it goes on from where it was, in steps that double, and then
         // halves them (Bentley and Yao, "An almost optimal algorithm for unbounded searching", 1976).
-        Reading(LibraryPart.OwnerAt, read => $$"""
+        Reading(LibraryPart.OwnerOf, read => $$"""
             var<private> owner_at: u32;
             fn owner_of(column: u32, entries: u32, row: u32) -> u32 {
                 let owners = entries - 1u;

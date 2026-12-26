@@ -51,34 +51,8 @@ static class PipelineWriter
 
         var parts = input.PipeLine.AddRange(
             [.. Enum.GetValues<PipeLineKind>().SelectMany(line => Enum.GetValues<StepPart>().Where(p => p == StepPart.Begin || line == PipeLineKind.Step).Select(part => new PipeLine(line, part)))]);
-        // The lines of all kernels are found together.
-        var bodies = new Bodies();
-        var plans = program.Pipelines.Select(p =>
-        {
-            Pipeline? forCards = null;
-            var solved = isMerged ? Solving.Solver.Solve(p.Plan, out forCards) : null;
-            return (p.Plan, Solved: solved, ForCards: hasCards ? forCards : null, Depth: DepthOf(p));
-        }).ToList();
-        var byRules = new PlanDivision(
-            [.. plans.SelectMany(p => new[] { (p.Plan, false), (p.Solved!, true), (p.ForCards!, true) }.Where(one => one.Item1 is not null))], isMerged, hasCards);
-        var divisions = plans.ConvertAll(p => (
-            Parts: ScheduleWriter.Divide(p.Plan, bodies, byRules, isMerged, hasCards, p.Depth), Solved: p.Solved is { } solved ? ScheduleWriter.Divide(solved, bodies, byRules, isMerged, hasCards, p.Depth, p.ForCards) with { Unsolved = p.Plan } : null));
-        bodies.Lower();
         var schedules = new ScheduleWriter(input, tables);
-        foreach (var (at, (pipeline, divided)) in program.Pipelines.Zip(divisions).Index())
-        {
-            var plan = pipeline.Plan;
-            var steps = plan.Contents.Stages.SelectMany(s => s.Steps).Select(step => new StepOf(
-                step is Repeat,
-                input.RuleOf.AddRange([.. Model.RulesOf(step).Select(r => new RuleOf(tables.NameOf(r.Name), r.Output is Emit emit ? tables.TableOf(emit.Fact) : null))]),
-                Uses(step is Repeat repeat ? repeat.Grows : []))).ToArray();
-            var depth = DepthOf(pipeline);
-            input.Pipe.Add(new(
-                tables.Bytes(pipeline.Namespace), tables.Bytes(pipeline.Name),
-                Uses(plan.Inputs), Uses(plan.Outputs), input.StepOf.AddRange(steps), tables.Bytes(PackedText.Pack(PlanText.Write(plan))),
-                schedules.Add(divided.Parts, "ParallelParts", depth), divided.Solved is { } solved ? schedules.Add(solved, "SolvedParts", depth) : null, parts));
-            Report(at, (divided.Solved ?? divided.Parts).Plan);
-        }
+        foreach (var (at, pipeline) in program.Pipelines.Index()) Add(at, pipeline);
 
         var result = OwnRules.Finish(options => ProgramWriting.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
@@ -87,6 +61,25 @@ static class PipelineWriter
             .. Files(classes.Select(c => $"{c.Name}.Rules.g.cs"), output.Rules, output.RuleCodeSize.Select(s => s.Bytes)).Zip(classes, Exactly),
             .. Files(program.Pipelines.Select(p => $"{p.Plan.Name}.Pipeline.g.cs"), output.Pipelines, output.PipeCodeSize.Select(s => s.Bytes)),
         ];
+
+        void Add(int at, DeclaredPipeline pipeline)
+        {
+            var plan = pipeline.Plan;
+            var depth = DepthOf(pipeline);
+            Pipeline? forCards = null;
+            var solved = isMerged ? Solving.Solver.Solve(plan, out forCards) : null;
+            var unsolved = Divided(plan, null, false, isMerged, hasCards, depth);
+            var solution = solved is null ? null : Divided(solved, hasCards ? forCards : null, true, isMerged, hasCards, depth) with { Unsolved = plan };
+            var steps = plan.Contents.Stages.SelectMany(s => s.Steps).Select(step => new StepOf(
+                step is Repeat,
+                input.RuleOf.AddRange([.. Model.RulesOf(step).Select(r => new RuleOf(tables.NameOf(r.Name), r.Output is Emit emit ? tables.TableOf(emit.Fact) : null))]),
+                Uses(step is Repeat repeat ? repeat.Grows : []))).ToArray();
+            input.Pipe.Add(new(
+                tables.Bytes(pipeline.Namespace), tables.Bytes(pipeline.Name),
+                Uses(plan.Inputs), Uses(plan.Outputs), input.StepOf.AddRange(steps), tables.Bytes(PackedText.Pack(PlanText.Write(plan))),
+                schedules.Add(unsolved, "ParallelParts", depth), solution is null ? null : schedules.Add(solution, "SolvedParts", depth), parts));
+            Report(at, (solution ?? unsolved).Plan);
+        }
 
         Range<TableUse> Uses(IEnumerable<string> names) => input.TableUse.AddRange([.. names.Select(n => new TableUse(tables.TableOf(n)))]);
 
@@ -105,6 +98,29 @@ static class PipelineWriter
                     report(at, Problems.OverBudget, [name, $"{target}: {kernels} kernels of {size} characters, and the budget is {budget.Kernels} of {budget.Size}"]);
             schedules.Sizes.Clear();
         }
+    }
+
+    /// <summary>
+    /// Divides one plan, finds the lines of its kernels and writes them. Nothing of another plan is there meanwhile, so what is written
+    /// for a pipeline depends on nothing but itself, and all that dividing takes is gone before the next plan.
+    /// </summary>
+    /// <param name="forCards">What graphics cards run, where it is another solution than <paramref name="plan"/>.</param>
+    static ScheduleWriter.Divisions Divided(Pipeline plan, Pipeline? forCards, bool isSolved, bool isMerged, bool hasCards, int depth)
+    {
+        var bodies = new Bodies();
+        var divided = Dividing(plan, forCards, isSolved, isMerged, hasCards, depth, bodies);
+        bodies.Lower();
+        var (cpu, webGpu, cuda) = (divided.Cpu(), divided.WebGpu(), divided.Cuda());
+        return divided with { Cpu = () => cpu, WebGpu = () => webGpu, Cuda = () => cuda };
+    }
+
+    /// <summary>Asks the rules how to divide a plan, and records its kernels. What the rules said is not needed after.</summary>
+    static ScheduleWriter.Divisions Dividing(Pipeline plan, Pipeline? forCards, bool isSolved, bool isMerged, bool hasCards, int depth, Bodies bodies)
+    {
+        List<(Pipeline Plan, bool IsSolved)> plans = [(plan, isSolved)];
+        if (forCards is not null) plans.Add((forCards, true));
+        var byRules = new PlanDivision(plans, isMerged, hasCards);
+        return ScheduleWriter.Divide(plan, bodies, byRules, isMerged, hasCards, depth, forCards);
     }
 
     /// <summary>How deep everything is that is in the class of a pipeline.</summary>

@@ -350,6 +350,7 @@ public static class Lining
         Act.Named => OperandForm.Said,
         Act.Row => IsVectors(line) ? OperandForm.Rows : OperandForm.Row,
         Act.Member => OperandForm.Member,
+        Act.Walked => OperandForm.Walked,
         Act.Item => isOwn ? OperandForm.Text : step.Is.B == 1 ? OperandForm.Part : OperandForm.Item,
         _ => OperandForm.Text,
     };

@@ -10,7 +10,7 @@ namespace Canopy.Compiler.Division;
 /// </summary>
 sealed partial class Divider
 {
-    readonly PlanDivision divided;
+    PlanDivision divided;
 
     /// <summary>The numbers of columns and of row counts that rules named.</summary>
     readonly Dictionary<Label, int> named = [];

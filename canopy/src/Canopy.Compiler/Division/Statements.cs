@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Rules;
 
@@ -6,6 +7,9 @@ namespace Canopy.Compiler.Division;
 /// <summary>The statements of a row function as tables, and what rules find for them: see <see cref="StatementLowering"/>.</summary>
 sealed class Statements
 {
+    /// <summary>A function is written once for each back end and plan that calls it, and the rules say the same of it each time.</summary>
+    static readonly ConditionalWeakTable<Function, Statements> known = new();
+
     readonly Dictionary<int, Treatment> treated = [];
     readonly HashSet<Statement> ending = [];
 
@@ -16,7 +20,9 @@ sealed class Statements
 
     public bool EndsBody(Statement statement) => ending.Contains(statement);
 
-    public static Statements Of(Function function)
+    public static Statements Of(Function function) => known.GetValue(function, Find);
+
+    static Statements Find(Function function)
     {
         var input = new StatementLowering.Input();
         var parameters = function.Parameters.Select(p => p.Id).ToHashSet();

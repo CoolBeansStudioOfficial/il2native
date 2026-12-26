@@ -340,7 +340,7 @@ static class WgslFrames
             }
         }
         §for task§
-        fn do§task§(i: i32, place: u32) {
+        fn do§task§(i: i32, place: u32, row: u32) {
             §names§
             §sizes§
             §lines§
@@ -366,7 +366,7 @@ static class WgslFrames
                             §if marks§
                             chase(§to§u, §if itself§row§else§atomicLoad(&heap[§place members§ + place])§end§);
                             §else§
-                            do§to§(bitcast<i32>(§if itself§row§else§atomicLoad(&heap[§place members§ + place])§end§), place);
+                            do§to§(bitcast<i32>(§if itself§row§else§atomicLoad(&heap[§place members§ + place])§end§), place, row);
                             §end§
                             return;
                         }

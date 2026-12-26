@@ -197,6 +197,50 @@ public class RoundTests
         }
     }
 
+    /// <summary>
+    /// A repeat of so many facts that the steps and the launches of one round have no room near by in one preparation of a card.
+    /// </summary>
+    [Fact]
+    public void A_repeat_of_many_facts_agrees()
+    {
+        const int Facts = 40;
+        var each = Enumerable.Range(0, Facts).ToList();
+        var assembly = Build.Load($$"""
+            using Canopy;
+
+            [Table] public readonly partial record struct N(int X);
+            [Table] public readonly partial record struct L(Ref<N> From, Ref<N> To);
+            {{string.Concat(each.Select(i => $"[Fact(Combine.Min)] public readonly partial record struct F{i}(Ref<N> N, int V);\n"))}}
+            [Repeat(BoundedBy = "the longest path")]
+            static class Round
+            {
+                [Rule] static Facts<F0> Begin(Table<N> ns) => from n in ns.Rows where n.X == 0 select new F0(n, 0);
+                {{string.Concat(each.Select(i => $"[Rule] static Facts<F{(i + 1) % Facts}> From{i}(Table<L> ls) => from l in ls from v in l.From.F{i} select new F{(i + 1) % Facts}(l.To, Arithmetic.AddSaturating(v, 1));\n"))}}
+            }
+
+            [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Round)])] static class Rounds;
+            [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(Rounds)], Outputs = [{{string.Join(", ", each.Select(i => $"typeof(F{i})"))}}])] public static partial class ManyRun;
+
+            public static class Fill
+            {
+                public static object Chain(int size)
+                {
+                    var random = new System.Random(5);
+                    var input = new ManyRun.Input();
+                    var all = input.N.Reserve(size);
+                    for (var i = 0; i < size; i++) input.N[all[i]] = new(i);
+                    for (var i = 0; i + 1 < size; i++) input.L.Add(new(all[i], all[i + 1]));
+                    for (var i = 0; i < size / 4; i++) input.L.Add(new(all[random.Next(size / 2, size)], all[random.Next(size)]));
+                    return input;
+                }
+            }
+            """);
+        var type = assembly.GetType("ManyRun")!;
+        var input = assembly.GetType("Fill")!.GetMethod("Chain")!.Invoke(null, [100])!;
+        var expected = Agreement.Run(type, input, Device.Scalar);
+        foreach (var device in Devices.Parallel) Agreement.Same(type, expected, Agreement.Run(type, input, device), device.Name);
+    }
+
     [Fact]
     public void Loops_are_found_wherever_they_are()
     {

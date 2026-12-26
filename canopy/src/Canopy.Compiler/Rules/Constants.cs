@@ -15,6 +15,9 @@ public enum OperandForm
     /// <summary>Where a row is among all that wait for the same.</summary>
     Member,
 
+    /// <summary>The row whose list the kernel around this goes through.</summary>
+    Walked,
+
     /// <summary>One of several values that a function gave. The text is what they are called together.</summary>
     Item,
 
@@ -40,6 +43,7 @@ static class Constants
         OperandForm.Number => isVector ? OfVector(operand.Kind, operand.Number)
             : target switch { Target.Cpu => OfCpu(operand.Kind, operand.Number), Target.Cuda => OfCuda(operand.Kind, operand.Number), _ => OfWebGpu(operand.Kind, operand.Number) },
         OperandForm.Member => target switch { Target.Cpu => Write.Text("at"), Target.Cuda => Write.Text("(int)place"), _ => Write.Text("bitcast<i32>(place)") },
+        OperandForm.Walked => target switch { Target.Cpu => Write.Text("row"), Target.Cuda => Write.Text("(int)row"), _ => Write.Text("bitcast<i32>(row)") },
         _ => Write.Bytes(operand.Text) + (target == Target.Cpu ? Write.Text(".Item") + Texts.Decimal((int)operand.Number + 1) : Write.Text(".v") + Texts.Decimal((int)operand.Number)),
     };
 

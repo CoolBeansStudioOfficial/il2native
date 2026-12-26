@@ -367,7 +367,7 @@ static class Weighting
     /// <summary>The most operations that are done in vain rather than to choose. A wrong guess of a processor costs as much as about fifteen.</summary>
     const int Most = 3;
 
-    static bool IsAtHand(QuantityKind kind) => kind is QuantityKind.Const or QuantityKind.Named or QuantityKind.Result or QuantityKind.Row or QuantityKind.Member or QuantityKind.None;
+    static bool IsAtHand(QuantityKind kind) => kind is QuantityKind.Const or QuantityKind.Named or QuantityKind.Result or QuantityKind.Row or QuantityKind.Member or QuantityKind.Walked or QuantityKind.None;
 
     /// <summary>What something takes besides its parts, or more than the most.</summary>
     static int Own(Ref<Quantity> q) => q.Form switch

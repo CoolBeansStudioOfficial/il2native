@@ -9,7 +9,7 @@ public enum LibraryPart
 {
     NarrowAt, HashWord, IsSampled, NextOfSet, BitAt, WideAt, ByteAt, Widen, Add64, Sub64, Mul32, Mul64, Shl64, Shr64, Sar64, Rotl32, Rotl64, Ltu64, Lts64, Clz64, Ctz64, Quotient, Div32, HalfQuotient, Divu64, NegateIf, Divs64,
     AddSatI32, SubSatI32, AddSatU32, SubSatU32, LimitI64, AddSatI64, SubSatI64, AddSatU64, SubSatU64, Leb, LebUnsigned, LebSigned, StickyShr64, IsNan64, IsInf64, IsZero64, Quiet64, Unpacked, Unpack64, Pack64,
-    AddF64, SubF64, MulF64, DivF64, NextDigit, EqF64, OrderF64, LtF64, LeF64, F64FromU64, F64FromI64, WholeF64, U64FromF64, I64FromF64, I32FromF64, U32FromF64, F64FromF32, Pack32, F32FromF64, F32FromU64, F32FromI64, OwnerAt,
+    AddF64, SubF64, MulF64, DivF64, NextDigit, EqF64, OrderF64, LtF64, LeF64, F64FromU64, F64FromI64, WholeF64, U64FromF64, I64FromF64, I32FromF64, U32FromF64, F64FromF32, Pack32, F32FromF64, F32FromU64, F32FromI64, OwnerOf,
 
     /// <summary>Nothing of it.</summary>
     None,
@@ -41,7 +41,7 @@ static class WgslUses
 
     public static LibraryPart Main(Ref<Instruction> line) => line.Do switch
     {
-        Act.Load => line.B == 3 ? LibraryPart.OwnerAt : line.B == 0 ? LibraryPart.None : line.From == Primitive.I64 ? LibraryPart.WideAt : line.From == Primitive.U8 ? LibraryPart.ByteAt : LibraryPart.NarrowAt,
+        Act.Load => line.B == 3 ? LibraryPart.OwnerOf : line.B == 0 ? LibraryPart.None : line.From == Primitive.I64 ? LibraryPart.WideAt : line.From == Primitive.U8 ? LibraryPart.ByteAt : LibraryPart.NarrowAt,
         Act.HasBit => LibraryPart.BitAt,
         Act.IsSampled => LibraryPart.IsSampled,
         Act.Hash => LibraryPart.HashWord,

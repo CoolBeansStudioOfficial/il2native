@@ -70,6 +70,9 @@ public enum Reckoned
     /// <summary>The number itself, the same with 64 bits, how many rows there are, and the row that the kernel is at.</summary>
     Number, WideNumber, Rows, Here,
 
+    /// <summary>The row whose list a kernel goes through.</summary>
+    Walked,
+
     /// <summary>A row that was met before the body: the number says which.</summary>
     Met,
 

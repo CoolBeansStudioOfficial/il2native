@@ -417,6 +417,7 @@ static class Lower
         QuantityKind.Named => Do(Act.Named, q.Kind, 0),
         QuantityKind.Row => Do(Act.Row, q.Kind, 0),
         QuantityKind.Member => Do(Act.Member, q.Kind, 0),
+        QuantityKind.Walked => Do(Act.Walked, q.Kind, 0),
         QuantityKind.Result => Do(Act.Result, q.Kind, 0),
         QuantityKind.None => Do(Act.Literal, KindOf(q, number), Zero),
         QuantityKind.Some => Do(Act.Literal, Primitive.Bool, Yes),
@@ -510,7 +511,7 @@ static class Lower
     public static bool TakesList(Act act) => act is Act.Bucket or Act.Place or Act.Has or Act.HasKey or Act.FirstKey or Act.AfterKey or Act.Call or Act.OverChain or Act.HashedKey or Act.WriteCall or Act.ReturnAll;
 
     /// <summary>Whether a step is something that needs no line of its own, wherever it is used.</summary>
-    public static bool IsInline(Act act) => act is Act.Literal or Act.Named or Act.Row or Act.Member;
+    public static bool IsInline(Act act) => act is Act.Literal or Act.Named or Act.Row or Act.Member or Act.Walked;
 
 }
 
