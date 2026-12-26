@@ -504,6 +504,7 @@ public static class Routing
 /// <summary>Divides the rules of plans.</summary>
 [Pipeline(
     Inputs = [
+        typeof(Chosen),
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Slot), typeof(Partition), typeof(DividedRule), typeof(GrownFact),
         typeof(TypeColumn), typeof(TableColumn), typeof(SideOfStep), typeof(Digits), typeof(FactIn), typeof(CoveredBy), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(CarriedCount), typeof(SolutionStates),
         typeof(PieceRow), typeof(WritesBytes), typeof(MadeEarlier), typeof(RuleIn), typeof(RepeatStep), typeof(byte)],

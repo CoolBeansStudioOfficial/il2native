@@ -31,8 +31,12 @@ public sealed class CanopyGenerator : IIncrementalGenerator
     /// <summary>The name of the step that solves, divides and writes the pipelines.</summary>
     public const string WritingStep = "CanopyWriting";
 
+    /// <summary>The numbers that decide how steps are put into kernels. Only a test gives others than the recorded ones.</summary>
+    internal IReadOnlyList<Rules.Chosen> Measured { get; init; } = Division.Measured.All;
+
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
+        var measured = Measured;
         var settings = context.AnalyzerConfigOptionsProvider.Select(static (options, _) =>
             (IsMerged: Is(options.GlobalOptions, "CanopyMerging"), HasCards: Is(options.GlobalOptions, "CanopyCards"), Budget: BudgetOf(options.GlobalOptions)));
 
@@ -40,7 +44,7 @@ public sealed class CanopyGenerator : IIncrementalGenerator
         var read = context.CompilationProvider.Combine(settings)
             .Select(static (source, cancel) => Read(source.Left, source.Right.IsMerged, source.Right.HasCards, source.Right.Budget, cancel))
             .WithTrackingName(ReadingStep);
-        var written = read.Select(static (read, _) => read.Declared).Select(static (declared, _) => Written.Of(declared)).WithTrackingName(WritingStep);
+        var written = read.Select(static (read, _) => read.Declared).Select((declared, _) => Written.Of(declared, measured)).WithTrackingName(WritingStep);
 
         context.RegisterSourceOutput(read, static (output, read) =>
         {
@@ -79,10 +83,10 @@ public sealed class CanopyGenerator : IIncrementalGenerator
     /// <summary>The files of the rules and pipelines, and what is to be said of each pipeline.</summary>
     sealed record Written(IReadOnlyList<(string Name, SourceText Code)> Files, IReadOnlyList<(int Pipeline, DiagnosticDescriptor Problem, object[] Arguments)> Reports)
     {
-        public static Written Of(Declared declared)
+        public static Written Of(Declared declared, IReadOnlyList<Rules.Chosen> measured)
         {
             var reports = new List<(int, DiagnosticDescriptor, object[])>();
-            var files = PipelineWriter.Write(declared, (pipeline, problem, arguments) => reports.Add((pipeline, problem, arguments)))
+            var files = PipelineWriter.Write(declared, measured, (pipeline, problem, arguments) => reports.Add((pipeline, problem, arguments)))
                 .Select(f => (f.Name, SourceText.From(f.Code, f.Code.Length, Encoding.UTF8))).ToList();
             if (declared.Library is { } library) files.Add(("Library.g.cs", SourceText.From(PipelineWriter.WriteLibrary(library), Encoding.UTF8)));
             return new(files, reports);
