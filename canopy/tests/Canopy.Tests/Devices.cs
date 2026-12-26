@@ -80,12 +80,12 @@ static class Devices
                     told[all[i]] = $"grain {grain}, {With(CpuBounds.Usual, bounds)}";
                     break;
                 case GpuDevice card:
-                    var usual = GpuBounds.Usual(card.Vendor);
-                    if (mode != 0) card.Bounds = GpuBounds.Chosen(random, mode == 1, card.Vendor);
+                    var usual = GpuBounds.Usual(card.IsDedicated);
+                    if (mode != 0) card.Bounds = GpuBounds.Chosen(random, mode == 1, card.IsDedicated);
 
                     // A narrow window through which a kernel sees the heap also bounds how large the heap is, so the programs with
                     // many rows keep the usual one.
-                    if (seed % 10 == 3) card.WindowBits = GpuBounds.Usual(card.Vendor).WindowBits;
+                    if (seed % 10 == 3) card.WindowBits = GpuBounds.Usual(card.IsDedicated).WindowBits;
                     card.Left = (HeapLeft)new Random(~(31 * seed + i)).Next(4);
                     told[card] = $"{With(usual, card.Bounds)}, heap {card.Left}";
                     break;

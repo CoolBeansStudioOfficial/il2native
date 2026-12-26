@@ -39,6 +39,7 @@ sealed class GpuRecording
     readonly GpuBounds bounds;
     readonly GpuCommands.Digits digits;
     readonly int atOnceFrom;
+    readonly int sortsBucketsFrom;
 
     // The preparation being written, the kernels that wait for it, and the places that are free after them.
     readonly List<uint> preparation = [];
@@ -68,6 +69,7 @@ sealed class GpuRecording
         this.bounds = bounds;
         (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits, this.parts) = (schedule, alignment, room, rounds, mostRounds, doublings, bounds.DigitsFrom, digits, parts);
         this.atOnceFrom = bounds.AtOnceFrom;
+        this.sortsBucketsFrom = bounds.SortsBucketsFrom;
 
         (Allowed, ResultRoom) = (NewCount(), NewCount());
         placed.UnionWith(schedule.Inputs.SelectMany(t => t.Columns).Select(Slot));
@@ -1859,11 +1861,17 @@ sealed class GpuRecording
                     PlaceColumn(gather.Members, members);
                     Run(GpuCommands.PlaceKeys, rows, [rows, Slot(gather.Key), places, counted, Slot(gather.Start), SlotOrNone(gather.Value), Slot(gather.Members)]);
                 }
+                else if (HasAtOnce && doublings >= digitsFrom && doublings >= sortsBucketsFrom)
+                {
+                    // Rows of a key arrive in any order, and putting them in their lists and the lists in order takes longer on some cards than
+                    // sorting all rows by their keys, which keeps rows of equal keys in their order, and puts those that are left out last.
+                    PlaceColumn(gather.Members, rows);
+                    foreach (var pause in Sort([gather.Key], rows, Slot(gather.Members))) yield return pause;
+                }
                 else
                 {
-                    // Rows of a key arrive in any order. Where all lists are short, each row is put in its key's list, and the lists are put in order
-                    // where they are. If some list is long, all rows are sorted by their keys instead, which keeps rows of equal keys in their
-                    // order, and puts those that are left out last. Which of the two it is is known before any row is moved.
+                    // Where all lists are short, each row is put in its key's list, and the lists are put in order where they are. If some list is
+                    // long, all rows are sorted by their keys instead. Which of the two it is is known before any row is moved.
                     var (long_, many, unsorted, short_, resorted, first) = (NewSlot(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
                     PlaceColumn(gather.Members, rows);
                     Place(long_, Rows(Schedule.One));
