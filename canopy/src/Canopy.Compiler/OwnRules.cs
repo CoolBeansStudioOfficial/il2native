@@ -3,6 +3,15 @@ namespace Canopy.Compiler;
 /// <summary>Runs Canopy's own rules.</summary>
 static class OwnRules
 {
+    // Two of the compiler's repeats give the lines of a table of its own, up to a bound. A line past it would be left out without a word.
+    static OwnRules()
+    {
+        foreach (var passage in Enum.GetValues<Rules.Passage>())
+            if (Rules.Equating.LengthOf(passage) > Rules.Equating.Most + 1) throw new InvalidOperationException($"Equating.Most is too small for the passage {passage}.");
+        foreach (var shape in Enum.GetValues<Rules.PartShape>())
+            if (Rules.Rewording.LengthOf(shape) > Rules.Rewording.Most + 1) throw new InvalidOperationException($"Rewording.Most is too small for a part of shape {shape}.");
+    }
+
     /// <summary>The most memory that a run of Canopy's own rules is given.</summary>
     const long MostMemory = 4L << 30;
 

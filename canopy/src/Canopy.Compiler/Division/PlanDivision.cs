@@ -440,6 +440,9 @@ sealed class PlanDivision
         Folds = output.Folding.Index().ToDictionary(f => (f.Item.In.Index, f.Item.Step), f => new Folded(f.Item.Solved.Index, folds.Contains(f.Index), [.. folded[f.Index].OrderBy(r => r.Number)], into[f.Index].ToDictionary(r => r.Number)));
         Places = output.PlacePart.ToLookup(p => (p.In.Index, tables.Tables[p.Fact.Index].Name), p => (p.As, p.Part));
         TooManyStates = output.HasTooManyStates.Select(h => h.In.Index).ToHashSet();
+        // The commands for a node have places for drives below 64, and 63 means a drive of its own: a higher one would take the places of the next
+        // node without a word. Equal reads are one (a rule that reads one relation 66 times has 2 drives), so it takes 63 different reads to come here.
+        if (output.DriveOf.Any(d => d.Number >= Routing.OwnDrive)) throw new InvalidOperationException($"A rule of the project begins at {Routing.OwnDrive} reads or more, and there are no places for so many.");
         var results = output.ResultAlong.ToLookup(r => (r.In.Index, r.At.Step));
         var flows = output.FlowStageOf.ToLookup(f => (f.In.Index, f.Step));
         var (counting, heldWords) = (output.FlowCounted.ToLookup(c => (c.In.Index, c.Step)), output.FlowHeldWord.ToLookup(w => (w.In.Index, w.Step)));
