@@ -89,6 +89,9 @@ static class WgslFrames
     /// <summary>What a kernel begins with that has a thread for each row.</summary>
     const string Main = "@compute @workgroup_size(64)\nfn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {\n";
 
+    /// <summary>The same for a kernel that may run in parts: the state says which groups of rows a dispatch takes.</summary>
+    const string RowOfPart = "    let part = state[9] + group.y * 32768u + group.x;\n    if (part >= state[10]) { return; }\n    let row = part * 64u + member;\n    if (row >= §rows§) { return; }\n";
+
     const string RowOfMain = "    let row = (group.y * 32768u + group.x) * 64u + member;\n    if (row >= §rows§) { return; }\n";
 
     /// <summary>What a body does, after the names of its columns.</summary>
@@ -101,7 +104,7 @@ static class WgslFrames
 
         """;
 
-    const string Apply = Given + Called + Main + RowOfMain + "    let i = bitcast<i32>(row);\n" + Body + "}\n";
+    const string Apply = Given + Called + Main + RowOfPart + "    let i = bitcast<i32>(row);\n" + Body + "}\n";
 
     /// <summary>A function that does what there is to do for a row.</summary>
     const string Each = "var<private> made: u32;\n" + Called + "fn each(i: i32) {\n" + Body + "}\n";

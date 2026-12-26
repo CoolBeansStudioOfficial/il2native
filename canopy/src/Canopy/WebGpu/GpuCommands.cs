@@ -239,6 +239,8 @@ static class GpuCommands
         fn prepare() {
             var next = 1u;
             var isIdle = false;
+            state[9] = 0u;
+            state[10] = 0xffffffffu;
             loop {
                 let step = order(next);
                 if (step == 0u) { break; }
@@ -254,6 +256,20 @@ static class GpuCommands
                     if (state[0] != 0u || state[1] != 0u || isIdle || (d != 0u && count <= d)) { groups = 0u; }
                     arguments[3u * a] = min(groups, 32768u);
                     arguments[3u * a + 1u] = select(1u, (groups - 1u) / 32768u + 1u, groups > 32768u);
+                    arguments[3u * a + 2u] = 1u;
+                    continue;
+                }
+                if (step == 29u) {
+                    // One part of a kernel's groups: its argument, the rows, which part, and of how many.
+                    let groups = select(0u, (state[b] - 1u) / 64u + 1u, state[b] != 0u);
+                    let size = select(0u, (groups - 1u) / d + 1u, groups != 0u);
+                    let first = min(c * size, groups);
+                    var taken = min(size, groups - first);
+                    if (state[0] != 0u || state[1] != 0u || isIdle) { taken = 0u; }
+                    state[9] = first;
+                    state[10] = first + taken;
+                    arguments[3u * a] = min(taken, 32768u);
+                    arguments[3u * a + 1u] = select(1u, (taken - 1u) / 32768u + 1u, taken > 32768u);
                     arguments[3u * a + 2u] = 1u;
                     continue;
                 }

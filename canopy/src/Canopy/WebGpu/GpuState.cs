@@ -36,6 +36,12 @@ static class GpuState
     /// <summary>Whether the outputs fit in the result.</summary>
     public const int Published = 7;
 
+    /// <summary>
+    /// Which groups of rows a kernel that is run in parts takes: from the first of these to before the second. A preparation says
+    /// all of them unless it says otherwise.
+    /// </summary>
+    public const int PartFirst = 9, PartEnd = 10;
+
     /// <summary>Where row counts begin. The generator's <c>WgslKernels</c> has the same number.</summary>
     public const int FirstCount = 16;
 
