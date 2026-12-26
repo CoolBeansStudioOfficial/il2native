@@ -916,7 +916,7 @@ public class RoundTests
             .. Enumerable.Range(0, 4 * Large).Select(_ => (random.Next(Large) * Parts, random.Next(Large) * Parts)),
             .. Enumerable.Range(1, Parts - 1).SelectMany(part => Enumerable.Range(0, 3 * (part % 7 + 2)).Select(_ => (random.Next(part % 90 + 2) * Parts + part, random.Next(part % 90 + 2) * Parts + part))),
         ];
-        var bounds = Canopy.Cpu.CpuBounds.Usual with { CloseLinks = 0, CloseFacts = 0, ClosePrice = int.MaxValue, CloseShare = 1 };
+        var bounds = Canopy.Cpu.CpuBounds.Usual with { CloseLinks = 0, CloseSetup = 0, ClosePrice = int.MaxValue, CloseShare = 1 };
         foreach (var (pipeline, fill) in new[] { ("Forward", "Forwards"), ("Backward", "Backwards") })
         {
             var type = Along.Value.GetType(pipeline)!;

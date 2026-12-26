@@ -120,40 +120,27 @@ static class Closing
     }
 
     /// <summary>
-    /// Which part each place and then each start is in: what is joined by links, or by facts found before, is in one part, named by one of them. No
+    /// Which part each place and then each start is in: what is joined by links, or by facts found before, is in one part, named by the least in it. No
     /// fact leads out of a part, so a closure has at most as many facts as the starts of each part times its places, all added. That is exact where
     /// each place of a part is reached by each of its starts, as in clusters and dense graphs, twice too much for a long chain, and far too much
     /// where many starts each reach little of one large part.
     /// </summary>
-    static (int[] Part, long Facts) Parts(int[] from, int[] to, int links, int[] starts, int[] moved, int before, int places, int startCount)
+    static (int[] Part, long Facts) Parts(int[] from, int[] to, int links, int[] starts, int[] moved, int before, int places, int startCount, Workers workers)
     {
-        var part = new int[places + startCount];
-        for (var i = 0; i < part.Length; i++) part[i] = i;
-        for (var i = 0; i < links; i++) Join(from[i], to[i]);
-        for (var i = 0; i < before; i++) Join(places + starts[i], moved[i]);
-        var (placesOf, startsOf) = (new int[part.Length], new int[part.Length]);
-        for (var i = 0; i < part.Length; i++)
+        // A start is a row of its own behind the places, joined to the places that it has facts with.
+        var (ones, others) = (new int[links + before], new int[links + before]);
+        workers.For(links + before, (_, begin, end) =>
         {
-            part[i] = Root(i);
-            (i < places ? placesOf : startsOf)[part[i]]++;
-        }
-
+            for (var i = begin; i < end; i++)
+                (ones[i], others[i]) = i < links ? (from[i], to[i]) : (places + starts[i - links], moved[i - links]);
+        });
+        var part = new int[places + startCount];
+        Components.Unite(ones, others, links + before, part, part.Length, workers);
+        var (placesOf, startsOf) = (new int[part.Length], new int[part.Length]);
+        for (var i = 0; i < part.Length; i++) (i < places ? placesOf : startsOf)[part[i]]++;
         var facts = 0L;
         for (var i = 0; i < part.Length; i++) facts += (long)placesOf[i] * startsOf[i];
         return (part, facts);
-
-        // Each root is the least of its part, and whoever looks for it halves the way there.
-        int Root(int of)
-        {
-            while (part[of] != of) of = part[of] = part[part[of]];
-            return of;
-        }
-
-        void Join(int one, int other)
-        {
-            var (a, b) = (Root(one), Root(other));
-            if (a != b) part[Math.Max(a, b)] = Math.Min(a, b);
-        }
     }
 
     /// <summary>The nodes that each node needs.</summary>
@@ -183,8 +170,11 @@ static class Closing
         var (startCount, placeCount) = (starts.Length, places.Length);
         if (links < (long)LinksForPlace * placeCount) return null;
         var (fromPlaces, toPlaces, movedPlaces) = (numbers[0], numbers[1], numbers[2]);
-        var (part, facts) = Parts(fromPlaces, toPlaces, links, startNumbers[0], movedPlaces, before, placeCount, startCount);
-        if (facts < workers.Bounds.CloseFacts) return null;
+        var (part, facts) = Parts(fromPlaces, toPlaces, links, startNumbers[0], movedPlaces, before, placeCount, startCount, workers);
+
+        // Setting up rows of bits costs each link some, whatever the rows are.
+        var setup = (double)workers.Bounds.CloseSetup * links;
+        if (setup >= (double)workers.Bounds.ClosePrice * facts) return null;
 
         // A row has a bit for each place, or each start, of its own part only. Those of a part are numbered among themselves, in the order of
         // their values, and listed one part after another, each at the number of its part.
@@ -218,7 +208,7 @@ static class Closing
         for (var i = 0; i < links; i++) cost += wide[part[fromPlaces[i]]];
         if (isKeptFirst)
             for (var i = 0; i < before; i++) cost += wide[part[movedPlaces[i]]];
-        if (cost >= (double)workers.Bounds.ClosePrice * facts) return null;
+        if (setup + cost >= (double)workers.Bounds.ClosePrice * facts) return null;
 
         // Places that lead to each other are one node.
         var group = new int[placeCount];
