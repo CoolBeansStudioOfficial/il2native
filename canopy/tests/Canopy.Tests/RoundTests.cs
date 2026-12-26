@@ -355,6 +355,32 @@ public class RoundTests
                     while (mayAsk && result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device, result.Next);
                     return result.Output?.Here.Count == last + 1 ? result.Costs.Single(c => c.Rule.EndsWith("Pass")).Rows : -1;
                 }
+
+                // How each of some runs ends that are told nothing.
+                public static string Alone(Device device, int[] lasts) => string.Join(" ", lasts.Select(last =>
+                {
+                    var input = new Passed.Input();
+                    input.Begin.Add(new(last));
+                    var result = Passed.Run(input, device);
+                    return $"{last}:{result.Status}:{result.Output?.Here.Count}";
+                }));
+
+                // Runs that each begin with what the one before it says, and how many it takes for each number.
+                public static string InTurn(Device device, int[] lasts)
+                {
+                    RunOptions? options = null;
+                    return string.Join(" ", lasts.Select(last =>
+                    {
+                        var input = new Passed.Input();
+                        input.Begin.Add(new(last));
+                        for (var runs = 1; ; runs++)
+                        {
+                            var result = Passed.Run(input, device, options);
+                            options = result.Next;
+                            if (result.Status != RunStatus.NeedsMoreRounds || options is null) return $"{result.Output?.Here.Count == last + 1}:{runs}";
+                        }
+                    }));
+                }
             }
             """));
 
@@ -367,17 +393,36 @@ public class RoundTests
         foreach (var device in Devices.Parallel) Assert.Equal(41L, Passed(device, 40, mayAsk: true));
     }
 
-    /// <summary>A card records as few rounds as the last run took. A run that needs more ends so, and the next has as many as were allowed before.</summary>
+    /// <summary>Section 4.1: a run depends only on what it is given, so what ran before it changes nothing about how it ends.</summary>
     [Fact]
     [Trait("Needs", "Cards")]
-    public void Rounds_that_were_learned_are_no_limit()
+    public void Runs_before_change_nothing()
     {
+        var alone = Passing.Value.GetType("Host")!.GetMethod("Alone")!;
         using var library = WebGpuLibrary.Open(Devices.LibraryPath);
         foreach (var device in library.Devices.Cast<GpuDevice>())
         {
-            Assert.Equal(101L, Passed(device, 100, mayAsk: true));
-            foreach (var last in (int[])[1, 60, 0, 100, 3, 3, 40]) Assert.Equal(last + 1L, Passed(device, last, mayAsk: false));
+            string Of(params int[] lasts) => (string)alone.Invoke(null, [device, lasts])!;
+            string[] first = [.. Of(1, 60, 0, 1000, 3, 40).Split(' ').Order()], second = [.. Of(1000, 40, 3, 1, 0, 60).Split(' ').Order()];
+            Assert.Equal(first, second);
+            Assert.Contains("3:Done:4", first);
+            Assert.Contains("1000:NeedsMoreRounds:", first);
         }
+    }
+
+    /// <summary>
+    /// What a run says to the next one has it record as few rounds as this one took. One that needs more ends so, and with what that one says it
+    /// is done.
+    /// </summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void Rounds_that_are_passed_on_are_no_limit()
+    {
+        var turn = Passing.Value.GetType("Host")!.GetMethod("InTurn")!;
+        using var library = WebGpuLibrary.Open(Devices.LibraryPath);
+        foreach (var device in library.Devices.Cast<GpuDevice>())
+            foreach (var one in ((string)turn.Invoke(null, [device, (int[])[1000, 1, 60, 0, 500, 3, 3, 40]])!).Split(' '))
+                Assert.True(one is "True:1" or "True:2" or "True:3", $"{device.Name}: {one}");
     }
 
     /// <summary>

@@ -154,7 +154,7 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
 
                 // Section 4.1 of CANOPY.md: memory that ran out is a run that needs more room, whoever has the rest.
                 return lost.IsOutOfMemory
-                    ? new(RunStatus.NeedsMoreRoom, $"The card had no memory left for the {asked} bytes asked for.", asked, []) { Next = asked > 0 ? options with { Tried = options.Tried.Refusing(asked, asked) } : null }
+                    ? new(RunStatus.NeedsMoreRoom, $"The card had no memory left for the {asked} bytes asked for.", asked, []) { Next = asked > 0 ? options with { Tried = options.Tried.Refusing(asked) } : null }
                     : new(RunStatus.DeviceLost, lost.Message, 0, []);
             }
         }
