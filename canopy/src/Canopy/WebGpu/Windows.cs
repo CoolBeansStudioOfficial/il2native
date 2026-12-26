@@ -19,7 +19,8 @@ static class Windows
     /// <summary>The same kernel for a heap in so many windows, each with a power of two of words.</summary>
     public static string In(string text, int windows, int bits)
     {
-        if (windows == 1) return text;
+        // What stands in for a kernel that the card cannot take sees no heap.
+        if (windows == 1 || text == GpuCommands.Unused) return text;
         var isShared = text.Contains("heap: array<atomic<u32>>", StringComparison.Ordinal);
         var isFours = text.Contains("heap: array<vec4<u32>>", StringComparison.Ordinal);
         var element = isShared ? "atomic<u32>" : isFours ? "vec4<u32>" : "u32";
