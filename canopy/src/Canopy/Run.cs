@@ -95,6 +95,17 @@ public sealed record RunOptions
     /// </summary>
     public long? StartingMemory { get; init; }
 
+    /// <summary>
+    /// The most rows that a table of the input has in this run and in others like it, if the caller fixes that. What depends on how large an
+    /// input is, such as how many rounds a graphics card is given for a loop, is then worked out from it before the run, and is the same for
+    /// every input up to that size, so that what was prepared for one serves them all. If it is not given, the longest table says it. An input
+    /// that is longer is refused.
+    /// </summary>
+    public long? InputSize { get; init; }
+
+    /// <summary>What a chain of runs has found out so far. Only a result's <see cref="RunResult{O}.Next"/> has any.</summary>
+    internal Tried Tried { get; init; } = Tried.Nothing;
+
     /// <summary>Runs the rules one step at a time, as they were before they were solved. For debugging and comparison.</summary>
     public bool Unsolved { get; init; }
 
@@ -183,6 +194,14 @@ public sealed class RunResult<O> where O : class
 
     /// <summary>The memory the run needs, as far as it is known.</summary>
     public long MemoryNeeded { get; }
+
+    /// <summary>
+    /// The options for the next run of the same rules, which carry what this one found out. Canopy itself remembers nothing from run to run.
+    /// After a run that is <see cref="RunStatus.Done"/>, another with inputs of about the same size begins with the memory that this one
+    /// needed. After one that needs more rounds or more room, these give it more. Null if a run with other options would end the same way:
+    /// if the device cannot hold it, or has failed, or if only more <see cref="RunOptions.Memory"/> from the caller helps.
+    /// </summary>
+    public RunOptions? Next { get; internal init; }
 
     /// <summary>
     /// Set with <see cref="RunStatus.NeedsMoreRoom"/> when this device cannot hold the run, whatever the host allows. Running it again

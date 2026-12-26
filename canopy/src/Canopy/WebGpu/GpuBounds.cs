@@ -13,7 +13,10 @@ sealed record GpuBounds
     /// </param>
     public static GpuBounds Usual(bool isDedicated) => new() { AtOnceFrom = isDedicated ? 17 : 0, SortsBucketsFrom = isDedicated ? 0 : 64 };
 
-    /// <summary>How many rounds of a repeat are recorded until a run needed more.</summary>
+    /// <summary>
+    /// The fewest rounds that are recorded of a loop without a limit. Where a 256th of it for each unit of the square root of an
+    /// input's rows is more, that many are recorded.
+    /// </summary>
     public int FirstRounds
     {
         get;

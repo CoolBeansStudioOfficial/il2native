@@ -474,7 +474,8 @@ public class ProgramTests
                     for (var i = 0; i < 60; i++) input.Node[nodes[i]] = new(i % 7);
                     for (var i = 0; i < 90; i++) input.Edge.Add(new(nodes[random.Next(60)], nodes[random.Next(60)]));
                     RunResult<Whole.Output> result;
-                    do result = Whole.Run(input, device, new RunOptions { Unsolved = isUnsolved });
+                    RunOptions? options = new() { Unsolved = isUnsolved };
+                    do (result, options) = Whole.Run(input, device, options) is var run ? (run, run.Next) : default;
                     while (result.Status == RunStatus.NeedsMoreRounds);
                     if (result.Output is not { } output) return $"{result.Status} {result.Problem}";
                     return $"{string.Join(" ", output.Count)} {string.Join(" ", output.Lost)} {string.Join(" ", output.Far)} {string.Join(" ", output.Box)} {Convert.ToHexString(output.Told.Span)} {Convert.ToHexString(output.Entries.Span)}";

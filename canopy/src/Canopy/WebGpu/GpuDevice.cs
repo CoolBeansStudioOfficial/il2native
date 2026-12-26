@@ -14,20 +14,6 @@ sealed class GpuDevice(string name, uint vendor, bool isDedicated, Func<ValueTas
     readonly SemaphoreSlim turn = new(1);
     GpuSession? session;
 
-    /// <summary>The session that was given up last, until the next one has taken over what it learned.</summary>
-    GpuSession? lost;
-
-    /// <summary>The fewest bytes of memory that the card has refused: sessions come and go, this stays.</summary>
-    ulong refused = ulong.MaxValue;
-    int refusals;
-
-    /// <summary>A new session takes over what the one that was given up had learned.</summary>
-    GpuSession Keeping(GpuSession made)
-    {
-        if (lost is not null) made.Take(lost);
-        lost = null;
-        return made;
-    }
 
     /// <summary>The width of the windows that the session was opened with.</summary>
     int opened;
@@ -157,7 +143,7 @@ sealed class GpuDevice(string name, uint vendor, bool isDedicated, Func<ValueTas
     {
         var start = Stopwatch.GetTimestamp();
         Renew();
-        if (session is null) (session, opened) = (Keeping(await GpuSession.OpenAsync(await open(), FirstRounds, WindowBits)), WindowBits);
+        if (session is null) (session, opened) = (await GpuSession.OpenAsync(await open(), WindowBits), WindowBits);
         await session.Translated(program);
         ready[program] = true;
         return Stopwatch.GetElapsedTime(start);
@@ -171,7 +157,7 @@ sealed class GpuDevice(string name, uint vendor, bool isDedicated, Func<ValueTas
     {
         if (session is null || (!session.IsLost && opened == WindowBits)) return;
         session.Dispose();
-        (lost, session) = (session, null);
+        session = null;
         ready.Clear();
     }
 
@@ -218,18 +204,16 @@ sealed class GpuDevice(string name, uint vendor, bool isDedicated, Func<ValueTas
             if (session is null)
             {
                 var start = Stopwatch.GetTimestamp();
-                session = Keeping(await GpuSession.OpenAsync(await open(), FirstRounds, WindowBits));
+                session = await GpuSession.OpenAsync(await open(), WindowBits);
                 (opening, opened) = (Stopwatch.GetElapsedTime(start), WindowBits);
             }
 
             (session.Preparing, session.MostBytes, session.FailsProbe, session.SecondsPerSubmission) = (default, MostBytes, FailsProbe, SecondsPerSubmission);
-            (session.Left, session.Refused, session.Refusing) = (Left, refused, refusals);
+            session.Left = Left;
             session.SubmissionEnded = SubmissionEnded is { } told ? seconds => told(Name, seconds) : null;
             var result = await session.RunAsync(program, input, options, Bounds, AfterSubmit);
 
-            // Whoever else had the memory may be gone by the next time, so a refusal counts only until a run is done.
-            // So does a search that ended: the card is said to be beyond for that run, and the next one looks again.
-            if (result.Status == RunStatus.Done || session.SearchEnded) (refused, refusals) = (ulong.MaxValue, 0);
+
             (Submissions, Waits) = (session.Submissions, session.Waits);
             ready[program] = true;
             return result with { Preparation = opening + session.Preparing };
@@ -238,9 +222,8 @@ sealed class GpuDevice(string name, uint vendor, bool isDedicated, Func<ValueTas
         {
             // Section 4.1 of CANOPY.md: memory that ran out is a run that needs more room, whoever has the rest.
             var asked = (long)(session?.Asked ?? 0);
-            if (failure.IsOutOfMemory && asked > 0) (refused, refusals) = (Math.Min(refused, (ulong)asked), refusals + 1);
             return failure.IsOutOfMemory
-                ? new(RunStatus.NeedsMoreRoom, $"The card had no memory left for the {asked} bytes asked for.", asked, [])
+                ? new(RunStatus.NeedsMoreRoom, $"The card had no memory left for the {asked} bytes asked for.", asked, []) { Next = asked > 0 ? options with { Tried = options.Tried.Refusing(asked) } : null }
                 : new(RunStatus.DeviceLost, failure.Message, 0, []);
         }
     }
@@ -296,9 +279,9 @@ sealed partial class GpuSession : IDisposable
     readonly Dictionary<(ParallelProgram, int), IReadOnlyList<nint>> kernels = [];
     readonly Buffer heap = new(), state = new(), arguments = new(), result = new(), answer = new(), resolved = new(), said = new();
 
-    GpuSession(GpuApi api, int firstRounds, int mostBits)
+    GpuSession(GpuApi api, int mostBits)
     {
-        (this.api, this.firstRounds) = (api, firstRounds);
+        this.api = api;
         hasSubgroups = api.HasSubgroups;
         windowBits = Math.Min(BitOperations.Log2(api.MaxBinding / 4), mostBits);
         var windows = Math.Min(Windows.Most, api.MaxStorageBuffers - Windows.FirstBinding);
@@ -308,9 +291,9 @@ sealed partial class GpuSession : IDisposable
         if (api.HasTimestamps) times = api.Timestamps(2 * MostPasses);
     }
 
-    public static async ValueTask<GpuSession> OpenAsync(GpuApi api, int firstRounds, int mostBits)
+    public static async ValueTask<GpuSession> OpenAsync(GpuApi api, int mostBits)
     {
-        var session = new GpuSession(api, firstRounds, mostBits);
+        var session = new GpuSession(api, mostBits);
         await session.ViewsOf(1);
         return session;
     }
@@ -408,7 +391,7 @@ sealed partial class GpuSession : IDisposable
             return await api.Read(answer.Handle, answerSize, answers =>
             {
                 // Reading waits for all that was given to the queue. What was still out ended no later than now.
-                if (unended.Count > 0) Ended(unended.Peek().Since, unended.Sum(s => s.Dispatches));
+                if (unended.Count > 0) Ended(unended.Peek().Since);
                 unended.Clear();
                 return finish(answers, passes);
             });
@@ -499,7 +482,7 @@ sealed partial class GpuSession : IDisposable
 
     /// <summary>When a submission of the run that is going on was last seen to have ended, and the longest that one of them took.</summary>
     long lastEnded;
-    double longestSeconds, slowestDispatch;
+    double longestSeconds;
 
     /// <summary>For tests: the most dispatches that a submission of the last run had.</summary>
     public int MostDispatches { get; private set; }
@@ -550,7 +533,7 @@ sealed partial class GpuSession : IDisposable
                 {
                     await ahead.Dequeue()();
                     var ended = unended.Dequeue();
-                    var took = Ended(ended.Since, ended.Dispatches);
+                    var took = Ended(ended.Since);
                     if (took < allowed / 4) size = (int)Math.Min((long)size * 2, dispatchesEach);
                     else if (took > allowed / 2) size = Math.Max(size / 2, 1);
                 }
@@ -617,13 +600,12 @@ sealed partial class GpuSession : IDisposable
     /// Notes that the oldest submission still out has ended, and gives the time it took: since it was submitted, or since the one
     /// before it was seen to have ended, if that was later.
     /// </summary>
-    double Ended(long since, int dispatches)
+    double Ended(long since)
     {
         var now = System.Diagnostics.Stopwatch.GetTimestamp();
         var seconds = System.Diagnostics.Stopwatch.GetElapsedTime(Math.Max(since, lastEnded), now).TotalSeconds;
         lastEnded = now;
         longestSeconds = Math.Max(longestSeconds, seconds);
-        slowestDispatch = Math.Max(slowestDispatch, (seconds - SubmissionItself) / Math.Max(1, dispatches));
         SubmissionEnded?.Invoke(seconds);
         return seconds;
     }

@@ -313,9 +313,11 @@ public class RoundTests
             var input = Program.Value.GetType("Fill")!.GetMethod("Nodes")!.Invoke(null, [type.GetNestedType("Input")!, Shape("star", 100), 1, 5, links])!;
             var statuses = new List<RunStatus>();
             object result;
+            RunOptions? options = new() { Capture = true };
             do
             {
-                result = type.GetMethod("Run")!.Invoke(null, [input, device, new RunOptions { Capture = true }])!;
+                result = type.GetMethod("Run")!.Invoke(null, [input, device, options])!;
+                options = (RunOptions?)result.GetType().GetProperty("Next")!.GetValue(result);
                 statuses.Add((RunStatus)result.GetType().GetProperty("Status")!.GetValue(result)!);
                 Assert.Equal(statuses[^1] == RunStatus.Done, result.GetType().GetProperty("Output")!.GetValue(result) is not null);
             }
@@ -350,9 +352,7 @@ public class RoundTests
                     var input = new Passed.Input();
                     input.Begin.Add(new(last));
                     var result = Passed.Run(input, device);
-                    // Recorded with fewer rounds than were allowed before, a run that needs more ends so, and the next one has all of them.
-                    if (result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device);
-                    while (mayAsk && result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device);
+                    while (mayAsk && result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device, result.Next);
                     return result.Output?.Here.Count == last + 1 ? result.Costs.Single(c => c.Rule.EndsWith("Pass")).Rows : -1;
                 }
             }

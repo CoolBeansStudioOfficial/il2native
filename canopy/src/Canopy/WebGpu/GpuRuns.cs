@@ -4,13 +4,11 @@ using Canopy.Parallel;
 namespace Canopy.WebGpu;
 
 /// <summary>
-/// Runs of a program on one device: recordings of programs, and what was learned of how much memory and how many rounds they
-/// need.
+/// Runs of a program on one device, and the recordings of programs that are kept. Nothing about what a program needs is kept: that comes from
+/// the input and the options.
 /// </summary>
 sealed partial class GpuSession
 {
-    readonly int firstRounds;
-
     /// <summary>The fewest words that are kept ready for the outputs, if the allowance has them.</summary>
     const long FewestResults = 1 << 16;
 
@@ -44,44 +42,6 @@ sealed partial class GpuSession
 
     readonly Dictionary<(ParallelProgram, bool, string, int, int, GpuBounds, int), Prepared> programs = [];
 
-    /// <summary>
-    /// The programs whose last runs had too little memory: how many words the latest of them knew to be needed, and how many
-    /// there were in a row.
-    /// </summary>
-    readonly Dictionary<ParallelProgram, (long Words, int Runs, long Had)> lacked = [];
-
-    /// <summary>How many words the outputs of the last run that finished had, and its input.</summary>
-    readonly Dictionary<(ParallelProgram, bool), (long Words, long Input)> answered = [];
-
-    /// <summary>How many rounds to record of each loop of a program, if a run has shown it.</summary>
-    readonly Dictionary<ParallelProgram, int[]> rounds = [];
-
-    /// <summary>The most rounds that a program may have without the host being asked. Fewer are recorded once it is known how many it takes.</summary>
-    readonly Dictionary<ParallelProgram, int> granted = [];
-
-    /// <summary>How many words of memory a program took for each word of its input.</summary>
-    readonly Dictionary<ParallelProgram, double> learned = [];
-
-    /// <summary>The fewest bytes that the card has refused, as far as its device remembers.</summary>
-    public ulong Refused { get; set; } = ulong.MaxValue;
-
-    /// <summary>How many refusals the device has had since a run was done.</summary>
-    public int Refusing { get; set; }
-
-    /// <summary>Whether the last run was said to be beyond the card because nothing was left to try.</summary>
-    public bool SearchEnded { get; private set; }
-
-    /// <summary>Takes over what a session that was given up had learned: that is about programs, not about its memory.</summary>
-    public void Take(GpuSession from)
-    {
-        foreach (var (program, value) in from.learned) learned.TryAdd(program, value);
-        foreach (var (program, value) in from.lacked) lacked.TryAdd(program, value);
-        foreach (var (program, value) in from.answered) answered.TryAdd(program, value);
-        foreach (var (program, value) in from.rounds) rounds.TryAdd(program, value);
-        foreach (var (program, value) in from.granted) granted.TryAdd(program, value);
-        foreach (var (program, value) in from.paces) paces.TryAdd(program, value);
-    }
-
     /// <summary>How often the last run gave work to the card, and how often it waited for the card.</summary>
     public int Submissions { get; private set; }
 
@@ -98,14 +58,11 @@ sealed partial class GpuSession
 
     // A driver gives up on a submission that takes too long, mostly after 2 s, and the device is then lost. So a long run is
     // recorded once and given to the queue in several submissions, with one wait after the last. No submission has more dispatches
-    // than are taken to be done in what it may take. For a program that nothing is known of, that is if each dispatch went over
-    // every row of the longest input. Once it has run, it is what its slowest submission took for each of its dispatches, and
-    // a submission of it may take twice as long, half of what the driver allows, because that is measured. The slowest
-    // one, because rounds recorded ahead that have nothing to do are quick and would make the rest look so: a submission of
-    // them must not lengthen the next run's. One piece is always ahead on the card, and as each before it is done, one that
-    // took over half of what it may halves the next, and one that took under a quarter lets it grow back. A dispatch is not
-    // cut: one that alone takes longer than the driver allows still loses the device, and so may a run whose input makes its
-    // dispatches several times as long as those of the run before, for rows that are no more.
+    // than are taken to be done in what it may take, as if each dispatch went over every row of the longest input. One piece is
+    // always ahead on the card, and as each before it is done, one that took over half of what it may halves the next, and one
+    // that took under a quarter lets it grow back, but not beyond what is taken for safe: rounds recorded ahead that have nothing
+    // to do are quick and would make the rest look so. A dispatch is not cut: one that alone takes longer than the driver allows
+    // still loses the device.
 
     /// <summary>What a submission is meant to take. A quarter of what the driver allows.</summary>
     public double SecondsPerSubmission { get; set; } = UsualSecondsPerSubmission;
@@ -131,14 +88,6 @@ sealed partial class GpuSession
     /// <summary>What a dispatch of a program that nothing is known of is taken to need.</summary>
     internal static double Assumed(double rows, bool isIntegrated) => UnknownDispatch + rows * (isIntegrated ? IntegratedRow : UnknownRow);
 
-    /// <summary>
-    /// What a submission takes besides its dispatches, which is not to be counted as theirs, and the least that a dispatch is taken
-    /// to need, however quick the ones before were.
-    /// </summary>
-    const double SubmissionItself = 2e-3, LeastDispatch = 10e-6;
-
-    /// <summary>What the last run of a program had as its longest input, and what a dispatch of its slowest submission took.</summary>
-    readonly Dictionary<ParallelProgram, (double Rows, double Seconds)> paces = [];
 
     /// <summary>How many dispatches the submissions of the run that is going on have at most.</summary>
     int dispatchesEach;
@@ -146,13 +95,23 @@ sealed partial class GpuSession
     /// <summary>What a submission of the run that is going on is meant to take at most.</summary>
     double allowed;
 
-    int DispatchesEach(ParallelProgram program, double rows)
+    int DispatchesEach(double rows)
     {
-        var isKnown = paces.TryGetValue(program, out var last);
-        var each = isKnown ? Math.Max(LeastDispatch, last.Seconds * Math.Max(1, rows / Math.Max(1, last.Rows))) : Assumed(rows, api.IsIntegrated);
-        allowed = isKnown ? 2 * SecondsPerSubmission : SecondsPerSubmission;
-        return (int)Math.Clamp(allowed / each, 1, 1 << 24);
+        allowed = SecondsPerSubmission;
+        return (int)Math.Clamp(allowed / Assumed(rows, api.IsIntegrated), 1, 1 << 24);
     }
+
+    /// <summary>
+    /// How many rounds are recorded of a loop that has no limit of its own, for an input of so many rows and nothing known of the program. Most
+    /// take few, and a search over a mesh of n places some square root of n. A round without work takes about 5 us on an RTX 5070 Laptop:
+    /// a search over 1 million links in a tree took 9.4 ms with 62 rounds recorded, 11.7 with 500, 27 with 4,000 and 82 with 16,000. So
+    /// they are a quarter of that root, which adds about a tenth there, and a run that needs more says so.
+    /// </summary>
+    static int RoundsFor(double rows, GpuBounds bounds, int times) =>
+        (int)Math.Min(MostRounds, Math.Max(bounds.FirstRounds, bounds.FirstRounds / 256.0 * Math.Sqrt(rows)) * times);
+
+    /// <summary>The most rounds that are recorded, however many a run asks for: each takes some of the host's memory.</summary>
+    const int MostRounds = 1 << 20;
 
     /// <summary>For tests: what the card has, as if it had no more.</summary>
     public ulong MostBytes { get; set; } = ulong.MaxValue;
@@ -160,15 +119,16 @@ sealed partial class GpuSession
     /// <summary>Whether the run that is going on takes the time of each rule.</summary>
     bool isTimedByRule;
 
-    async ValueTask<Prepared> Prepare(ParallelProgram program, bool capture, int longest, long room, GpuBounds bounds)
+    /// <param name="size">The most rows that a table of the input may have.</param>
+    /// <param name="tried">What is known of its rounds.</param>
+    async ValueTask<Prepared> Prepare(ParallelProgram program, bool capture, long size, Tried tried, long room, GpuBounds bounds)
     {
-        var (recorded, most) = (rounds.GetValueOrDefault(program, []), granted.GetValueOrDefault(program, firstRounds));
-
         // Runs of about the same size have the same recording.
-        var doublings = BitOperations.Log2((uint)longest) + 1;
+        var doublings = BitOperations.Log2((ulong)size) + 1;
+        var most = RoundsFor(Math.Pow(2, doublings), bounds, tried.Rounds);
         var windows = WindowsOf(room);
         room = (long)BitOperations.RoundUpToPowerOf2((ulong)room);
-        var key = (program, capture, string.Join(' ', recorded.Append(most)), doublings, BitOperations.Log2((ulong)room), bounds, windows);
+        var key = (program, capture, string.Join(' ', tried.Taken.Append(most)), doublings, BitOperations.Log2((ulong)room), bounds, windows);
         uses++;
         if (programs.TryGetValue(key, out var known))
         {
@@ -181,7 +141,7 @@ sealed partial class GpuSession
         // parts of a quarter of one.
         var assumed = Assumed(Math.Pow(2, doublings), api.IsIntegrated);
         var parts = bounds.Parts > 0 ? bounds.Parts : assumed <= 1 ? 1 : (int)Math.Ceiling(assumed / 0.25);
-        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, recorded, most, doublings, bounds, !hasSubgroups ? GpuCommands.NarrowDigits : api.SweepsDigits ? GpuCommands.SweptDigits : GpuCommands.WideDigits, parts);
+        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, tried.Taken, most, doublings, bounds, !hasSubgroups ? GpuCommands.NarrowDigits : api.SweepsDigits ? GpuCommands.SweptDigits : GpuCommands.WideDigits, parts);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Recording.Steps.Count) + recording.Steps.Count > MostSteps)
         {
             var oldest = programs.MinBy(p => p.Value.LastUse);
@@ -190,13 +150,9 @@ sealed partial class GpuSession
             var other = oldest.Key.Item1;
             if (ReferenceEquals(other, program) || programs.Keys.Any(k => ReferenceEquals(k.Item1, other))) continue;
 
-            // Nothing of that program is left, so its kernels go too, and what was learned of it.
+            // Nothing of that program is left, so its kernels go too.
             Forget(other);
-            foreach (var isCaptured in (bool[])[false, true]) answered.Remove((other, isCaptured));
-            rounds.Remove(other);
-            granted.Remove(other);
-            learned.Remove(other);
-            lacked.Remove(other);
+
         }
 
         var made = programs[key] = new(recording, await Make(program, recording, windows)) { LastUse = uses };
@@ -220,60 +176,47 @@ sealed partial class GpuSession
     }
 
     /// <summary>
-    /// One submission and one wait. What a run lacks of memory or rounds ends it, and it says what it needs as far as it knows.
-    /// What is learned here lets the next one fit.
+    /// One submission and one wait. What a run lacks of memory or rounds ends it, and it says what it needs as far as it knows, with the
+    /// options that let the next one fit.
     /// </summary>
     public async ValueTask<DeviceResult> RunAsync(ParallelProgram program, InputColumns input, RunOptions options, GpuBounds bounds, Action? afterSubmit)
     {
-        (Submissions, Waits, MostDispatches, longestSeconds, slowestDispatch, isTimedByRule) = (0, 0, 0, 0, 0, options.TimeRules);
+        (Submissions, Waits, MostDispatches, longestSeconds, isTimedByRule) = (0, 0, 0, 0, options.TimeRules);
         var schedule = program.WebGpuSchedule;
         var longest = input.Tables.Select(t => t.Rows).Append(input.Bytes?.Length ?? 0).Max();
         var words = WordsOf(schedule, input);
         var allowed = Math.Min((options.Memory ?? UsualRoom) / 4, mostWords);
+        var tried = options.Tried;
+        var size = Math.Max(options.InputSize ?? longest, 1);
 
         // After a run that lacked memory comes one with several times what it knew to be needed, and much in any case, because
         // nobody knows what lies beyond the first table that had no place, and a run that starts over costs more than memory held
         // for a moment. A second one in a row gets all that the host allows. A card that has refused is not asked for that much.
-        var guess = lacked.TryGetValue(program, out var lack)
-            ? lack.Runs > 1 ? allowed : Math.Max(Margin * lack.Words, Refused == ulong.MaxValue ? AfterLack : LeastRoom)
+        var guess = tried.Lacks > 0
+            ? tried.Lacks > 1 ? allowed : Math.Max(Margin * (tried.Needed / 4), tried.Refused == long.MaxValue ? AfterLack : LeastRoom)
             : options.StartingMemory is { } known ? Math.Max(LeastRoom, Math.Max(words, (known + known / 4) / 4))
-            : Math.Max(LeastRoom, (long)(Math.Max(words, 1) * learned.GetValueOrDefault(program, FirstGuess)));
+            : Math.Max(LeastRoom, Math.Max(words, 1) * FirstGuess);
         if (WindowsOf(Math.Min(allowed, guess)) > 1 && !await SeesWindows()) allowed = Math.Min(allowed, 1L << windowBits);
         if (words > allowed) return NoRoom($"The input alone needs {words * 4} bytes.", words, words * 4, []);
         var room = Math.Min(guess, allowed);
-        // One refusal may be only that the card was full for a moment: a program that has not lacked memory asks the same again. A search
-        // for what the card holds begins after a lack, or after a second refusal.
-        SearchEnded = false;
-        if (Refused != ulong.MaxValue && (lacked.ContainsKey(program) || Refusing > 1))
+        if (tried.IsSearching)
         {
-            var before = lacked.GetValueOrDefault(program);
-            var had = before.Had * 4;
-            if (Refusals.MostToAsk((long)Refused, had, Math.Max(before.Words, words) * 4) is not { } asking)
-            {
-                SearchEnded = true;
-                return NoRoom($"The card refused {Refused} bytes, and a run of {had} had too few.", Math.Max(before.Words, words), Math.Max(before.Words, words) * 4, [], isBeyond: true);
-            }
+            if (tried.MostToAsk(words * 4) is not { } asking)
+                return NoRoom($"The card refused {tried.Refused} bytes, and a run of {tried.Had} had too few.", Math.Max(tried.Needed / 4, words), Math.Max(tried.Needed, words * 4), [], isBeyond: true);
             room = Math.Min(room, Math.Max(asking / 4, words));
         }
 
-
         // A card cannot say how much a copy takes, so how much of the outputs is read back is decided now. All of them have their
-        // place among the tables, so as much as those have is always enough. Once a run has shown how large they are, it is less.
+        // place among the tables, so as much as those have is always enough. Once a run has shown how large they are, it is less, with
+        // a little to spare for an answer that grows. Every word of it is copied, so not much.
         var largest = (long)Math.Min(api.MaxBinding, api.MaxBufferSize / 2) / 4;
-        long given;
-        if (answered.TryGetValue((program, options.Capture), out var last))
-        {
-            var expected = (long)(last.Words * Math.Max(1, words / (double)Math.Max(last.Input, 1)));
-            // A little to spare for an answer that grows. Every word of it is copied, so not much.
-            given = Math.Min(Math.Max(expected + expected / 16, FewestResults), Math.Max(room, expected));
-        }
-        else
-        {
-            given = lacked.ContainsKey(program) ? Math.Min(room, Math.Max(UsualRoom / 2, 4 * words)) : room;
-        }
+        var expected = tried.Answer / 4;
+        var given = expected > 0 ? Math.Min(Math.Max(expected + expected / 16, FewestResults), Math.Max(room, expected))
+            : tried.Lacks > 0 ? Math.Min(room, Math.Max(UsualRoom / 2, 4 * words))
+            : room;
 
         given = Math.Max(Math.Min(given, largest), 1);
-        var prepared = await Prepare(program, options.Capture, longest, room, bounds);
+        var prepared = await Prepare(program, options.Capture, size, tried, room, bounds);
         var recording = prepared.Recording;
 
         var initial = new uint[recording.StateSize];
@@ -282,16 +225,15 @@ sealed partial class GpuSession
         initial[recording.Allowed] = (uint)allowed;
         initial[recording.ResultRoom] = (uint)given;
         var rows = (double)Math.Max(longest, 1);
-        dispatchesEach = DispatchesEach(program, rows);
-        var result = await Execute(prepared, schedule, input, initial, room, given, afterSubmit,
-            (answers, passes) => Finish(program, options, prepared, initial.Length, words, room, answers, passes));
-        paces[program] = (rows, slowestDispatch);
-        return result;
+        dispatchesEach = DispatchesEach(rows);
+        return await Execute(prepared, schedule, input, initial, room, given, afterSubmit,
+            (answers, passes) => Finish(program, options, prepared, initial.Length, room, allowed, answers, passes));
     }
 
     /// <summary>Takes what a run left behind: the state, when passes began and ended, and the outputs.</summary>
-    unsafe DeviceResult Finish(ParallelProgram program, RunOptions options, Prepared prepared, int stateWords, long words, long room, nint answers, IReadOnlyList<int> passes)
+    unsafe DeviceResult Finish(ParallelProgram program, RunOptions options, Prepared prepared, int stateWords, long room, long allowed, nint answers, IReadOnlyList<int> passes)
     {
+        var tried = options.Tried;
         var (schedule, recording) = (program.WebGpuSchedule, prepared.Recording);
         var bytes = (byte*)answers;
         var stateBytes = StateBytes(stateWords);
@@ -310,8 +252,11 @@ sealed partial class GpuSession
         {
             // What is needed is known up to the table that had no place. What comes after it, nobody has counted.
             var lacking = (long)final[GpuState.Detail];
-            lacked[program] = (lacking, lacked.GetValueOrDefault(program).Runs + 1, room);
-            return NoRoom($"The run needs at least {lacking * 4} bytes, and had {room * 4} for its tables.", lacking, lacking * 4, costs) with { Computation = computation };
+            return NoRoom($"The run needs at least {lacking * 4} bytes, and had {room * 4} for its tables.", lacking, lacking * 4, costs) with
+            {
+                Computation = computation,
+                Next = room < allowed && lacking <= MostOfCard ? options with { Tried = tried.Lacking(room * 4, lacking * 4) } : null,
+            };
         }
 
         var most = (long)final[GpuState.Most];
@@ -319,25 +264,30 @@ sealed partial class GpuSession
             return new(RunStatus.Defect, recording.Promises[(int)final[GpuState.Detail]], most * 4, costs) { Computation = computation };
         if (final[GpuState.Failure] == GpuState.NoRounds)
         {
-            // Loops may take more rounds than the last time without asking the host, up to what it has allowed. If one had fewer
-            // than that, the next run has all of it, and otherwise many times as many, so that one more run is mostly enough:
-            // rounds with no work cost almost nothing, and nobody can know how many a repeat still has ahead.
-            var had = granted.GetValueOrDefault(program, firstRounds);
-            if (!(rounds.Remove(program, out var recorded) && recorded.Any(r => r < had))) granted[program] = had * MoreRounds;
-            return new(RunStatus.NeedsMoreRounds, $"A repeat was not finished within its recorded rounds. The next run has {granted.GetValueOrDefault(program, firstRounds)}.", most * 4, costs) { Computation = computation };
+            // If a loop had fewer because a run before took fewer, the next has as many as the input's size calls for, and otherwise many times
+            // as many, so that one more run is mostly enough: nobody can know how many a repeat still has ahead.
+            var wasShort = tried.Taken.Any(rounds => rounds < recording.MostRounds);
+            return new(RunStatus.NeedsMoreRounds, "A repeat was not finished within its recorded rounds. A run with the options of this result's Next has more.", most * 4, costs)
+            {
+                Computation = computation,
+                Next = wasShort ? options with { Tried = tried with { Taken = [] } }
+                    : recording.MostRounds < MostRounds ? options with { Tried = tried with { Taken = [], Rounds = tried.Rounds * MoreRounds } }
+                    : null,
+            };
         }
 
-        learned[program] = Math.Max(learned.GetValueOrDefault(program), most * 1.25 / Math.Max(words, 1));
-        lacked.Remove(program);
-        var enough = new int[recording.LoopRounds.Count];
-        for (var i = 0; i < enough.Length; i++) enough[i] = Math.Min(RoundsFor((int)final[recording.LoopRounds[i].Count] * recording.LoopRounds[i].Times), granted.GetValueOrDefault(program, firstRounds));
-        rounds[program] = enough;
         var size = 0L;
         foreach (var output in recording.Outputs) size += (long)final[output.Rows] * output.WordsPerRow;
-        answered[(program, options.Capture)] = (size, words);
+        var taken = new int[recording.LoopRounds.Count];
+        for (var i = 0; i < taken.Length; i++) taken[i] = Math.Min(RoundsAfter((int)final[recording.LoopRounds[i].Count] * recording.LoopRounds[i].Times), recording.MostRounds);
+        var next = options with { StartingMemory = most * 4, Tried = new() { Answer = Math.Max(size * 4, 1), Rounds = tried.Rounds, Taken = taken } };
         if (final[GpuState.Published] == 0)
-            return NoRoom($"The answer takes {size * 4} bytes, more than was kept ready to read it back.", most, most * 4, costs, size > (long)Math.Min(api.MaxBinding, api.MaxBufferSize / 2) / 4) with { Computation = computation };
-        var done = new DeviceResult(RunStatus.Done, null, most * 4, costs) { Computation = computation };
+        {
+            var isTooLong = size > (long)Math.Min(api.MaxBinding, api.MaxBufferSize / 2) / 4;
+            return NoRoom($"The answer takes {size * 4} bytes, more than was kept ready to read it back.", most, most * 4, costs, isTooLong) with { Computation = computation, Next = isTooLong ? null : next };
+        }
+
+        var done = new DeviceResult(RunStatus.Done, null, most * 4, costs) { Computation = computation, Next = next };
         return Given(schedule, options, done, Outputs(schedule, recording, final, (nint)outputs));
     }
 
@@ -350,10 +300,10 @@ sealed partial class GpuSession
     };
 
     /// <summary>
-    /// How many rounds to record when the last run took so many. Rounds without work still take a little time each. There are
+    /// How many rounds to record after a run that took so many. Rounds without work still take a little time each. There are
     /// some to spare, and only a few different numbers, because each needs a recording of its own.
     /// </summary>
-    static int RoundsFor(int taken)
+    static int RoundsAfter(int taken)
     {
         var needed = taken + taken / 8 + 2;
         var power = (int)BitOperations.RoundUpToPowerOf2((uint)needed);

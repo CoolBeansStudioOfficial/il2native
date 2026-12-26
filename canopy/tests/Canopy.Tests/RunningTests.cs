@@ -161,12 +161,24 @@ public class RunningTests
 
             public static (RunStatus, long, int) Many(Device device, long memory) => Of(3000, device, memory);
 
-            public static (RunStatus, bool) Beyond(Device device, long memory)
+            // Runs until one is done or nothing is left to try: its status, whether that is beyond the device, what it needed, and how many there were.
+            public static (RunStatus, bool, long, int) Until(Device device, int rows, long memory)
             {
                 var input = new P.Input();
-                for (var i = 0; i < 3000; i++) input.N.Add(new(i, 0));
+                for (var i = 0; i < rows; i++) input.N.Add(new(i, 0));
                 var result = P.Run(input, device, new RunOptions { Memory = memory });
-                return (result.Status, result.IsBeyondDevice);
+                var runs = 1;
+                for (; result.Status != RunStatus.Done && result.Next is { } next; runs++) result = P.Run(input, device, next);
+                return (result.Status, result.IsBeyondDevice, result.MemoryNeeded, runs);
+            }
+
+            // The run after one that lacked memory, with what that one says.
+            public static (RunStatus, long, int) Second(Device device)
+            {
+                var input = new P.Input();
+                for (var i = 0; i < 1500; i++) input.N.Add(new(i, 0));
+                var result = P.Run(input, device, P.Run(input, device).Next);
+                return (result.Status, result.MemoryNeeded, result.Output?.F.Count ?? 0);
             }
 
             public static (RunStatus, long, int) Told(Device device, long memory, long needed) => Of(3000, device, memory, needed);
@@ -185,56 +197,48 @@ public class RunningTests
     [Trait("Needs", "Cards")]
     public void A_run_that_lacked_memory_does_not_make_the_next_ones_take_all_the_host_allows_on_cuda()
     {
-        var run = Build.Load(Pairs).GetType("Host")!.GetMethod("With")!;
+        var run = Build.Load(Pairs).GetType("Host")!.GetMethod("Until")!;
         OnCards(devices =>
         {
             foreach (var device in devices.OfType<CudaDevice>())
             {
+                // Each run asks for no less than the one before it, so the last one says it for all.
                 const long Allowed = 1L << 30;
-                var status = RunStatus.NeedsMoreRoom;
-                for (var runs = 0; runs < 4 && status == RunStatus.NeedsMoreRoom; runs++)
-                {
-                    (status, _, _) = ((RunStatus, long, int))run.Invoke(null, [device, Allowed])!;
-                    var asked = device.Asked;
-                    Assert.True(asked <= Allowed / 4, $"{device.Name}: run {runs} asked for {asked} bytes");
-                }
-
+                var (status, _, _, runs) = ((RunStatus, bool, long, int))run.Invoke(null, [device, 1500, Allowed])!;
                 Assert.Equal(RunStatus.Done, status);
+                Assert.InRange(runs, 2, 4);
+                Assert.True(device.Asked <= Allowed / 4, $"{device.Name}: the last of {runs} runs asked for {device.Asked} bytes");
             }
         });
     }
 
     /// <summary>
-    /// A card that refuses memory is asked for less the next time, though its device was given up with the refusal, and what it learned
-    /// of the program stays. So a run that the card can hold is found in a few runs, and one it cannot hold is said to be beyond it.
+    /// A run after one that a card refused memory asks for less, and never for less than a run is known to need, though the device was given up
+    /// with the refusal: the options say it. So a run that the card can hold is found in a few runs, also where it holds hardly more than
+    /// that, and one it cannot hold is said to be beyond it.
     /// </summary>
     [Fact]
     [Trait("Needs", "Cards")]
-    public void What_a_card_refuses_is_remembered_until_the_run_fits_or_cannot()
+    public void What_a_card_refuses_is_said_to_the_next_run_until_it_fits_or_cannot()
     {
-        var host = Build.Load(Pairs).GetType("Host")!;
-        var (run, beyond) = (host.GetMethod("Many")!, host.GetMethod("Beyond")!);
+        var run = Build.Load(Pairs).GetType("Host")!.GetMethod("Until")!;
         using var library = WebGpuLibrary.Open(Devices.LibraryPath);
         using var cuda = CudaDriver.Open();
         foreach (var device in (Device[])[.. library.Devices, .. cuda.Devices])
         {
             // What it takes where nothing is refused.
-            var (status, needed, _) = (RunStatus.NeedsMoreRoom, 0L, 0);
-            for (var runs = 0; runs < 8 && status == RunStatus.NeedsMoreRoom; runs++) (status, needed, _) = ((RunStatus, long, int))run.Invoke(null, [device, 1L << 31])!;
+            var (status, isBeyond, needed, _) = ((RunStatus, bool, long, int))run.Invoke(null, [device, 3000, 1L << 31])!;
             Assert.True(status == RunStatus.Done, $"{device.Name}: {status}");
 
-            foreach (var (holds, fits) in ((ulong, bool)[])[((ulong)needed * 3 / 2, true), ((ulong)needed / 2, false)])
+            foreach (var (holds, fits) in ((ulong, bool)[])[((ulong)needed * 3 / 2, true), ((ulong)needed * 9 / 8, true), ((ulong)needed / 2, false)])
             {
                 using var again = WebGpuLibrary.Open(Devices.LibraryPath);
                 using var other = CudaDriver.Open();
                 var card = ((Device[])[.. again.Devices, .. other.Devices]).Single(d => d.Name == device.Name);
                 if (card is GpuDevice gpu) gpu.MostBytes = holds;
                 else ((CudaDevice)card).MostBytes = holds;
-                var isBeyond = false;
-                var count = 0;
-                for (status = RunStatus.NeedsMoreRoom; count < 10 && status == RunStatus.NeedsMoreRoom && !isBeyond; count++)
-                    (status, isBeyond) = ((RunStatus, bool))beyond.Invoke(null, [card, 1L << 31])!;
-                Assert.True(fits ? status == RunStatus.Done : isBeyond, $"{card.Name}, {holds} of {needed} bytes: {status}, beyond {isBeyond}, after {count} runs");
+                (status, isBeyond, _, var count) = ((RunStatus, bool, long, int))run.Invoke(null, [card, 3000, 1L << 31])!;
+                Assert.True((fits ? status == RunStatus.Done : isBeyond) && count <= 12, $"{card.Name}, {holds} of {needed} bytes: {status}, beyond {isBeyond}, after {count} runs");
             }
         }
     }
@@ -247,14 +251,13 @@ public class RunningTests
     public void A_run_told_what_it_needs_is_done_at_once()
     {
         var host = Build.Load(Pairs).GetType("Host")!;
-        var (run, told) = (host.GetMethod("Many")!, host.GetMethod("Told")!);
+        var (run, told) = (host.GetMethod("Until")!, host.GetMethod("Told")!);
         foreach (var name in Names())
         {
             var needed = 0L;
             With(name, device =>
             {
-                var (status, memory, runs) = (RunStatus.NeedsMoreRoom, 0L, 0);
-                for (; runs < 8 && status == RunStatus.NeedsMoreRoom; runs++) (status, memory, _) = ((RunStatus, long, int))run.Invoke(null, [device, 1L << 31])!;
+                var (status, _, memory, runs) = ((RunStatus, bool, long, int))run.Invoke(null, [device, 3000, 1L << 31])!;
                 Assert.True(status == RunStatus.Done && runs > 1, $"{name}: {status} after {runs} runs, though nothing was known");
                 needed = memory;
             });
@@ -290,16 +293,15 @@ public class RunningTests
     [Trait("Needs", "Cards")]
     public void A_program_that_lacked_a_little_is_done_on_a_card_that_holds_little()
     {
-        var run = Build.Load(Pairs).GetType("Host")!.GetMethod("With")!;
+        var run = Build.Load(Pairs).GetType("Host")!.GetMethod("Until")!;
         OnCards(devices =>
         {
             foreach (var device in devices)
             {
                 if (device is GpuDevice gpu) gpu.MostBytes = 300 << 20;
                 else ((CudaDevice)device).MostBytes = 300 << 20;
-                var (status, runs) = (RunStatus.NeedsMoreRoom, 0);
-                for (; runs < 3 && status == RunStatus.NeedsMoreRoom; runs++) (status, _, _) = ((RunStatus, long, int))run.Invoke(null, [device, 1L << 31])!;
-                Assert.True(status == RunStatus.Done, $"{device.Name}: {status} after {runs} runs");
+                var (status, _, _, runs) = ((RunStatus, bool, long, int))run.Invoke(null, [device, 1500, 1L << 31])!;
+                Assert.True(status == RunStatus.Done && runs <= 3, $"{device.Name}: {status} after {runs} runs");
             }
         });
     }
@@ -308,7 +310,8 @@ public class RunningTests
     [Trait("Needs", "Cards")]
     public void Too_little_memory_ends_the_run_and_the_next_one_fits()
     {
-        var run = Build.Load(Pairs).GetType("Host")!.GetMethod("Run")!;
+        var host = Build.Load(Pairs).GetType("Host")!;
+        var (run, second) = (host.GetMethod("Run")!, host.GetMethod("Second")!);
         OnCards(devices =>
         {
             foreach (var device in devices)
@@ -318,7 +321,7 @@ public class RunningTests
                 Assert.True(needed > 16 << 20, $"{device.Name}: {needed}");
 
                 // One more run is enough: CUDA gives it twice what was needed, and no less than 64 MB, and WebGPU all that the host allows.
-                (status, needed, rows) = ((RunStatus, long, int))run.Invoke(null, [device])!;
+                (status, needed, rows) = ((RunStatus, long, int))second.Invoke(null, [device])!;
                 Assert.Equal((1, 1), Asked(device));
                 Assert.True(status == RunStatus.Done, $"{device.Name}: {status} {needed}");
                 Assert.Equal((RunStatus.Done, 2_250_000), (status, rows));
@@ -341,13 +344,13 @@ public class RunningTests
         [Pipeline(Inputs = [typeof(Node), typeof(Edge)], Stages = [typeof(S)], Outputs = [typeof(Reached)])] public static partial class P;
         public static class Host
         {
-            public static (RunStatus, int) Run(Device device)
+            public static (RunStatus, int, RunOptions?) Run(Device device, RunOptions? options)
             {
                 var input = new P.Input();
                 var nodes = System.Linq.Enumerable.ToList(System.Linq.Enumerable.Select(System.Linq.Enumerable.Range(0, 300), i => input.Node.Add(new(i == 0))));
                 for (var i = 0; i < 299; i++) input.Edge.Add(new(nodes[i], nodes[i + 1]));
-                var result = P.Run(input, device, new RunOptions { Unsolved = true });
-                return (result.Status, result.Output?.Reached.Count ?? 0);
+                var result = P.Run(input, device, options ?? new RunOptions { Unsolved = true });
+                return (result.Status, result.Output?.Reached.Count ?? 0, result.Next);
             }
         }
         """;
@@ -361,12 +364,13 @@ public class RunningTests
         foreach (var device in library.Devices.Cast<GpuDevice>())
         {
             device.FirstRounds = 4;
-            var (status, rows) = ((RunStatus, int))run.Invoke(null, [device])!;
+            var (status, rows, next) = ((RunStatus, int, RunOptions?))run.Invoke(null, [device, null])!;
             Assert.Equal((RunStatus.NeedsMoreRounds, 0, (1, 1)), (status, rows, Asked(device)));
             for (var i = 0; i < 12 && status == RunStatus.NeedsMoreRounds; i++)
             {
-                (status, rows) = ((RunStatus, int))run.Invoke(null, [device])!;
-                Assert.Equal((1, 1), Asked(device));
+                (status, rows, next) = ((RunStatus, int, RunOptions?))run.Invoke(null, [device, next])!;
+                // Many rounds go to the card in several pieces, with one wait after the last.
+                Assert.Equal(1, device.Waits);
             }
 
             Assert.Equal((RunStatus.Done, 300), (status, rows));

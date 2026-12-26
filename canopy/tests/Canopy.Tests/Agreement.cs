@@ -71,39 +71,59 @@ static class Agreement
     /// <summary>Runs a pipeline that must finish, keeping every table. A run that needs more room is run again with what it says.</summary>
     public static object Run(Type pipeline, object input, Device device)
     {
-        var (result, status, problem) = TryRun(pipeline, input, device);
-        for (var i = 0; i < 8 && status == RunStatus.NeedsMoreRoom; i++)
-            (result, status, problem) = TryRun(pipeline, input, device, More(result, device));
+        var (result, status, problem) = Finished(pipeline, input, device, new() { Capture = true });
         Assert.True(status == RunStatus.Done, $"{device.Name}: {status} {problem}");
         return result;
     }
 
-    /// <summary>
-    /// The allowance for the next run after one that needed more room. A card that only guessed too little takes what it lacked from
-    /// what it may have without being told, so nothing is said until that is not enough. A card that tests let see the heap through narrow windows
-    /// has less than it could, so one that cannot hold a run with those gets windows of twice the width, as often as it takes.
-    /// </summary>
-    static long? More(object result, Device device)
+    /// <summary>The most runs of a pipeline before a test gives up. A card that others fill is asked for less many times.</summary>
+    const int MostRuns = 24;
+
+    /// <summary>Runs a pipeline until a run is done or nothing is left that could help it.</summary>
+    static (object Result, RunStatus Status, string? Problem) Finished(Type pipeline, object input, Device device, RunOptions options)
     {
-        if (device is Canopy.WebGpu.GpuDevice card && card.WindowBits < Canopy.WebGpu.GpuBounds.Usual(card.IsDedicated).WindowBits && true.Equals(result.GetType().GetProperty("IsBeyondDevice")!.GetValue(result)))
-            card.WindowBits++;
-        var needed = (long)result.GetType().GetProperty("MemoryNeeded")!.GetValue(result)!;
-        return needed < 64 << 20 ? null : 2 * needed;
+        for (var runs = 1; ; runs++)
+        {
+            var (result, status, problem) = Once(pipeline, input, device, options);
+            if (runs == MostRuns || status is not (RunStatus.NeedsMoreRounds or RunStatus.NeedsMoreRoom) || Again(result, device, options) is not { } next) return (result, status, problem);
+            options = next;
+        }
     }
 
-    /// <summary>Runs a pipeline with as many rounds as it needs, keeping every table.</summary>
-    public static (object Result, RunStatus Status, string? Problem) TryRun(Type pipeline, object input, Device device, long? memory = null)
+    static (object Result, RunStatus Status, string? Problem) Once(Type pipeline, object input, Device device, RunOptions options)
     {
-        object result;
-        object? status;
-        do
-        {
-            result = pipeline.GetMethod("Run")!.Invoke(null, [input, device, new RunOptions { Capture = true, Memory = memory }])!;
-            status = result.GetType().GetProperty("Status")!.GetValue(result);
-        }
-        while (RunStatus.NeedsMoreRounds.Equals(status));
+        var result = pipeline.GetMethod("Run")!.Invoke(null, [input, device, options])!;
+        return (result, (RunStatus)result.GetType().GetProperty("Status")!.GetValue(result)!, (string?)result.GetType().GetProperty("Problem")!.GetValue(result));
+    }
 
-        return (result, (RunStatus)status!, (string?)result.GetType().GetProperty("Problem")!.GetValue(result));
+    static RunOptions? Next(object result) => (RunOptions?)result.GetType().GetProperty("Next")!.GetValue(result);
+
+    /// <summary>
+    /// The options for the next run after one that was not done: what the run says, or more memory where it had all that it was allowed. A card
+    /// that tests let see the heap through narrow windows has less than it could, so one that cannot hold a run with those gets windows of
+    /// twice the width, as often as it takes.
+    /// </summary>
+    static RunOptions? Again(object result, Device device, RunOptions options)
+    {
+        if (Next(result) is { } next) return next;
+        var needed = (long)result.GetType().GetProperty("MemoryNeeded")!.GetValue(result)!;
+        var allowed = new RunOptions { Capture = options.Capture, Unsolved = options.Unsolved, Memory = Math.Max(2 * needed, options.Memory ?? 0) };
+        if (!true.Equals(result.GetType().GetProperty("IsBeyondDevice")!.GetValue(result))) return allowed;
+        if (device is not Canopy.WebGpu.GpuDevice card || card.WindowBits >= Canopy.WebGpu.GpuBounds.Usual(card.IsDedicated).WindowBits) return null;
+        card.WindowBits++;
+        return allowed;
+    }
+
+    /// <summary>Runs a pipeline with as many rounds as it needs, keeping every table, and no other run if it lacks room.</summary>
+    public static (object Result, RunStatus Status, string? Problem) TryRun(Type pipeline, object input, Device device, long? memory = null, bool mayLack = false)
+    {
+        var options = new RunOptions { Capture = true, Memory = memory };
+        while (true)
+        {
+            var (result, status, problem) = Once(pipeline, input, device, options);
+            if (!(status == RunStatus.NeedsMoreRounds || (mayLack && status == RunStatus.NeedsMoreRoom)) || Next(result) is not { } next) return (result, status, problem);
+            options = next;
+        }
     }
 
     /// <summary>Requires that two devices gave the same tables, sets and bytes.</summary>
@@ -141,18 +161,8 @@ static class Agreement
     /// </summary>
     public static void SameSolved(Type pipeline, object input, object expected, Device device, string where)
     {
-        object result;
-        object? status;
-        var (options, more) = ((RunOptions?)null, 0);
-        do
-        {
-            result = pipeline.GetMethod("Run")!.Invoke(null, [input, device, options])!;
-            status = result.GetType().GetProperty("Status")!.GetValue(result);
-            if (RunStatus.NeedsMoreRoom.Equals(status)) options = new() { Memory = More(result, device) };
-        }
-        while (RunStatus.NeedsMoreRounds.Equals(status) || (RunStatus.NeedsMoreRoom.Equals(status) && more++ < 8));
-
-        Assert.True(RunStatus.Done.Equals(status), $"{where}, solved: {status} {result.GetType().GetProperty("Problem")!.GetValue(result)}");
+        var (result, status, problem) = Finished(pipeline, input, device, new());
+        Assert.True(status == RunStatus.Done, $"{where}, solved: {status} {problem}");
         var (left, right) = (expected.GetType().GetProperty("Output")!.GetValue(expected)!, result.GetType().GetProperty("Output")!.GetValue(result)!);
         foreach (var property in left.GetType().GetProperties())
         {

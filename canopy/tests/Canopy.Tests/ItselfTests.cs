@@ -90,7 +90,7 @@ public class ItselfTests
 
                 public static global::Canopy.RunResult<O> Run<O>(global::System.Func<global::Canopy.RunOptions, global::Canopy.RunResult<O>> run, global::Canopy.RunOptions options) where O : class
                 {
-                    var result = run(Seen == null ? options : new global::Canopy.RunOptions { Capture = true, Memory = options.Memory });
+                    var result = run(Seen == null ? options : options with { Capture = true });
                     Seen?.Invoke(result);
                     var device = Device;
                     if (Difference != null || device == global::Canopy.Device.SingleCore || result.Status != global::Canopy.RunStatus.Done) return result;
@@ -120,7 +120,7 @@ public class ItselfTests
                     for (long room = 1L << 28; room <= 1L << 32; room <<= 2)
                     {
                         var result = run(new global::Canopy.RunOptions { Capture = capture, Memory = room });
-                        while (result.Status == global::Canopy.RunStatus.NeedsMoreRounds) result = run(new global::Canopy.RunOptions { Capture = capture, Memory = room });
+                        while (result.Status != global::Canopy.RunStatus.Done && result.Next != null) result = run(result.Next);
                         if (result.Status == global::Canopy.RunStatus.Done) return result;
                         if (result.Status != global::Canopy.RunStatus.NeedsMoreRoom) break;
                     }

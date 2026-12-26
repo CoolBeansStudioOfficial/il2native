@@ -664,6 +664,9 @@ sealed class GpuRecording
 
     readonly List<(int, int)> loopRounds = [];
 
+    /// <summary>How many rounds are recorded of a loop without a limit of which nothing is known.</summary>
+    public int MostRounds => mostRounds;
+
     /// <summary>How many rounds are recorded of the loop without a limit that is being recorded.</summary>
     int RoundsHere() => loopRounds.Count < rounds.Count ? rounds[loopRounds.Count] : mostRounds;
 

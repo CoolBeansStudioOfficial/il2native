@@ -31,10 +31,12 @@ public class CollapseTests
 
         int TriesOn(Device device)
         {
+            RunOptions? options = new();
             for (var tries = 1; ; tries++)
             {
-                var result = typeof(Collapsed).GetMethod("Run")!.Invoke(null, [input, device, new RunOptions()])!;
-                if (!RunStatus.NeedsMoreRounds.Equals(result.GetType().GetProperty("Status")!.GetValue(result))) return tries;
+                var result = Collapsed.Run(input, device, options);
+                if (result.Status != RunStatus.NeedsMoreRounds) return tries;
+                options = result.Next;
             }
         }
     }

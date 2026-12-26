@@ -64,8 +64,14 @@ public class CostTests
         foreach (var device in Devices.Parallel)
         {
             RunResult<Specification.Output> result;
-            do result = Specification.Run(input, device, new() { Unsolved = isUnsolved, TimeRules = true });
+            RunOptions? options = new() { Unsolved = isUnsolved, TimeRules = true };
+            do
+            {
+                result = Specification.Run(input, device, options);
+                options = result.Next;
+            }
             while (result.Status == RunStatus.NeedsMoreRounds);
+
             Assert.Equal(RunStatus.Done, result.Status);
             var reach = result.Costs.Where(c => c.Rule.Contains("Reachability")).ToList();
             Assert.NotEmpty(reach);
