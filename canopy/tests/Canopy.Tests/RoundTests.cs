@@ -902,6 +902,31 @@ public class RoundTests
         });
     }
 
+    /// <summary>
+    /// Rows of bits on the processor are as long as the part of the graph that their node is in needs: many small parts and one too large for a line of
+    /// memory, with circles in them, whose values lie among each other.
+    /// </summary>
+    [Fact]
+    public void Closures_of_many_parts_agree_as_bits_on_cores()
+    {
+        var random = new Random(5);
+        const int Large = 1500, Parts = 400;
+        (int From, int To)[] edges =
+        [
+            .. Enumerable.Range(0, 4 * Large).Select(_ => (random.Next(Large) * Parts, random.Next(Large) * Parts)),
+            .. Enumerable.Range(1, Parts - 1).SelectMany(part => Enumerable.Range(0, 3 * (part % 7 + 2)).Select(_ => (random.Next(part % 90 + 2) * Parts + part, random.Next(part % 90 + 2) * Parts + part))),
+        ];
+        var bounds = Canopy.Cpu.CpuBounds.Usual with { CloseLinks = 0, CloseSetup = 0, ClosePrice = int.MaxValue, CloseShare = 1 };
+        foreach (var (pipeline, fill) in new[] { ("Forward", "Forwards"), ("Backward", "Backwards") })
+        {
+            var type = Along.Value.GetType(pipeline)!;
+            var input = Along.Value.GetType("Host")!.GetMethod(fill)!.Invoke(null, [edges])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var cores in (int[])[1, 3, 16])
+                Agreement.SameSolved(type, input, expected, new Canopy.Cpu.CpuDevice(new(cores, 64) { Bounds = bounds }), $"{pipeline}, {cores} cores");
+        }
+    }
+
     /// <summary>A closure whose rows of bits would take more than an eighth of the memory that the host allows goes by lists.</summary>
     [Fact]
     [Trait("Needs", "Cards")]

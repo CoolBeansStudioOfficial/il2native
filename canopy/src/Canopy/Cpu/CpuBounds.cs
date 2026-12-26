@@ -41,7 +41,14 @@ sealed record CpuBounds
     /// <summary>From how many links and facts a closure is found as bits, and how much of that is a share of its own.</summary>
     public int CloseLinks { get; init; } = 1 << 10;
 
-    public int CloseFacts { get; init; } = 1 << 16;
+    /// <summary>What setting up rows of bits costs each link, in words of rows; see <see cref="Limits"/>.</summary>
+    public int CloseSetup { get; init; } = 20;
+
+    /// <summary>
+    /// How many words of rows of bits cost as much as one fact found round by round, so that rows of bits are taken while they have fewer words to go
+    /// through than so many times the facts that there could be; see <see cref="Limits"/>.
+    /// </summary>
+    public int ClosePrice { get; init; } = 32;
 
     public int CloseShare { get; init => field = Within(value, 1, "The work is divided by it."); } = 1 << 14;
 
@@ -102,7 +109,8 @@ sealed record CpuBounds
         {
             GroupByTableRows = One(1 << 12, 1), ListedKeys = One(1 << 15, 0), SortFewRows = One(64, 0), SortGrainsForCores = One(32, 0),
             SortFromTopRows = One(1 << 17, 1), SharedRows = One(1 << 16, 1), ExpandUncountedRows = One(1 << 20, 0), OrderedFacts = One(1 << 5, 0),
-            CopiedByCoresRows = One(1 << 14, 0), ClimbFurthest = One(1 << 10, 1), CloseLinks = One(1 << 10, 0), CloseFacts = One(1 << 16, 0),
+            CopiedByCoresRows = One(1 << 14, 0), ClimbFurthest = One(1 << 10, 1), CloseLinks = One(1 << 10, 0), CloseSetup = One(20, 0),
+            ClosePrice = isLowest || random.Next(3) == 0 ? int.MaxValue : One(32, 1),
             CloseShare = One(1 << 14, 1), SampledLinks = One(4, 0), SplitLinks = One(1 << 17, 1), ClaimChunkBits = bits, ClaimBatch = Math.Clamp(One(512, 16), 16, 1 << bits),
             ClaimFan = One(16, 1), GrownRows = One(1 << 10, 1), NearSlots = One(1 << 18, 0), LookTwiceRows = One(1 << 16, 1), BestFew = One(128, 1),
             PreferredFew = One(1024, 1), BestTogetherFacts = One(1024, 1), PushShare = One(256, 1), PushTurn = One(1 << 14, 1), ImproveShare = One(64, 1),
