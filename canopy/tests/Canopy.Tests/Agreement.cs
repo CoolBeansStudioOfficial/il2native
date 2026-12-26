@@ -85,7 +85,7 @@ static class Agreement
     /// </summary>
     static long? More(object result, Device device)
     {
-        if (device is Canopy.WebGpu.GpuDevice card && card.WindowBits < Canopy.WebGpu.GpuBounds.Usual(card.Vendor).WindowBits && true.Equals(result.GetType().GetProperty("IsBeyondDevice")!.GetValue(result)))
+        if (device is Canopy.WebGpu.GpuDevice card && card.WindowBits < Canopy.WebGpu.GpuBounds.Usual(card.IsDedicated).WindowBits && true.Equals(result.GetType().GetProperty("IsBeyondDevice")!.GetValue(result)))
             card.WindowBits++;
         var needed = (long)result.GetType().GetProperty("MemoryNeeded")!.GetValue(result)!;
         return needed < 64 << 20 ? null : 2 * needed;
