@@ -840,14 +840,14 @@ public class RoundTests
         {
             foreach (var device in Devices.On(library))
             {
-                // The rounds give way to rows of bits at once, after their first facts, in the middle of them, or never.
+                // The rounds give way to rows of bits at once, beyond as many facts as there are links, beyond four times as many, or never.
                 if (device is not (Canopy.WebGpu.GpuDevice or Canopy.Cuda.CudaDevice)) continue;
                 foreach (var (pipeline, fill) in new[] { ("Forward", "Forwards"), ("Backward", "Backwards") })
                 {
                     var type = Along.Value.GetType(pipeline)!;
                     var input = Along.Value.GetType("Host")!.GetMethod(fill)!.Invoke(null, [edges])!;
                     var expected = Agreement.Run(type, input, Device.Scalar);
-                    foreach (var after in (int[])[0, 1, 20_000, int.MaxValue])
+                    foreach (var after in (int[])[0, 1, 4, int.MaxValue])
                     {
                         if (device is Canopy.WebGpu.GpuDevice gpu) gpu.Bounds = gpu.Bounds with { CloseAfter = after };
                         if (device is Canopy.Cuda.CudaDevice card) card.Bounds = card.Bounds with { CloseAfter = after };
