@@ -170,7 +170,12 @@ static class Closing
         var (startCount, placeCount) = (starts.Length, places.Length);
         if (links < (long)LinksForPlace * placeCount) return null;
         var (fromPlaces, toPlaces, movedPlaces) = (numbers[0], numbers[1], numbers[2]);
-        var (part, facts) = Parts(fromPlaces, toPlaces, links, startNumbers[0], movedPlaces, before, placeCount, startCount, workers);
+
+        // Where one part holds nearly all, all is taken as one part: no link leads out of that either, rows are hardly longer, and whatever is
+        // numbered or listed part by part is where it was.
+        var isOne = IsNearlyOnePart(fromPlaces, toPlaces, links, placeCount);
+        var (part, facts) = isOne ? (new int[placeCount + startCount], (long)placeCount * startCount)
+            : Parts(fromPlaces, toPlaces, links, startNumbers[0], movedPlaces, before, placeCount, startCount, workers);
 
         // Setting up rows of bits costs each link some, whatever the rows are. So this alone says rounds where the bound is under some 0.6 facts a
         // link, which only few starts give: nothing cheaper than the parts is looked at first, for graphs like that are rare here.
@@ -227,6 +232,7 @@ static class Closing
 
         int[] Spots(int[] of, int count)
         {
+            if (isOne) return of;
             var spots = new int[count];
             workers.For(count, (_, begin, end) =>
             {
@@ -510,6 +516,43 @@ static class Closing
             for (var i = rangeBegins[range]; i < rangeBegins[range + 1]; i++) members[next[byKey[i] - low]++] = byValue[i];
         });
         return (begins, members);
+    }
+
+    /// <summary>The most places for which it is asked whether one part holds nearly all: beyond them the parts cost little against the rest.</summary>
+    const int MostPlacesAsked = 1 << 18;
+
+    /// <summary>
+    /// Whether one part holds nearly all places, as far as about two links a place say, spread over all, and then some places spread over all
+    /// (Sutton, Ben-Nun and Barak, "Optimizing Parallel Graph Connectivity Computation via Subgraph Sampling", 2018).
+    /// </summary>
+    static bool IsNearlyOnePart(int[] from, int[] to, int links, int places)
+    {
+        if (places > MostPlacesAsked || places == 0) return false;
+        var part = new int[places];
+        for (var i = 0; i < places; i++) part[i] = i;
+        for (var (i, apart) = (0, Math.Max(1, links / (2 * places))); i < links; i += apart)
+        {
+            var (one, other) = (Root(from[i]), Root(to[i]));
+            if (one != other) part[Math.Max(one, other)] = Math.Min(one, other);
+        }
+
+        var roots = new int[Math.Min(places, 1024)];
+        for (var i = 0; i < roots.Length; i++) roots[i] = Root((int)((long)i * places / roots.Length));
+        Array.Sort(roots);
+        var (longest, run) = (0, 0);
+        for (var i = 0; i < roots.Length; i++)
+        {
+            run = i > 0 && roots[i] == roots[i - 1] ? run + 1 : 1;
+            longest = Math.Max(longest, run);
+        }
+
+        return longest * 16 >= roots.Length * 15;
+
+        int Root(int of)
+        {
+            while (part[of] != of) of = part[of] = part[part[of]];
+            return of;
+        }
     }
 
     /// <summary>Where the things of each part begin, one part after another, and the spot of each thing there, in their order.</summary>
