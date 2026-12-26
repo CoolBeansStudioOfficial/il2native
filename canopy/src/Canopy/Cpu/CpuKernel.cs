@@ -147,7 +147,7 @@ public sealed class CpuRows
     /// How many keys a core folds in a table that stays in a cache, its own or its share of the one that all have: each takes its row and up to four
     /// places. And there have to be fewer than half as many keys as the core has rows, or it puts little together.
     /// </summary>
-    long MostToFold => Math.Min(Math.Max(Sorting.SecondCache, Sorting.SharedCache / Environment.ProcessorCount) / (4 * sizeof(int) + kinds.Sum(k => k == 'w' ? sizeof(long) : sizeof(int))), All / 2);
+    long MostToFold => Math.Min(Math.Max(Sorting.SecondCache, Sorting.LastCache / Environment.ProcessorCount) / (4 * sizeof(int) + kinds.Sum(k => k == 'w' ? sizeof(long) : sizeof(int))), All / 2);
 
     /// <summary>For rows that were to be folded and are not: how many there may be.</summary>
     internal int Expected { private get; init; }

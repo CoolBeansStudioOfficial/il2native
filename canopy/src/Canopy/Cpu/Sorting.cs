@@ -38,9 +38,6 @@ static unsafe class Sorting
     /// <summary>The same for the second cache of a core.</summary>
     public static readonly long SecondCache = FindCache(2, 512 << 10);
 
-    /// <summary>How many bytes the largest cache holds that cores share.</summary>
-    public static readonly long SharedCache = FindCache(3, 0);
-
     /// <summary>The bytes of the largest cache at a level, or at any level for level zero.</summary>
     static long FindCache(int level, long usual)
     {
