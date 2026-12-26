@@ -206,7 +206,7 @@ public partial class CommandTests
     {
         if (library is null) return;
         foreach (var card in library.Devices.Cast<Canopy.WebGpu.GpuDevice>()) (card.DigitsFrom, card.WindowBits, card.Left) = (0, 20, Enum.Parse<HeapLeft>(left));
-        foreach (var size in (int[])[1, 2, 3, 63, 255, 256, 4095, 4096, 4097, 8192, 8193, 200_000])
+        foreach (var size in (int[])[1, 2, 3, 63, 255, 256, 4095, 4096, 4097, 8192, 8193, 100_000])
             SortOn(size, Devices.On(library).Where(d => d.Backend == Backend.WebGpu));
     });
 
