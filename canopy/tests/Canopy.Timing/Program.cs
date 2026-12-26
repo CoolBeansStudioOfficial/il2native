@@ -21,12 +21,6 @@ if (args is ["choose", ..])
     return;
 }
 
-if (args is ["programs", ..])
-{
-    Choosing.Programs();
-    return;
-}
-
 var warm = args.Length > 0 && int.TryParse(args[0], out var asked) ? asked : 9;
 var copies = args.Length > 2 && int.TryParse(args[2], out var times_) ? times_ : 1;
 

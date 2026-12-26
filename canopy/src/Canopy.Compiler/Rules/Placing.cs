@@ -365,12 +365,18 @@ public static class Placing
 static class Weighting
 {
     /// <summary>The most operations that are done in vain rather than to choose. A wrong guess of a processor costs as much as about fifteen.</summary>
-    /// <remarks>
-    /// Measured at 7e72006d5: 4 or 8 turn more branches of the CPU code of the compiler's own rules into choices, and 2 fewer. Three
-    /// such pieces of C#, timed by themselves, take 1 to 2 times as long as choices as they do as branches, so more than 3 is not
-    /// better. Whether less than 3 is better for a whole kernel is not measured.
-    /// </remarks>
     const int Most = 3;
+
+    /// <summary>
+    /// The limit for what takes part in a quantity. Code that jumps where it chooses jumps for a choice between two values in a loop as
+    /// it does for a branch, so there only what takes no operation is computed ahead: the rest is computed for nothing.
+    /// </summary>
+    /// <remarks>
+    /// Measured at 7e72006d5 with .NET 10 on an Intel Core Ultra 9 285H. A choice and a branch that each need k operations of one side
+    /// took, per row, where it is seldom or never taken, 0.29 against 0.25 ns for k = 1 and 0.61 against 0.24 ns for k = 8; where it is
+    /// taken at random they are within 5 % up to k = 8, and the branch is better from 16 on; where it is always taken they are the same.
+    /// </remarks>
+    static int MostFor(Ref<Quantity> q) => q.Body.Jumps ? 0 : Most;
 
     static bool IsAtHand(QuantityKind kind) => kind is QuantityKind.Const or QuantityKind.Named or QuantityKind.Result or QuantityKind.Row or QuantityKind.Member or QuantityKind.Walked or QuantityKind.None;
 
@@ -390,25 +396,25 @@ static class Weighting
 
     [Rule]
     static Facts<Effort> OfOne(Table<Quantity> all) =>
-        from q in all.Rows where !IsAtHand(q.Form) && q.B is null && Own(q) <= Most from a in q.A from x in a.Effort where Own(q) + x <= Most select new Effort(q, Own(q) + x);
+        from q in all.Rows where !IsAtHand(q.Form) && q.B is null && Own(q) <= MostFor(q) from a in q.A from x in a.Effort where Own(q) + x <= MostFor(q) select new Effort(q, Own(q) + x);
 
     [Rule]
     static Facts<Effort> OfTwo(Table<Quantity> all) =>
         from q in all.Rows
-        where q.C is null && Own(q) <= Most
+        where q.C is null && Own(q) <= MostFor(q)
         from a in q.A from b in q.B from x in a.Effort from y in b.Effort
-        where Own(q) + x + y <= Most
+        where Own(q) + x + y <= MostFor(q)
         select new Effort(q, Own(q) + x + y);
 
     [Rule]
     static Facts<Effort> OfThree(Table<Quantity> all) =>
         from q in all.Rows
-        where Own(q) <= Most
+        where Own(q) <= MostFor(q)
         from a in q.A from b in q.B from c in q.C from x in a.Effort from y in b.Effort from z in c.Effort
-        where Own(q) + x + y + z <= Most
+        where Own(q) + x + y + z <= MostFor(q)
         select new Effort(q, Own(q) + x + y + z);
 
-    [Rule] static Facts<Effort> OfCounts(Table<Quantity> all) => from q in all.Rows where q.Form == QuantityKind.RowCount select new Effort(q, 1);
+    [Rule] static Facts<Effort> OfCounts(Table<Quantity> all) => from q in all.Rows where q.Form == QuantityKind.RowCount && MostFor(q) > 0 select new Effort(q, 1);
 }
 
 [Repeat(BoundedBy = "how deep expressions are")]

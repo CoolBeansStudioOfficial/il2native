@@ -31,7 +31,7 @@ public sealed class CanopyGenerator : IIncrementalGenerator
     /// <summary>The name of the step that solves, divides and writes the pipelines.</summary>
     public const string WritingStep = "CanopyWriting";
 
-    /// <summary>The numbers that decide how steps are put into kernels. Only a test gives others than the recorded ones.</summary>
+    /// <summary>The numbers that decide how steps are put into kernels. Only a test and the tool that measures them give others than the recorded ones.</summary>
     internal IReadOnlyList<Rules.Chosen> Measured { get; init; } = Division.Measured.All;
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
