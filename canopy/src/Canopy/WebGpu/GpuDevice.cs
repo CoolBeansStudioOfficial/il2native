@@ -14,6 +14,21 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
     readonly SemaphoreSlim turn = new(1);
     GpuSession? session;
 
+    /// <summary>The session that was given up last, until the next one has taken over what it learned.</summary>
+    GpuSession? lost;
+
+    /// <summary>The fewest bytes of memory that the card has refused: sessions come and go, this stays.</summary>
+    ulong refused = ulong.MaxValue;
+    int refusals;
+
+    /// <summary>A new session takes over what the one that was given up had learned.</summary>
+    GpuSession Keeping(GpuSession made)
+    {
+        if (lost is not null) made.Take(lost);
+        lost = null;
+        return made;
+    }
+
     /// <summary>The width of the windows that the session was opened with.</summary>
     int opened;
     public override string Name => name;
@@ -134,7 +149,7 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
     {
         var start = Stopwatch.GetTimestamp();
         Renew();
-        if (session is null) (session, opened) = (await GpuSession.OpenAsync(await open(), FirstRounds, WindowBits), WindowBits);
+        if (session is null) (session, opened) = (Keeping(await GpuSession.OpenAsync(await open(), FirstRounds, WindowBits)), WindowBits);
         await session.Translated(program);
         ready[program] = true;
         return Stopwatch.GetElapsedTime(start);
@@ -148,7 +163,7 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
     {
         if (session is null || (!session.IsLost && opened == WindowBits)) return;
         session.Dispose();
-        session = null;
+        (lost, session) = (session, null);
         ready.Clear();
     }
 
@@ -195,25 +210,30 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
             if (session is null)
             {
                 var start = Stopwatch.GetTimestamp();
-                session = await GpuSession.OpenAsync(await open(), FirstRounds, WindowBits);
+                session = Keeping(await GpuSession.OpenAsync(await open(), FirstRounds, WindowBits));
                 (opening, opened) = (Stopwatch.GetElapsedTime(start), WindowBits);
             }
 
             (session.Preparing, session.MostBytes, session.FailsProbe, session.SecondsPerSubmission) = (default, MostBytes, FailsProbe, SecondsPerSubmission);
-            session.Left = Left;
+            (session.Left, session.Refused, session.Refusing) = (Left, refused, refusals);
             session.SubmissionEnded = SubmissionEnded is { } told ? seconds => told(Name, seconds) : null;
             var result = await session.RunAsync(program, input, options, Bounds, AfterSubmit);
+
+            // Whoever else had the memory may be gone by the next time, so a refusal counts only until a run is done.
+            // So does a search that ended: the card is said to be beyond for that run, and the next one looks again.
+            if (result.Status == RunStatus.Done || session.SearchEnded) (refused, refusals) = (ulong.MaxValue, 0);
             (Submissions, Waits) = (session.Submissions, session.Waits);
             ready[program] = true;
             return result with { Preparation = opening + session.Preparing };
         }
-        catch (DeviceLostException lost)
+        catch (DeviceLostException failure)
         {
             // Section 4.1 of CANOPY.md: memory that ran out is a run that needs more room, whoever has the rest.
             var asked = (long)(session?.Asked ?? 0);
-            return lost.IsOutOfMemory
+            if (failure.IsOutOfMemory && asked > 0) (refused, refusals) = (Math.Min(refused, (ulong)asked), refusals + 1);
+            return failure.IsOutOfMemory
                 ? new(RunStatus.NeedsMoreRoom, $"The card had no memory left for the {asked} bytes asked for.", asked, [])
-                : new(RunStatus.DeviceLost, lost.Message, 0, []);
+                : new(RunStatus.DeviceLost, failure.Message, 0, []);
         }
     }
 

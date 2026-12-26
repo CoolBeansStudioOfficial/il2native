@@ -48,7 +48,7 @@ sealed partial class GpuSession
     /// The programs whose last runs had too little memory: how many words the latest of them knew to be needed, and how many
     /// there were in a row.
     /// </summary>
-    readonly Dictionary<ParallelProgram, (long Words, int Runs)> lacked = [];
+    readonly Dictionary<ParallelProgram, (long Words, int Runs, long Had)> lacked = [];
 
     /// <summary>How many words the outputs of the last run that finished had, and its input.</summary>
     readonly Dictionary<(ParallelProgram, bool), (long Words, long Input)> answered = [];
@@ -61,6 +61,26 @@ sealed partial class GpuSession
 
     /// <summary>How many words of memory a program took for each word of its input.</summary>
     readonly Dictionary<ParallelProgram, double> learned = [];
+
+    /// <summary>The fewest bytes that the card has refused, as far as its device remembers.</summary>
+    public ulong Refused { get; set; } = ulong.MaxValue;
+
+    /// <summary>How many refusals the device has had since a run was done.</summary>
+    public int Refusing { get; set; }
+
+    /// <summary>Whether the last run was said to be beyond the card because nothing was left to try.</summary>
+    public bool SearchEnded { get; private set; }
+
+    /// <summary>Takes over what a session that was given up had learned: that is about programs, not about its memory.</summary>
+    public void Take(GpuSession from)
+    {
+        foreach (var (program, value) in from.learned) learned.TryAdd(program, value);
+        foreach (var (program, value) in from.lacked) lacked.TryAdd(program, value);
+        foreach (var (program, value) in from.answered) answered.TryAdd(program, value);
+        foreach (var (program, value) in from.rounds) rounds.TryAdd(program, value);
+        foreach (var (program, value) in from.granted) granted.TryAdd(program, value);
+        foreach (var (program, value) in from.paces) paces.TryAdd(program, value);
+    }
 
     /// <summary>How often the last run gave work to the card, and how often it waited for the card.</summary>
     public int Submissions { get; private set; }
@@ -195,14 +215,31 @@ sealed partial class GpuSession
         var words = WordsOf(schedule, input);
         var allowed = Math.Min((options.Memory ?? UsualRoom) / 4, mostWords);
 
-        // After a run that lacked memory comes one with several times what it knew to be needed, and much in any case, because
-        // nobody knows what lies beyond the first table that had no place. A second one in a row gets all that the host allows.
+        // After a run that lacked memory comes one with several times what it knew to be needed, because nobody knows what lies
+        // beyond the first table that had no place. Only a second lack in a row shows that this was far too little: then much in any
+        // case, since a run that starts over costs more here than memory held for a moment. A third gets all that the host allows.
         var guess = lacked.TryGetValue(program, out var lack)
-            ? lack.Runs > 1 ? allowed : Math.Max(Margin * lack.Words, AfterLack)
+            ? lack.Runs > 2 ? allowed : Math.Max(Margin * lack.Words, lack.Runs > 1 ? AfterLack : LeastRoom)
+            : options.StartingMemory is { } known ? Math.Max(LeastRoom, Math.Max(words, (known + known / 4) / 4))
             : Math.Max(LeastRoom, (long)(Math.Max(words, 1) * learned.GetValueOrDefault(program, FirstGuess)));
         if (WindowsOf(Math.Min(allowed, guess)) > 1 && !await SeesWindows()) allowed = Math.Min(allowed, 1L << windowBits);
         if (words > allowed) return NoRoom($"The input alone needs {words * 4} bytes.", words, words * 4, []);
         var room = Math.Min(guess, allowed);
+        // One refusal may be only that the card was full for a moment: a program that has not lacked memory asks the same again. A search
+        // for what the card holds begins after a lack, or after a second refusal.
+        SearchEnded = false;
+        if (Refused != ulong.MaxValue && (lacked.ContainsKey(program) || Refusing > 1))
+        {
+            var before = lacked.GetValueOrDefault(program);
+            var had = before.Had * 4;
+            if (Refusals.MostToAsk((long)Refused, had, Math.Max(before.Words, words) * 4) is not { } asking)
+            {
+                SearchEnded = true;
+                return NoRoom($"The card refused {Refused} bytes, and a run of {had} had too few.", Math.Max(before.Words, words), Math.Max(before.Words, words) * 4, [], isBeyond: true);
+            }
+            room = Math.Min(room, Math.Max(asking / 4, words));
+        }
+
 
         // A card cannot say how much a copy takes, so how much of the outputs is read back is decided now. All of them have their
         // place among the tables, so as much as those have is always enough. Once a run has shown how large they are, it is less.
@@ -257,7 +294,7 @@ sealed partial class GpuSession
         {
             // What is needed is known up to the table that had no place. What comes after it, nobody has counted.
             var lacking = (long)final[GpuState.Detail];
-            lacked[program] = (lacking, lacked.GetValueOrDefault(program).Runs + 1);
+            lacked[program] = (lacking, lacked.GetValueOrDefault(program).Runs + 1, room);
             return NoRoom($"The run needs at least {lacking * 4} bytes, and had {room * 4} for its tables.", lacking, lacking * 4, costs) with { Computation = computation };
         }
 

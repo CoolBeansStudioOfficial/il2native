@@ -113,6 +113,12 @@ sealed class PlanDivision
     /// <summary>For a step that is a repeat: the closure that it is.</summary>
     /// <summary>The form as which the back end of a partition makes a kernel of a form.</summary>
     public IReadOnlyDictionary<(int Partition, KernelForm Form), KernelForm> MadeAs { get; } = new Dictionary<(int, KernelForm), KernelForm>();
+    /// <summary>What the back end of each partition does another way than the others.</summary>
+    public IReadOnlyDictionary<int, BackEnd> BackEnds { get; } = new Dictionary<int, BackEnd>();
+
+    /// <summary>The commands that are part of the flow of their repeat.</summary>
+    public IReadOnlySet<(int Partition, Time At)> InFlows { get; } = new HashSet<(int, Time)>();
+
     /// <summary>The tables for which a step finds where the rows of each value of their first key begin.</summary>
     public IReadOnlySet<(int Partition, int Step, string Table)> Begun { get; } = new HashSet<(int, int, string)>();
 
@@ -418,6 +424,8 @@ sealed class PlanDivision
         Closures = output.Closure.ToDictionary(x => (x.In.Index, x.Step));
         MadeAs = output.MadeAs.ToDictionary(m => (m.In.Index, m.Form), m => m.As);
         FoldPasses = output.FoldPass.OrderBy(p => p.Number).ToLookup(p => p.In.Index);
+        BackEnds = output.BackEnd.ToDictionary(b => b.In.Index);
+        InFlows = output.IsInItsFlow.Select(f => (f.In.Index, f.At)).ToHashSet();
         Begun = output.BegunAt.Select(b => (b.In.Index, b.Step, tables.Tables[b.Table.Index].Name)).ToHashSet();
         Walks = output.Walks.ToDictionary(w => (w.In.Index, w.Body), w => w.Next);
         Quick = output.IsQuickAlong.Select(q => (q.In.Index, q.Solved.Index)).ToHashSet();
@@ -509,38 +517,38 @@ sealed class PlanDivision
         {
             var (nodes, plan) = (input.Owner[owners[i]].Nodes, planOf[i]);
 
-            // What the rows of each join are in the order of where lists are met. All joins that meet a near one look for the same as the first.
-            var orders = new Dictionary<Join, Expr>();
+            // The orders that the rows of each join may be in where lists are met, with the join that each is from. Rules choose.
+            var orders = new Dictionary<Join, List<(int Join, Expr Key)>>();
+            void Offer(Join of, int from, Expr key)
+            {
+                if (!orders.TryGetValue(of, out var all)) orders.Add(of, all = []);
+                all.Add((from, key));
+            }
+
             for (var j = 0; j < nodes.Count; j++)
                 if (flat.Parts[nodes[j].Index] is Join { Meets: true } far)
                 {
-                    orders[far] = far.RightKeys[^1];
+                    Offer(far, j, far.RightKeys[^1]);
                     var near = (Join)far.Left;
                     while (near.Meets) near = (Join)near.Left;
-                    orders.TryAdd(near, far.LeftKeys[^1]);
+                    Offer(near, j, far.LeftKeys[^1]);
                 }
 
             for (var j = 0; j < nodes.Count; j++)
                 foreach (var (number, relation, keys) in SidesOf(flat.Parts[nodes[j].Index]))
                 {
                     var join = flat.Parts[nodes[j].Index] as Join;
-                    Expr? order = null;
-                    var isMet = join is not null && orders.TryGetValue(join, out order);
+                    List<(int Join, Expr Key)>? offered = null;
+                    var isMet = join is not null && orders.TryGetValue(join, out offered);
                     List<Expr> by = [.. keys];
-                    if (isMet)
-                    {
-                        if (join!.Meets) by.RemoveAt(by.Count - 1);
-                        by.Add(order!);
-                    }
+                    if (isMet && join!.Meets) by.RemoveAt(by.Count - 1);
 
                     var scan = isMet ? relation as Scan : null;
                     var side = said.SideSaid.Add(new(sides.Count, plan, Of(relations, relation), scan is null ? -1 : Of(tables, scan.Table), by.Count, isMet));
                     sides.Add((nodes[j], number));
-                    for (var k = 0; k < by.Count; k++)
-                    {
-                        var column = scan is not null && by[k] is ColumnOf of && of.Row.Equals(scan.Row) && of.Table == scan.Table ? Of(columns, of.Name) : -1;
-                        said.SideKeySaid.Add(new(side, k, Of(expressions, by[k]), column, k == by.Count - 1));
-                    }
+                    int NamedBy(Expr key) => scan is not null && key is ColumnOf of && of.Row.Equals(scan.Row) && of.Table == scan.Table ? Of(columns, of.Name) : -1;
+                    for (var k = 0; k < by.Count; k++) said.SideKeySaid.Add(new(side, k, Of(expressions, by[k]), NamedBy(by[k]), !isMet && k == by.Count - 1));
+                    foreach (var (from, key) in offered ?? []) said.SideOrder.Add(new(side, from, Of(expressions, key), NamedBy(key)));
                 }
         }
 

@@ -13,8 +13,23 @@ namespace Canopy.Compiler.Rules;
 /// </summary>
 [Fact(Combine.Any)] public readonly partial record struct FoldPass(Ref<Partition> In, int Number, Role Pass, Role Body);
 
+/// <summary>What the back end of a partition's target does another way than the others.</summary>
+/// <param name="LooksRowsUp">
+/// Whether rows are found by looking their keys up in lists that it makes and chooses itself when it runs, which hold the words of the keys too.
+/// Otherwise steps sort rows into buckets, and keep the words of their keys in columns.
+/// </param>
+/// <param name="WritesAlong">Whether bytes are written by a pass along rows, whose results say how many there are and where.</param>
+[Fact(Combine.Only)] public readonly partial record struct BackEnd(Ref<Partition> In, bool LooksRowsUp, bool WritesAlong);
+
 static class KernelMaking
 {
+    // A processor does both.
+    static bool IsProcessor(Target target) => target == Target.Cpu;
+
+    [Rule]
+    static Facts<BackEnd> BackEnds(Table<Partition> partitions) =>
+        from partition in partitions.Rows select new BackEnd(partition, IsProcessor(partition.Target), IsProcessor(partition.Target));
+
     const int Forms = (int)KernelForm.Update + 1;
 
     // A card goes about a kernel as its form says. The CPU has no table of chains to make in a kernel of its own, and no stages: what changes

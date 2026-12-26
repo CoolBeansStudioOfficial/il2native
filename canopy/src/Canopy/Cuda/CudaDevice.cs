@@ -101,6 +101,8 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
             WhilePreparing?.Invoke();
             var start = Stopwatch.GetTimestamp();
             session ??= new(number, isChecked, cache);
+            if (given is not null) session.Take(given);
+            given = null;
             session.Translated(program);
             ready[program] = true;
             return Stopwatch.GetElapsedTime(start);
@@ -114,6 +116,13 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
 
     /// <summary>The bytes of the card that the last run asked for its tables.</summary>
     internal ulong Asked { get; private set; }
+
+    /// <summary>The session that was given up last, until the next one has taken over what it learned.</summary>
+    CudaSession? given;
+
+    /// <summary>The fewest bytes of memory that the card has refused: sessions come and go, this stays.</summary>
+    ulong refused = ulong.MaxValue;
+    int refusals;
 
     /// <summary>For tests: called after a run is launched, before its end is waited for.</summary>
     internal Action? AfterSubmit { get; set; }
@@ -132,11 +141,17 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
                 {
                     var start = Stopwatch.GetTimestamp();
                     session ??= new(number, isChecked, cache);
+                    if (given is not null) session.Take(given);
+                    given = null;
                     opened = Stopwatch.GetElapsedTime(start);
                 }
                 session.Preparing = default;
-                (session.MostBytes, session.Left) = (MostBytes, Left);
+                (session.MostBytes, session.Left, session.Refused, session.Refusing) = (MostBytes, Left, refused, refusals);
                 var result = session.Run(program, input, options, Bounds, AfterSubmit);
+
+                // Whoever else had the memory may be gone by the next time, so a refusal counts only until a run is done.
+                // So does a search that ended: the card is said to be beyond for that run, and the next one looks again.
+                if (result.Status == RunStatus.Done || session.SearchEnded) (refused, refusals) = (ulong.MaxValue, 0);
                 Asked = session.Asked;
                 ready[program] = true;
                 (Submissions, Waits) = (session.Submissions, session.Waits);
@@ -145,8 +160,9 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
             catch (DeviceLostException lost)
             {
                 var asked = (long)(session?.Asked ?? 0);
+                if (lost.IsOutOfMemory && asked > 0) (refused, refusals) = (Math.Min(refused, (ulong)asked), refusals + 1);
                 session?.Dispose();
-                session = null;
+                (given, session) = (session, null);
                 ready.Clear();
 
                 // Section 4.1 of CANOPY.md: memory that ran out is a run that needs more room, whoever has the rest.
