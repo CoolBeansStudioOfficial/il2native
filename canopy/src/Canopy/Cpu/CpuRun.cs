@@ -690,9 +690,10 @@ partial class CpuRun
         var parts = new CpuRows[shares.PartsOf(rows)];
         var (kernel, kinds) = (program.Cpu[produce.Kernel], Kinds(produce.Writes));
         var room = arrays.RoomFor(kernel, 0, rows) / parts.Length;
+        var seen = produce.Folds != 0 && workers.Count > 1 && parts.Length > 1 ? new SeenTogether(rows, workers) : null;
         shares.For(rows, (part, from, to) =>
         {
-            var made = parts[part] = new(kinds, arrays, produce.Folds != 0 ? CpuRows.FoldingRoom : room) { IsShared = parts.Length > 1, IsSet = produce.IsSet, Folds = produce.Folds, Expected = produce.Folds != 0 ? room : 0, All = (to - from), LookTwice = workers.Bounds.LookTwiceRows };
+            var made = parts[part] = new(kinds, arrays, produce.Folds != 0 ? CpuRows.FoldingRoom : room) { IsShared = parts.Length > 1, IsSet = produce.IsSet, Folds = produce.Folds, Expected = produce.Folds != 0 ? room : 0, All = (to - from), LookTwice = workers.Bounds.LookTwiceRows, Seen = seen };
             Run(kernel, from, to, made);
             if (made.Folds != 0) made.FoldRest();
         });
@@ -1041,10 +1042,11 @@ partial class CpuRun
             Written = [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())],
         };
         // Rows that are only added up keep a few of each key in a small table, as those of Produce do.
+        var seen = along.Results.Select(r => r.Folds != 0 && workers.Count > 1 && parts > 1 ? new SeenTogether(rows, workers) : null).ToArray();
         CpuRows Room(AlongResult result, int i, bool isEmpty)
         {
             var room = isEmpty ? 0 : arrays.RoomFor(kernel, i, rows) / parts;
-            return new(Kinds(result.Columns), arrays, isEmpty || result.Folds == 0 ? room : CpuRows.FoldingRoom) { Folds = result.Folds, Expected = result.Folds == 0 ? 0 : room, All = rows / parts };
+            return new(Kinds(result.Columns), arrays, isEmpty || result.Folds == 0 ? room : CpuRows.FoldingRoom) { Folds = result.Folds, Expected = result.Folds == 0 ? 0 : room, All = rows / parts, Seen = seen[i] };
         }
         void Go(int from, int to, CpuRows into)
         {

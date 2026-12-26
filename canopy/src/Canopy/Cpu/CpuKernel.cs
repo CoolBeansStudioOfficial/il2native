@@ -107,6 +107,45 @@ public sealed class CpuRows
     /// <summary>The room for rows that are folded: what the second cache holds with room to spare.</summary>
     internal const int FoldingRoom = 4096;
 
+    /// <summary>What the cores that make the rows of the same result have seen of its keys together, if there are several.</summary>
+    internal SeenTogether? Seen { private get; init; }
+
+    /// <summary>Whether it has shown its rows there.</summary>
+    internal bool IsShown { get; set; }
+
+    /// <summary>How many rows tell on which side of half as many keys as rows the keys of so many rows are, see <see cref="CountKeys"/>.</summary>
+    internal static long SampleOf(int rows) => PairsAtBorder * (long)Math.Ceiling(Math.Sqrt(rows));
+
+    /// <summary>A copy of the rows that there are, for others to look at.</summary>
+    internal CpuRows Copy()
+    {
+        var copies = new Array[kinds.Length];
+        for (var c = 0; c < copies.Length; c++)
+        {
+            copies[c] = kinds[c] == 'w' ? arrays?.Rent<long>(Count) ?? new long[Count] : arrays?.Rent<int>(Count) ?? new int[Count];
+            Array.Copy(Columns[c], copies[c], Count);
+        }
+
+        return new(kinds, copies, arrays) { Folds = Folds, Count = Count };
+    }
+
+    /// <summary>Gives back what a copy has.</summary>
+    internal void GiveBack()
+    {
+        foreach (var column in Columns) arrays?.Return(column);
+    }
+
+    /// <summary>How many keys there are among so many rows, by some of them that cores have shown.</summary>
+    internal static long CountShown(CpuRows[] shown, int rows, Workers workers)
+    {
+        var begins = new int[shown.Length + 1];
+        for (var i = 0; i < shown.Length; i++) begins[i + 1] = begins[i] + shown[i].Count;
+        return CountKeys(shown, begins, shown[0].Folds, workers);
+    }
+
+    /// <summary>How many keys a core folds in a table that stays in its second cache: each takes its row and up to four places.</summary>
+    long MostInCache => Sorting.SecondCache / (4 * sizeof(int) + kinds.Sum(k => k == 'w' ? sizeof(long) : sizeof(int)));
+
     /// <summary>For rows that were to be folded and are not: how many there may be.</summary>
     internal int Expected { private get; init; }
 
@@ -738,7 +777,13 @@ public sealed class CpuRows
             {
                 var since = fed - decidedAt;
                 // Where a row gives many, a core is given more than it was said to be: at least as many as it has had are still to come.
-                if ((since - (Count - decidedKept)) * Math.Max(All, 2 * fed) <= since * since) EndFolding();
+                if ((since - (Count - decidedKept)) * Math.Max(All, 2 * fed) <= since * since)
+                {
+                    // Others may have met what this core has not. While too few have shown their rows it goes on, which is not for long.
+                    var keys = Seen?.Show(this) ?? long.MaxValue;
+                    if (keys > MostInCache) EndFolding();
+                }
+
                 (decidedAt, decidedKept) = (fed, Count);
             }
         }
