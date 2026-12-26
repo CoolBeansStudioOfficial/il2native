@@ -142,7 +142,7 @@ sealed class GpuDevice(string name, uint vendor, bool isDedicated, Func<ValueTas
     async ValueTask<TimeSpan> Preparing(ParallelProgram program)
     {
         var start = Stopwatch.GetTimestamp();
-        Renew(WindowBits);
+        Renew();
         if (session is null) (session, opened) = (await GpuSession.OpenAsync(await open(), WindowBits), WindowBits);
         await session.Translated(program);
         ready[program] = true;
@@ -153,9 +153,9 @@ sealed class GpuDevice(string name, uint vendor, bool isDedicated, Func<ValueTas
     /// A device that was lost is given up, with what was prepared on it. So is one that was opened to see the heap through other windows, as
     /// its kernels were translated for those.
     /// </summary>
-    void Renew(int windowBits)
+    void Renew()
     {
-        if (session is null || (!session.IsLost && opened == windowBits)) return;
+        if (session is null || (!session.IsLost && opened == WindowBits)) return;
         session.Dispose();
         session = null;
         ready.Clear();
@@ -197,17 +197,16 @@ sealed class GpuDevice(string name, uint vendor, bool isDedicated, Func<ValueTas
 
     async ValueTask<DeviceResult> Running(ParallelProgram program, InputColumns input, RunOptions options)
     {
-        // A window is a buffer of its own, so it is no wider than the largest piece that the card may be asked for.
-        var windowBits = Math.Min(WindowBits, BitOperations.Log2((ulong)options.Tried.Piece / 4));
-        Renew(windowBits);
+        Renew();
+
         try
         {
             var opening = TimeSpan.Zero;
             if (session is null)
             {
                 var start = Stopwatch.GetTimestamp();
-                session = await GpuSession.OpenAsync(await open(), windowBits);
-                (opening, opened) = (Stopwatch.GetElapsedTime(start), windowBits);
+                session = await GpuSession.OpenAsync(await open(), WindowBits);
+                (opening, opened) = (Stopwatch.GetElapsedTime(start), WindowBits);
             }
 
             (session.Preparing, session.MostBytes, session.FailsProbe, session.SecondsPerSubmission) = (default, MostBytes, FailsProbe, SecondsPerSubmission);
@@ -225,7 +224,7 @@ sealed class GpuDevice(string name, uint vendor, bool isDedicated, Func<ValueTas
             // Section 4.1 of CANOPY.md: memory that ran out is a run that needs more room, whoever has the rest.
             var asked = (long)(session?.Asked ?? 0);
             return failure.IsOutOfMemory
-                ? new(RunStatus.NeedsMoreRoom, $"The card had no memory left for the {asked} bytes asked for.", asked, []) { Next = asked > 0 ? options with { Tried = options.Tried.Refusing(asked, session!.LargestPiece) } : null }
+                ? new(RunStatus.NeedsMoreRoom, $"The card had no memory left for the {asked} bytes asked for.", asked, []) { Next = asked > 0 ? options with { Tried = options.Tried.Refusing(asked) } : null }
                 : new(RunStatus.DeviceLost, failure.Message, 0, []);
         }
     }
@@ -282,8 +281,8 @@ sealed partial class GpuSession : IDisposable
     readonly Buffer state = new(), arguments = new(), result = new(), answer = new(), resolved = new(), said = new();
 
     /// <summary>
-    /// The heap: a buffer for each window. All but the last that a run uses are as long as a window. So no buffer is larger than what a kernel
-    /// can see through one binding, and a card that refuses one of a size may give several that are smaller.
+    /// The heap: a buffer for each window. All but the last that a run uses are as long as a window. So a run may have more memory than one
+    /// buffer can: a browser need not allow a buffer of more than 256 MiB, and five windows of 128 are 640.
     /// </summary>
     readonly Buffer[] heap = [.. Enumerable.Range(0, Windows.Most).Select(_ => new Buffer())];
 
@@ -464,8 +463,6 @@ sealed partial class GpuSession : IDisposable
     /// <summary>How many bytes a window has.</summary>
     ulong WindowSize => 4UL << windowBits;
 
-    /// <summary>The largest piece of the card's memory that the last run asked for.</summary>
-    public long LargestPiece => (long)Math.Min(Asked, WindowSize);
 
     void WriteInputs(Schedule schedule, GpuRecording recording, InputColumns input, uint[] state)
     {

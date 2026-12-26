@@ -24,14 +24,6 @@ sealed record Tried
 
     public int Refusals { get; init; }
 
-    /// <summary>
-    /// The largest piece that a card is asked for at once. A card may refuse one that is larger than a part of its memory and still give several
-    /// that are smaller: Vulkan shows an AMD chip's own memory as a part of 256 MiB, and no single buffer may be larger.
-    /// </summary>
-    public long Piece { get; init; } = long.MaxValue;
-
-    /// <summary>Pieces are not made smaller than this.</summary>
-    const long LeastPiece = 1L << 26;
 
     /// <summary>What the outputs of a run took that finished. Zero if none has.</summary>
     public long Answer { get; init; }
@@ -65,9 +57,5 @@ sealed record Tried
     public Tried Lacking(long had, long needed) => this with { Had = Math.Max(Had, had), Needed = Math.Max(Needed, needed), Lacks = Lacks + 1 };
 
     /// <summary>After a card that did not give what was asked for.</summary>
-    /// <param name="piece">The largest piece of it.</param>
-    public Tried Refusing(long asked, long piece) => this with
-    {
-        Refused = Math.Min(Refused, asked), Refusals = Refusals + 1, Piece = Math.Min(Piece, Math.Max(piece / 2, LeastPiece)),
-    };
+    public Tried Refusing(long asked) => this with { Refused = Math.Min(Refused, asked), Refusals = Refusals + 1 };
 }
