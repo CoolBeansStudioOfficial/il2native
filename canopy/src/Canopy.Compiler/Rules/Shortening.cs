@@ -23,6 +23,11 @@ namespace Canopy.Compiler.Rules;
 public static class Shortening
 {
     /// <summary>How many cases a clause may have, how many ways to choose its rows are tried, and how many rows it may have for that.</summary>
+    /// <remarks>
+    /// Measured at 7e72006d5: a clause of the examples, the front end, the compiler's own rules and the random programs has up to
+    /// 1,048,576 ways, far over the two numbers, but 4 times either changes no file of the examples, the front end or the own rules except for
+    /// the number itself.
+    /// </remarks>
     internal const int MostCases = 16, MostWays = 256, MostRows = 16;
 
     // A rule that a repeat does not need is only taken out once no repeat can go from row to row, which leaves out more.
