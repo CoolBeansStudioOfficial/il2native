@@ -55,6 +55,9 @@ sealed record CpuBounds
     /// <summary>From how many links for each row on some of them are joined into groups before all.</summary>
     public int SampledLinks { get; init; } = 4;
 
+    /// <summary>From how many links for each row on the links are gone over again and again, as they are, before lists of them are made.</summary>
+    public int SweptLinks { get; init; } = 8;
+
     /// <summary>From how many links on the components of a graph are peeled by several cores.</summary>
     public int SplitLinks { get; init => field = Within(value, 1, "A graph without links has nothing to peel."); } = 1 << 17;
 
@@ -111,7 +114,7 @@ sealed record CpuBounds
             SortFromTopRows = One(1 << 17, 1), SharedRows = One(1 << 16, 1), ExpandUncountedRows = One(1 << 20, 0), OrderedFacts = One(1 << 5, 0),
             CopiedByCoresRows = One(1 << 14, 0), ClimbFurthest = One(1 << 10, 1), CloseLinks = One(1 << 10, 0), CloseSetup = One(20, 0),
             ClosePrice = isLowest || random.Next(3) == 0 ? int.MaxValue : One(32, 1),
-            CloseShare = One(1 << 14, 1), SampledLinks = One(4, 0), SplitLinks = One(1 << 17, 1), ClaimChunkBits = bits, ClaimBatch = Math.Clamp(One(512, 16), 16, 1 << bits),
+            CloseShare = One(1 << 14, 1), SampledLinks = One(4, 0), SweptLinks = One(8, 0), SplitLinks = One(1 << 17, 1), ClaimChunkBits = bits, ClaimBatch = Math.Clamp(One(512, 16), 16, 1 << bits),
             ClaimFan = One(16, 1), GrownRows = One(1 << 10, 1), NearSlots = One(1 << 18, 0), LookTwiceRows = One(1 << 16, 1), BestFew = One(128, 1),
             PreferredFew = One(1024, 1), BestTogetherFacts = One(1024, 1), PushShare = One(256, 1), PushTurn = One(1 << 14, 1), ImproveShare = One(64, 1),
             TogetherChunk = One(64, 1), CompositionFew = One(16, 0),
