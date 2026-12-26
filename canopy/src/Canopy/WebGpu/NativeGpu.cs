@@ -25,8 +25,11 @@ sealed unsafe class NativeGpu : GpuApi
     readonly ulong maxBinding, maxBufferSize;
     readonly int maxStorageBuffers;
     readonly uint alignment;
-    readonly bool hasSubgroups, hasTimes;
+    readonly bool hasSubgroups, hasTimes, sweepsDigits, isIntegrated;
     readonly string identity;
+
+    /// <summary>What is copied to see whether the device is still there, see <see cref="ThrowIfReset"/>.</summary>
+    nint given, taken;
 
     /// <summary>Whether a kernel of this device has been translated, see <see cref="Pipelines"/>.</summary>
     bool translated;
@@ -46,6 +49,9 @@ sealed unsafe class NativeGpu : GpuApi
         var info = new Native.AdapterInfo();
         native.AdapterGetInfo(adapter, &info);
         hasSubgroups = library.Features.Subgroups && info.SubgroupMinSize >= FewestInSubgroup && native.AdapterHasFeature(adapter, Subgroups) != 0;
+        sweepsDigits = hasSubgroups && limits.MaxComputeWorkgroupStorageSize >= 20 * 1024;
+        const int Integrated = 2;
+        isIntegrated = info.AdapterType == Integrated;
         identity = $"{info.VendorId}/{info.DeviceId}/{info.Device}/{info.Description}/{info.BackendType}";
         native.AdapterInfoFreeMembers(info);
         hasTimes = library.Features.Timestamps && native.AdapterHasFeature(adapter, Times) != 0;
@@ -73,12 +79,15 @@ sealed unsafe class NativeGpu : GpuApi
             },
         };
         Native.Completion opened;
-        fixed (byte* unchecked_ = "skip_validation\0"u8, rounded = "timestamp_quantization\0"u8)
+        fixed (byte* oneCache = "vulkan_monolithic_pipeline_cache\0"u8, unchecked_ = "skip_validation\0"u8, rounded = "timestamp_quantization\0"u8)
         {
             // A library that is not Dawn may refuse a switch that it does not know, and then gets none.
             // Dawn rounds times to a tenth of a millisecond unless it is told not to. A run, and more so a rule of it, can take less.
-            byte* on = unchecked_, off = rounded;
-            var switches = new Native.Switches { Chain = new() { Type = Native.Switches.Type }, OnCount = library.IsChecked ? 0u : 1u, On = &on, OffCount = 1, Off = &off };
+            // Through Vulkan it also keeps what the driver made of each pipeline, unless told to have one such cache for the device:
+            // 1.6 MB a pipeline on NVIDIA, and preparing the kernels of a large rule set took three times as long.
+            var on = stackalloc byte*[] { oneCache, unchecked_ };
+            var off = rounded;
+            var switches = new Native.Switches { Chain = new() { Type = Native.Switches.Type }, OnCount = library.IsChecked ? 1u : 2u, On = on, OffCount = 1, Off = &off };
             var cache = library.Cache?.Descriptor ?? default;
             void* kept = library.Cache is null ? null : &cache;
             switches.Chain.Next = kept;
@@ -118,6 +127,10 @@ sealed unsafe class NativeGpu : GpuApi
     public override uint Alignment => alignment;
 
     public override bool HasSubgroups => hasSubgroups;
+
+    public override bool SweepsDigits => sweepsDigits;
+
+    public override bool IsIntegrated => isIntegrated;
 
     public override string? Identity => library.Cache is null ? null : identity;
 
@@ -347,14 +360,30 @@ sealed unsafe class NativeGpu : GpuApi
         ThrowIfLost();
         if (signals.Error is { } error) throw new InvalidOperationException($"WebGPU rejected the run. {error}");
         if (completions[0].Status != Native.Success) throw new DeviceLostException($"The device gave no answer. {completions[0].Message}");
+        T seen;
         try
         {
-            return new(look((nint)native.BufferGetConstMappedRange(buffer, 0, (nuint)size)));
+            seen = look((nint)native.BufferGetConstMappedRange(buffer, 0, (nuint)size));
         }
         finally
         {
             native.BufferUnmap(buffer);
         }
+
+        ThrowIfReset();
+        return new(seen);
+    }
+
+    /// <summary>
+    /// A driver that resets a card because of what another program did ends what is waited for as if all of it had been done, and only the
+    /// next thing that it is given is refused. So it is given one, and what was read is not taken for a result if that is refused.
+    /// </summary>
+    void ThrowIfReset()
+    {
+        const ulong Words = 4, Source = 0x4, Target = 0x8;
+        if (given == 0) (given, taken) = (NewBuffer(Words, Source), NewBuffer(Words, Target));
+        Submit([(nint)GpuOp.Copy, given, 0, taken, 0, 1]);
+        ThrowIfLost();
     }
 
     public override void ReleaseGroup(nint group) => native.BindGroupRelease(group);
@@ -371,6 +400,12 @@ sealed unsafe class NativeGpu : GpuApi
 
     public override void Dispose()
     {
+        if (given != 0)
+        {
+            DestroyBuffer(given);
+            DestroyBuffer(taken);
+        }
+
         native.QueueRelease(queue);
         native.DeviceDestroy(device);
         native.DeviceRelease(device);

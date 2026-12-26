@@ -313,9 +313,11 @@ public class RoundTests
             var input = Program.Value.GetType("Fill")!.GetMethod("Nodes")!.Invoke(null, [type.GetNestedType("Input")!, Shape("star", 100), 1, 5, links])!;
             var statuses = new List<RunStatus>();
             object result;
+            RunOptions? options = new() { Capture = true };
             do
             {
-                result = type.GetMethod("Run")!.Invoke(null, [input, device, new RunOptions { Capture = true }])!;
+                result = type.GetMethod("Run")!.Invoke(null, [input, device, options])!;
+                options = (RunOptions?)result.GetType().GetProperty("Next")!.GetValue(result);
                 statuses.Add((RunStatus)result.GetType().GetProperty("Status")!.GetValue(result)!);
                 Assert.Equal(statuses[^1] == RunStatus.Done, result.GetType().GetProperty("Output")!.GetValue(result) is not null);
             }
@@ -350,10 +352,34 @@ public class RoundTests
                     var input = new Passed.Input();
                     input.Begin.Add(new(last));
                     var result = Passed.Run(input, device);
-                    // Recorded with fewer rounds than were allowed before, a run that needs more ends so, and the next one has all of them.
-                    if (result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device);
-                    while (mayAsk && result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device);
+                    while (mayAsk && result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device, result.Next);
                     return result.Output?.Here.Count == last + 1 ? result.Costs.Single(c => c.Rule.EndsWith("Pass")).Rows : -1;
+                }
+
+                // How each of some runs ends that are told nothing.
+                public static string Alone(Device device, int[] lasts) => string.Join(" ", lasts.Select(last =>
+                {
+                    var input = new Passed.Input();
+                    input.Begin.Add(new(last));
+                    var result = Passed.Run(input, device);
+                    return $"{last}:{result.Status}:{result.Output?.Here.Count}";
+                }));
+
+                // Runs that each begin with what the one before it says, and how many it takes for each number.
+                public static string InTurn(Device device, int[] lasts)
+                {
+                    RunOptions? options = null;
+                    return string.Join(" ", lasts.Select(last =>
+                    {
+                        var input = new Passed.Input();
+                        input.Begin.Add(new(last));
+                        for (var runs = 1; ; runs++)
+                        {
+                            var result = Passed.Run(input, device, options);
+                            options = result.Next;
+                            if (result.Status != RunStatus.NeedsMoreRounds || options is null) return $"{result.Output?.Here.Count == last + 1}:{runs}";
+                        }
+                    }));
                 }
             }
             """));
@@ -367,17 +393,36 @@ public class RoundTests
         foreach (var device in Devices.Parallel) Assert.Equal(41L, Passed(device, 40, mayAsk: true));
     }
 
-    /// <summary>A card records as few rounds as the last run took. A run that needs more ends so, and the next has as many as were allowed before.</summary>
+    /// <summary>Section 4.1: a run depends only on what it is given, so what ran before it changes nothing about how it ends.</summary>
     [Fact]
     [Trait("Needs", "Cards")]
-    public void Rounds_that_were_learned_are_no_limit()
+    public void Runs_before_change_nothing()
     {
+        var alone = Passing.Value.GetType("Host")!.GetMethod("Alone")!;
         using var library = WebGpuLibrary.Open(Devices.LibraryPath);
         foreach (var device in library.Devices.Cast<GpuDevice>())
         {
-            Assert.Equal(101L, Passed(device, 100, mayAsk: true));
-            foreach (var last in (int[])[1, 60, 0, 100, 3, 3, 40]) Assert.Equal(last + 1L, Passed(device, last, mayAsk: false));
+            string Of(params int[] lasts) => (string)alone.Invoke(null, [device, lasts])!;
+            string[] first = [.. Of(1, 60, 0, 1000, 3, 40).Split(' ').Order()], second = [.. Of(1000, 40, 3, 1, 0, 60).Split(' ').Order()];
+            Assert.Equal(first, second);
+            Assert.Contains("3:Done:4", first);
+            Assert.Contains("1000:NeedsMoreRounds:", first);
         }
+    }
+
+    /// <summary>
+    /// What a run says to the next one has it record as few rounds as this one took. One that needs more ends so, and with what that one says it
+    /// is done.
+    /// </summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void Rounds_that_are_passed_on_are_no_limit()
+    {
+        var turn = Passing.Value.GetType("Host")!.GetMethod("InTurn")!;
+        using var library = WebGpuLibrary.Open(Devices.LibraryPath);
+        foreach (var device in library.Devices.Cast<GpuDevice>())
+            foreach (var one in ((string)turn.Invoke(null, [device, (int[])[1000, 1, 60, 0, 500, 3, 3, 40]])!).Split(' '))
+                Assert.True(one is "True:1" or "True:2" or "True:3", $"{device.Name}: {one}");
     }
 
     /// <summary>
@@ -572,6 +617,61 @@ public class RoundTests
             }
             """);
         var (type, fill) = (program.GetType("Chooses")!, program.GetType("Host")!.GetMethod("Fill")!);
+        for (var seed = 0; seed < 30; seed++)
+        {
+            var input = fill.Invoke(null, [seed])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in Devices.For(100))
+            {
+                Agreement.Same(type, expected, Agreement.Run(type, input, device), $"seed {seed}, {device.Name}");
+                Agreement.SameSolved(type, input, expected, device, $"seed {seed}, {device.Name}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Two rules of a repeat look up the same table by the same key, one from facts that were known before it and one from those that it makes.
+    /// One of them puts the rows into buckets for both, and the other has to find them there.
+    /// </summary>
+    [Fact]
+    public void Rules_that_share_what_one_of_them_looks_up_agree()
+    {
+        var program = Build.Load("""
+            using Canopy;
+            using System.Linq;
+            [Table] public readonly partial record struct M(bool Start);
+            [Table] public readonly partial record struct Call(Ref<M> From, Ref<M> To);
+            [Table] public readonly partial record struct Mention(Ref<M> From, Ref<M> Type);
+            [Fact(Combine.Any)] public readonly partial record struct Again(Ref<M> M);
+            [Fact(Combine.Any)] public readonly partial record struct Taken(Ref<M> M);
+            [Repeat(BoundedBy = "how long a chain of calls is")] static class Recopying
+            {
+                [Rule] static Facts<Again> First(Table<M> all) => from m in all.Rows where m.Start select new Again(m);
+                [Rule] static Facts<Again> Called(Table<Again> all, Table<Call> calls) => from one in all join call in calls.Rows on one.M equals call.From select new Again(call.To);
+            }
+            [Repeat(BoundedBy = "how deep types are inside each other")] static class TakenAlong
+            {
+                [Rule] static Facts<Taken> OfCopies(Table<Again> all, Table<Mention> mentions) => from one in all join said in mentions.Rows on one.M equals said.From select new Taken(said.Type);
+                [Rule] static Facts<Taken> OfTypes(Table<Taken> all, Table<Mention> mentions) => from one in all join said in mentions.Rows on one.M equals said.From select new Taken(said.Type);
+            }
+            [Stage(Reads = [typeof(M), typeof(Call), typeof(Mention)], Rules = [typeof(Recopying), typeof(TakenAlong)])] public static class S;
+            [Pipeline(Inputs = [typeof(M), typeof(Call), typeof(Mention)], Stages = [typeof(S)], Outputs = [typeof(Again), typeof(Taken)])] public static partial class Shares;
+            public static class Host
+            {
+                public static object Fill(int seed)
+                {
+                    var random = new System.Random(seed);
+                    var input = new Shares.Input();
+                    var size = 2 + 7 * seed;
+                    var all = input.M.Reserve(size);
+                    for (var i = 0; i < size; i++) input.M[all[i]] = new(random.Next(6) == 0);
+                    for (var i = 0; i < size; i++) input.Call.Add(new(all[random.Next(size)], all[random.Next(size)]));
+                    for (var i = 0; i < 2 * size; i++) input.Mention.Add(new(all[random.Next(size)], all[random.Next(size)]));
+                    return input;
+                }
+            }
+            """);
+        var (type, fill) = (program.GetType("Shares")!, program.GetType("Host")!.GetMethod("Fill")!);
         for (var seed = 0; seed < 30; seed++)
         {
             var input = fill.Invoke(null, [seed])!;
@@ -884,14 +984,14 @@ public class RoundTests
         {
             foreach (var device in Devices.On(library))
             {
-                // The rounds give way to rows of bits at once, after their first facts, in the middle of them, or never.
+                // The rounds give way to rows of bits at once, beyond as many facts as there are links, beyond four times as many, or never.
                 if (device is not (Canopy.WebGpu.GpuDevice or Canopy.Cuda.CudaDevice)) continue;
                 foreach (var (pipeline, fill) in new[] { ("Forward", "Forwards"), ("Backward", "Backwards") })
                 {
                     var type = Along.Value.GetType(pipeline)!;
                     var input = Along.Value.GetType("Host")!.GetMethod(fill)!.Invoke(null, [edges])!;
                     var expected = Agreement.Run(type, input, Device.Scalar);
-                    foreach (var after in (int[])[0, 1, 20_000, int.MaxValue])
+                    foreach (var after in (int[])[0, 1, 4, int.MaxValue])
                     {
                         if (device is Canopy.WebGpu.GpuDevice gpu) gpu.Bounds = gpu.Bounds with { CloseAfter = after };
                         if (device is Canopy.Cuda.CudaDevice card) card.Bounds = card.Bounds with { CloseAfter = after };
@@ -900,6 +1000,31 @@ public class RoundTests
                 }
             }
         });
+    }
+
+    /// <summary>
+    /// Rows of bits on the processor are as long as the part of the graph that their node is in needs: many small parts and one too large for a line of
+    /// memory, with circles in them, whose values lie among each other.
+    /// </summary>
+    [Fact]
+    public void Closures_of_many_parts_agree_as_bits_on_cores()
+    {
+        var random = new Random(5);
+        const int Large = 1500, Parts = 400;
+        (int From, int To)[] edges =
+        [
+            .. Enumerable.Range(0, 4 * Large).Select(_ => (random.Next(Large) * Parts, random.Next(Large) * Parts)),
+            .. Enumerable.Range(1, Parts - 1).SelectMany(part => Enumerable.Range(0, 3 * (part % 7 + 2)).Select(_ => (random.Next(part % 90 + 2) * Parts + part, random.Next(part % 90 + 2) * Parts + part))),
+        ];
+        var bounds = Canopy.Cpu.CpuBounds.Usual with { CloseLinks = 0, CloseSetup = 0, ClosePrice = int.MaxValue, CloseShare = 1 };
+        foreach (var (pipeline, fill) in new[] { ("Forward", "Forwards"), ("Backward", "Backwards") })
+        {
+            var type = Along.Value.GetType(pipeline)!;
+            var input = Along.Value.GetType("Host")!.GetMethod(fill)!.Invoke(null, [edges])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var cores in (int[])[1, 3, 16])
+                Agreement.SameSolved(type, input, expected, new Canopy.Cpu.CpuDevice(new(cores, 64) { Bounds = bounds }), $"{pipeline}, {cores} cores");
+        }
     }
 
     /// <summary>A closure whose rows of bits would take more than an eighth of the memory that the host allows goes by lists.</summary>

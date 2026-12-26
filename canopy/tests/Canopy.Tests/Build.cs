@@ -50,6 +50,17 @@ static class Build
         return (generated, [.. failures.Concat(found).Where(d => d.Severity >= DiagnosticSeverity.Warning && !d.IsSuppressed)]);
     }
 
+    /// <summary>A program as a compiler of the test's own writes it: what is built, and the text of all its files.</summary>
+    public static (Compilation Compilation, string Files) With(string source, CanopyGenerator canopy)
+    {
+        var options = new CSharpParseOptions(LanguageVersion.CSharp14);
+        var compilation = CSharpCompilation.Create(
+            "Program", [CSharpSyntaxTree.ParseText(source, options), CSharpSyntaxTree.ParseText(Usings, options)], References,
+            new(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+        var driver = CSharpGeneratorDriver.Create([canopy.AsSourceGenerator()], parseOptions: options).RunGeneratorsAndUpdateCompilation(compilation, out var generated, out _);
+        return (generated, string.Concat(driver.GetRunResult().Results.Single().GeneratedSources.Select(s => s.SourceText.ToString())));
+    }
+
     /// <summary>What the generator itself says of a project with these properties.</summary>
     public static ImmutableArray<Diagnostic> Reported(string source, params (string Name, string Value)[] properties)
     {

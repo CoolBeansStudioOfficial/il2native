@@ -36,64 +36,69 @@ sealed class ExactRules
 
     (IReadOnlyList<(string, string)>, IReadOnlyList<IMethodSymbol>) Write(IReadOnlyList<IMethodSymbol> rules)
     {
-        // What each rule and what it calls converts and calls.
-        var calls = new Dictionary<IMethodSymbol, List<IMethodSymbol>>(SymbolEqualityComparer.Default);
-        var differing = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
-        var waiting = new Stack<IMethodSymbol>(rules);
-        while (waiting.Count > 0)
+        // What rules and all that they call convert, call and name is read; which of them is copied, rules say.
+        var input = new Rules.CopyFinding.Input();
+        var members = new List<object>();
+        var numbers = new Dictionary<ISymbol, Ref<Rules.CopyMember>>(SymbolEqualityComparer.Default);
+        var reading = new Stack<ISymbol>(rules);
+        Ref<Rules.CopyMember> NumberOf(ISymbol symbol)
         {
-            var method = waiting.Pop();
-            if (calls.ContainsKey(method) || Declaration(method) is not { } declaration) continue;
+            if (numbers.TryGetValue(symbol, out var known)) return known;
+            members.Add(symbol);
+            reading.Push(symbol);
+            return numbers[symbol] = input.CopyMember.Add(new(members.Count - 1));
+        }
+
+        foreach (var rule in rules) NumberOf(rule);
+        var read = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        while (reading.Count > 0)
+        {
+            var symbol = reading.Pop();
+            if (!read.Add(symbol)) continue;
+            var from = numbers[symbol];
+            if (symbol is IMethodSymbol method && Declaration(method) is { } declaration) Read(from, declaration);
+            var written = symbol is IMethodSymbol m ? (IEnumerable<SyntaxNode>)(Declaration(m) is { } own ? [own] : []) : ((INamedTypeSymbol)symbol).DeclaringSyntaxReferences.Select(r => r.GetSyntax(cancel));
+            foreach (var part in written)
+            {
+                var model = compilation.GetSemanticModel(part.SyntaxTree);
+                foreach (var name in part.DescendantNodes().OfType<SimpleNameSyntax>())
+                {
+                    var named = model.GetSymbolInfo(name, cancel).Symbol;
+                    if ((named as INamedTypeSymbol ?? named?.ContainingType) is not { } type || Hidden(type.OriginalDefinition) is not { } root) continue;
+                    input.CopyMention.Add(new(from, NumberOf(root)));
+                }
+            }
+        }
+
+        var result = OwnRules.Finish(options => Rules.CopyFinding.Run(input, Device.SingleCore, options));
+        var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        var differing = new HashSet<IMethodSymbol>(output.ConvertsOtherwise.Select(d => (IMethodSymbol)members[d.Method.Index]), SymbolEqualityComparer.Default);
+        var copied = new HashSet<IMethodSymbol>(output.IsWrittenAgain.Select(d => (IMethodSymbol)members[d.Method.Index]), SymbolEqualityComparer.Default);
+        List<INamedTypeSymbol> hidden = [.. output.IsTakenAlong.OrderBy(t => t.Type.Index).Select(t => (INamedTypeSymbol)members[t.Type.Index])];
+
+        void Read(Ref<Rules.CopyMember> from, MethodDeclarationSyntax declaration)
+        {
             var model = compilation.GetSemanticModel(declaration.SyntaxTree);
-            var called = calls[method] = [];
             foreach (var node in declaration.DescendantNodes().OfType<ExpressionSyntax>())
             {
-                if (Differs(model, node)) differing.Add(method);
+                Converting(from, model, node);
                 if (node is not InvocationExpressionSyntax invocation || model.GetSymbolInfo(invocation, cancel).Symbol is not IMethodSymbol target) continue;
                 target = (target.ReducedFrom ?? target).OriginalDefinition;
-                if (Declaration(target) is not null)
-                {
-                    called.Add(target);
-                    waiting.Push(target);
-                }
-                else if (InLibrary(target) is not null) differing.Add(method);
+                if (Declaration(target) is not null) input.CopyCall.Add(new(from, NumberOf(target)));
+                else if (InLibrary(target) is not null) input.CallsLibraryCopy.Add(new(from));
             }
         }
 
-        // Whoever calls a method that differs does too.
-        for (var more = true; more;)
+        // The C# compiler makes the conversions of constants itself.
+        void Converting(Ref<Rules.CopyMember> from, SemanticModel model, ExpressionSyntax node)
         {
-            more = false;
-            foreach (var pair in calls)
-                if (!differing.Contains(pair.Key) && pair.Value.Any(differing.Contains))
-                    more = differing.Add(pair.Key);
-        }
-
-        // Each of them is written again, and all that they call, so that no copy has to reach into the class that it was written in.
-        var copied = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
-        foreach (var method in differing) waiting.Push(method);
-        while (waiting.Count > 0)
-        {
-            var method = waiting.Pop();
-            if (!copied.Add(method)) continue;
-            foreach (var called in calls[method]) waiting.Push(called);
-        }
-
-        // What a copy cannot reach from outside its class goes with it: a type that only the class itself sees, with all its members.
-        var hidden = new List<INamedTypeSymbol>();
-        var named = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-        var naming = new Stack<SyntaxNode>(copied.Select(m => (SyntaxNode)Declaration(m)!));
-        while (naming.Count > 0)
-        {
-            var declaration = naming.Pop();
-            var model = compilation.GetSemanticModel(declaration.SyntaxTree);
-            foreach (var name in declaration.DescendantNodes().OfType<SimpleNameSyntax>())
-            {
-                var symbol = model.GetSymbolInfo(name, cancel).Symbol;
-                if ((symbol as INamedTypeSymbol ?? symbol?.ContainingType) is not { } type || Hidden(type.OriginalDefinition) is not { } root || !named.Add(root)) continue;
-                hidden.Add(root);
-                foreach (var part in root.DeclaringSyntaxReferences) naming.Push(part.GetSyntax(cancel));
-            }
+            if (model.GetConstantValue(node, cancel).HasValue) return;
+            var info = model.GetTypeInfo(node, cancel);
+            var (type, converted) = (Plain(info.Type), Plain(info.ConvertedType));
+            if (type != converted) input.CopyConversion.Add(new(from, false, IsLong(type), HasFraction(type), converted == SpecialType.System_Single, IsWhole(converted)));
+            if (node is not CastExpressionSyntax cast) return;
+            var of = Plain(model.GetTypeInfo(cast.Expression, cancel).Type);
+            input.CopyConversion.Add(new(from, true, IsLong(of), HasFraction(of), type == SpecialType.System_Single, IsWhole(type)));
         }
 
         var placed = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
@@ -206,17 +211,6 @@ sealed class ExactRules
     static bool IsLong(SpecialType type) => type is SpecialType.System_Int64 or SpecialType.System_UInt64;
 
     static bool IsWhole(SpecialType type) => type is >= SpecialType.System_Char and <= SpecialType.System_UInt64;
-
-    /// <summary>Whether a conversion here gives another result in a browser. The C# compiler makes those of constants itself.</summary>
-    bool Differs(SemanticModel model, ExpressionSyntax node)
-    {
-        if (model.GetConstantValue(node, cancel).HasValue) return false;
-        var info = model.GetTypeInfo(node, cancel);
-        if (IsLong(Plain(info.Type)) && Plain(info.ConvertedType) == SpecialType.System_Single) return true;
-        if (node is not CastExpressionSyntax cast) return false;
-        var (from, to) = (Plain(model.GetTypeInfo(cast.Expression, cancel).Type), Plain(info.Type));
-        return (HasFraction(from) && IsWhole(to)) || (IsLong(from) && to == SpecialType.System_Single);
-    }
 
     /// <summary>A method with its conversions made by <c>Casts</c>, and all names such that they mean the same anywhere.</summary>
     sealed class Rewriter(ExactRules all, SemanticModel model, HashSet<IMethodSymbol> copied) : CSharpSyntaxRewriter

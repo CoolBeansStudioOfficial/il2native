@@ -180,6 +180,9 @@ public enum Act
     /// <summary>Keeps a column of what a row makes in a register. A is its number, and B is 1 if it has 64 bits.</summary>
     KeepMade,
 
+    /// <summary>A word of a row that a thread keeps, after the words of the rows that it made before.</summary>
+    KeepRow,
+
     // What a part of a rule ends with, in the kernels for repeats that do everything together.
 
     /// <summary>Which rows, next to each other, the next part is for: the first of them, and how many.</summary>

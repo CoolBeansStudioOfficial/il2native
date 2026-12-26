@@ -96,7 +96,7 @@ public static class Shaping
 
     [Rule] static Facts<OwnerIn> Owners(Table<DividedRule> rules) => from one in rules.Rows select new OwnerIn(one.In, one.Step, one.Rule);
 
-    [Rule] static Facts<RunsInRounds> Rounds(Table<DividedRepeat> repeats) => from one in repeats.Rows select new RunsInRounds(one.Rules);
+    [Rule] static Facts<RunsInRounds> Rounds(Table<DividedRepeat> repeats) => from one in repeats.Rows select new RunsInRounds(one.In, one.Rules);
 
     [Rule]
     static Facts<OwnerIn> OfRepeats(Table<DividedRepeat> repeats, Table<Owner> owners) =>

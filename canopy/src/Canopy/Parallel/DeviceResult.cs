@@ -10,6 +10,9 @@ sealed record DeviceResult(RunStatus Status, string? Problem, long Memory, IRead
     /// <summary>For <see cref="RunStatus.NeedsMoreRoom"/>: the device can never hold the run.</summary>
     public bool IsBeyondDevice { get; init; }
 
+    /// <summary>The options for the next run, if there are any with which it would not end the same way.</summary>
+    public RunOptions? Next { get; init; }
+
     /// <summary>The columns of each fact in the schedule, or null for those nobody asked for.</summary>
     public IReadOnlyList<Array[]?> Facts { get; init; } = [];
 
@@ -109,6 +112,8 @@ public static class PipelineRun
         }
 
         columns = input.ToColumns(device == Device.SingleCore ? 1 : Environment.ProcessorCount);
+        if (options.InputSize is { } size && columns.Tables.Select(t => t.Rows).Append(columns.Bytes?.Length ?? 0).Max() is var longest && longest > size)
+            throw new ArgumentException($"A table of the input has {longest} rows, and the options say that none has more than {size}.", nameof(options));
         return null;
     }
 
@@ -120,6 +125,7 @@ public static class PipelineRun
             return new(result.Status, null, result.Problem, result.Memory, result.Costs, null, options)
             {
                 IsBeyondDevice = result.IsBeyondDevice,
+                Next = result.Next,
 
                 // A run that did not finish counted nothing that is left to count.
                 FindCosts = costs => [.. costs.Select(c => c.Rows < 0 ? c with { Rows = 0 } : c)],
@@ -142,6 +148,7 @@ public static class PipelineRun
             Measurement = Measured(result.Status, device, columns, Stopwatch.GetElapsedTime(start) - result.Preparation, result.Memory),
             Preparation = result.Preparation,
             Reasons = reasons,
+            Next = result.Next ?? options,
             Computation = result.Computation,
             FindCosts = costs => Counted(costs, program, columns, options),
             FindOperations = () => Limits.Of(device.ScheduleOf(chosen), device.Backend),

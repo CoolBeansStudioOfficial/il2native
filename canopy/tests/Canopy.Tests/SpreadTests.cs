@@ -246,9 +246,14 @@ public class SpreadTests
         foreach (var device in Devices.Parallel)
         {
             object result;
-            var tries = 0;
-            do result = type.GetMethod("Run")!.Invoke(null, [input, device, new RunOptions()])!;
+            var (options, tries) = (new RunOptions(), 0);
+            do
+            {
+                result = type.GetMethod("Run")!.Invoke(null, [input, device, options])!;
+                options = (RunOptions?)Get(result, "Next");
+            }
             while (RunStatus.NeedsMoreRounds.Equals(Get(result, "Status")) && ++tries < 3);
+
             Assert.True(RunStatus.Done.Equals(Get(result, "Status")), $"{device.Name}, {tries + 1} tries: {Get(result, "Status")}");
             Assert.Equal(Rows(expected), Rows(result));
         }
@@ -277,8 +282,14 @@ public class SpreadTests
             for (var memory = 1L << 19; memory <= 1L << 24; memory += memory / 4)
             {
                 object result;
-                do result = type.GetMethod("Run")!.Invoke(null, [input, device, new RunOptions { Memory = memory }])!;
+                RunOptions? options = new() { Memory = memory };
+                do
+                {
+                    result = type.GetMethod("Run")!.Invoke(null, [input, device, options])!;
+                    options = (RunOptions?)Get(result, "Next");
+                }
                 while (RunStatus.NeedsMoreRounds.Equals(Get(result, "Status")));
+
                 if (RunStatus.NeedsMoreRoom.Equals(Get(result, "Status")) && done == 0) continue;
                 Assert.True(RunStatus.Done.Equals(Get(result, "Status")), $"{device.Name}, {memory} bytes: {Get(result, "Status")} {Get(result, "Problem")}");
                 done++;

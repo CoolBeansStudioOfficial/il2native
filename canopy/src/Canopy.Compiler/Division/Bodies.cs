@@ -17,7 +17,7 @@ sealed class Bodies
     int most = 8;
 
     /// <summary>The kernels that have these bodies.</summary>
-    public Kernels Kernels { get; } = new();
+    public Kernels Kernels { get; }
 
     /// <summary>What each body reads and which row counts it looks at, with what the functions that it calls do, by its number.</summary>
     ILookup<int, int> columns = Array.Empty<int>().ToLookup(n => n), counts = Array.Empty<int>().ToLookup(n => n);
@@ -30,7 +30,11 @@ sealed class Bodies
     readonly Dictionary<(int Setting, int Expression), Ref<Recorded>> askedBefore = [];
     readonly List<SaidEffect> effects = [];
 
-    public Bodies() => Expressions = new(input);
+    public Bodies(IReadOnlyList<Rules.Chosen>? measured = null)
+    {
+        Kernels = new(measured ?? Measured.All);
+        Expressions = new(input);
+    }
 
     /// <summary>The expressions that kernels ask for.</summary>
     public Expressions Expressions { get; }

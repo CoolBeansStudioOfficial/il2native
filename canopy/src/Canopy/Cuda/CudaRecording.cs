@@ -698,12 +698,24 @@ sealed class CudaRecording
         var places = flow.Facts.Select(f => Array.FindIndex(flow.Facts, g => g.Rows == f.Places) is >= 0 and var other ? rooms[other] : f.Places < 0 ? 0 : Rows(f.Places)).ToList();
         // The flow of a closure stops once it has found so many facts. Then they are found as rows of bits, which begin anew from what was there before the flow.
         // Where those do not fit, the flow goes on.
-        var isClosure = flow.Closure.Length > 0;
-        var (over, unused, resume) = (NewCount(), NewCount(), NewCount());
+        var isClosure = flow.Closure.Length > 0 && bounds.CloseAfter != int.MaxValue;
+        var (over, unused, resume, after, never) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
         Add(Step.Subtract, over, one, one);
-        Repeat(0, () => Round(isClosure ? bounds.CloseAfter : int.MaxValue, isClosure ? over : unused));
+        Add(Step.Scale, never, one, 0, int.MaxValue);
+        if (isClosure) Add(Step.Scale, after, Rows(flow.Closure[4]), bounds.CloseAfter);
+        Repeat(0, () => Round(isClosure ? after : never, isClosure ? over : unused));
         if (isClosure)
         {
+            // All of that is one branch of the graph, decided by whether the flow stopped for it. Where the flow ended first, nothing of it is
+            // launched, not even kernels without rows.
+            if (waiting.Count > 0) Flush();
+            ReleaseFinished();
+            Add(Step.Break, over);
+            Add(Step.EndRound, 0, NewCount());
+            Prepare([], isApart: true);
+            var around = nodes;
+            nodes = [];
+
             var isUsed = Close(flow, over);
             rule = flow.Rule;
             foreach (var fact in flow.Facts) Add(Step.IfNot, Rows(fact.Rows), Rows(fact.Rows), isUsed);
@@ -716,7 +728,7 @@ sealed class CudaRecording
             Prepare([], isApart: true);
             var outer = nodes;
             nodes = [];
-            Round(int.MaxValue, unused);
+            Round(never, unused);
             if (waiting.Count > 0) Flush();
 
             // It ends by count too, whatever the step before decided: a fault there may give too few facts, but the card goes on.
@@ -724,6 +736,11 @@ sealed class CudaRecording
             Flush();
             outer.Add(new CudaLoop(nodes, IsDecidedBefore: true));
             nodes = outer;
+
+            ReleaseFinished();
+            Prepare([], isApart: true);
+            around.Add(new CudaLoop(nodes, IsDecidedBefore: true, IsOnce: true));
+            nodes = around;
         }
 
         void Round(int cap, int isOver)

@@ -341,9 +341,11 @@ public class CommandProgramTests
         {
             object result = null!;
             object? status = null;
+            RunOptions? options = new() { TimeRules = true };
             do
             {
-                result = pipeline.GetMethod("Run")!.Invoke(null, [input, device, new RunOptions { TimeRules = true }])!;
+                result = pipeline.GetMethod("Run")!.Invoke(null, [input, device, options])!;
+                options = (RunOptions?)result.GetType().GetProperty("Next")!.GetValue(result);
                 status = result.GetType().GetProperty("Status")!.GetValue(result);
             }
             while (Told() && status is RunStatus.NeedsMoreRounds);

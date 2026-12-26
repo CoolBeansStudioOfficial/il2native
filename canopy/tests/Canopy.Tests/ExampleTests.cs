@@ -318,8 +318,14 @@ public class ExampleTests
         string Why(Device device)
         {
             RunResult<Specification.Output> result;
-            do result = Specification.Run(input, device, new() { Why = true });
+            RunOptions? options = new() { Why = true };
+            do
+            {
+                result = Specification.Run(input, device, options);
+                options = result.Next;
+            }
             while (result.Status == RunStatus.NeedsMoreRounds);
+
             return string.Join("\n", result.Output!.Live.Select(l => result.Why(l)!.ToString()).Concat(result.Output.Protected.Select(p => result.Why(p)!.ToString())));
         }
 

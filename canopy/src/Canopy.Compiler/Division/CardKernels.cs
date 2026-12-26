@@ -43,6 +43,9 @@ abstract class CardKernels : TargetKernels
     /// <summary>Adds a kernel by which each row makes one or none, which only a card with CUDA has.</summary>
     public virtual KernelReads AddCompact(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> writes, int rows) => throw new NotSupportedException();
 
+    /// <summary>Whether the last emplace also added a kernel that counts and stores in one pass, after the other two.</summary>
+    public bool AddedOnePass { get; protected set; }
+
     /// <summary>
     /// Adds a kernel that may stop early at a row, or go over others for it. Without doing so, the row leaves nothing.
     /// </summary>

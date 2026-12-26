@@ -159,9 +159,10 @@ sealed partial class Divider
                 case Happening.PutPieces:
                     var pieces = divided.Pieces[one.Node!.Index];
                     List<int> four = [.. Enumerable.Range(0, 4).Select(i => NumberOf(partition, one.Column with { Part = one.Column.Part + i }))];
+                    var written = new Dictionary<Slot, IReadOnlyList<Leaf>>(ReferenceEqualityComparer.Instance);
                     for (var i = 0; i < pieces.Count; i++)
                     {
-                        var leaves = LeavesOf(w, pieces[i]).ToList();
+                        var leaves = LeavesOf(w, pieces[i], written).ToList();
                         if (one.Number == 1) leaves[0] = w.If(Of(one.B), leaves[0], w.Int(0));
                         w.StoreAt(four, leaves, Entry(w, Of(one.A), pieces.Count, w.Int(i)));
                     }

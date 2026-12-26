@@ -117,12 +117,8 @@ public class ColumnRoomTests
         var input = program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [])!;
         foreach (var device in Devices.For(1 << 20).Where(d => d is Canopy.Cuda.CudaDevice))
         {
-            // The first guess of a run is small, and the one after it gets what the host allows.
-            (object Result, RunStatus Status, string? Problem) Twice(long memory)
-            {
-                var first = Agreement.TryRun(pipeline, input, device, memory);
-                return first.Status == RunStatus.NeedsMoreRoom ? Agreement.TryRun(pipeline, input, device, memory) : first;
-            }
+            // The first guess of a run is small, and those after it get up to what the host allows.
+            (object Result, RunStatus Status, string? Problem) Twice(long memory) => Agreement.TryRun(pipeline, input, device, memory, mayLack: true);
 
             var (result, status, problem) = Twice(1L << 30);
             var needed = (long)result.GetType().GetProperty("MemoryNeeded")!.GetValue(result)!;

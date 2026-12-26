@@ -102,6 +102,10 @@ public readonly record struct Length(int Parts, bool HasNames);
 public static class Generalizing
 {
     /// <summary>The most that an expression may become when names are replaced in it.</summary>
+    /// <remarks>
+    /// Measured at 7e72006d5: up to 101 parts are seen, but 4 times the number changes no file of the examples, the front end or the own rules
+    /// except for the number itself.
+    /// </remarks>
     const int Most = 64;
 
     /// <summary>The step of a rule that it is made with, if it goes over the rows of a range.</summary>

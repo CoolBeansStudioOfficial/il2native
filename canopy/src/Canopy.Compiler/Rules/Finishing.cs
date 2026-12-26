@@ -95,7 +95,10 @@ public enum FinishingWay
 /// <summary>How many columns a table has before one.</summary>
 [Fact(Combine.Sum)] public readonly partial record struct ColumnsBeforeIn(Ref<FactColumn> Of, long Number);
 
-[Stage(Reads = [typeof(Partition), typeof(DividedRule), typeof(FactIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ResultAlong), typeof(FoldedResult), typeof(Folding), typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(TypeColumn), typeof(TableColumn), typeof(Slot), typeof(IsInOrder)])]
+/// <summary>A fact that is put together with what a closure found, once it is finished.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsJoinedToClosure(Ref<Finishing> Of);
+
+[Stage(Reads = [typeof(Closure), typeof(FindsClosure), typeof(Partition), typeof(DividedRule), typeof(FactIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ResultAlong), typeof(FoldedResult), typeof(Folding), typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(TypeColumn), typeof(TableColumn), typeof(Slot), typeof(IsInOrder)])]
 public static class Completing
 {
     // The numbers of the commands for one table, in their order. The columns that a row number or a place is found by come last, when all tables
@@ -858,12 +861,78 @@ public static class Completing
         _ => !isKey && IsSum(of) ? At(of, Parameter.GroupTotalTotal, Totalled, 0) : At(of, Parameter.TakeTo, TakenAll, part),
     };
 
-    [Rule] static Facts<AlsoCalled> RowsAre(Table<Finishing> all) => from one in all.Rows select new AlsoCalled(one.In, new Label(Parameter.TableRows, one.Fact.Number, 0), RowsFinished(one));
+    // A fact that a closure finds is put together with what the closure found once it is finished, and goes by what that makes: its rows and
+    // columns are those, and it has no index. Such facts are said here, and the rules that name a finished table give way for them.
+    [Rule]
+    static Facts<IsJoinedToClosure> ToClosures(Table<Finishing> all, Table<Closure> closures, Table<FindsClosure> found) =>
+        from one in all.Rows
+        join closure in closures.Rows on new { one.In, one.Fact } equals new { closure.In, closure.Fact }
+        where closure.Step + 1 == one.Last
+        join finds in found on new { closure.In, closure.Step } equals new { finds.In, finds.Step }
+        select new IsJoinedToClosure(one);
+
+    // Putting together comes after all else that finishes the tables of a step.
+    const int PutTogether = 1100;
+
+    static Label Found(Ref<Closure> one, int place) => new(
+        one.At == ClosureAt.BeforeLoop ? Parameter.CloseClosure : one.In.Target == Target.Cuda ? Parameter.FlowClosure : Parameter.AdvanceClosure,
+        one.At == ClosureAt.BeforeLoop ? Times.AfterNodes(3, one.Step, 15) : Repeating.Loop(one.Step), place);
+
+    [Rule]
+    static Facts<TableCommand> PutsTogether(Table<Finishing> all) => from one in all.Rows where one.IsJoinedToClosure select new TableCommand(one, one.Last, PutTogether, CommandKind.Concat);
+
+    // How many rows either has, their columns, how many all are, and the columns that they become.
+    [Rule]
+    static Facts<TableArgument> PutsTogetherRows(Table<Finishing> all, Table<Closure> closures) =>
+        from one in all.Rows
+        where one.IsJoinedToClosure
+        join closure in closures.Rows on new { one.In, one.Fact } equals new { closure.In, closure.Fact }
+        from slot in one.In.Slots.Part(0, 3).Rows
+        select new TableArgument(
+            one, one.Last, PutTogether, slot.Number == 2 ? Parameter.ConcatTotal : Parameter.ConcatRows, 0, slot.Number == 2 ? 0 : slot.Number + 1,
+            slot.Number == 0 ? Hand.Count(RowsFinished(one)) : slot.Number == 1 ? Hand.Count(Found(closure, 10)) : Hand.NewCount(), false);
+
+    [Rule]
+    static Facts<TableArgument> PutsTogetherLists(Table<Finishing> all) =>
+        from one in all.Rows
+        where one.IsJoinedToClosure
+        from slot in one.In.Slots.Part(0, 2).Rows
+        select new TableArgument(one, one.Last, PutTogether, Parameter.ConcatFrom, slot.Number, 0, Hand.Said(Giving.List), false);
+
+    [Rule]
+    static Facts<TableArgument> PutsTogetherFinished(Table<FactColumn> columns) =>
+        from column in columns.Rows
+        where column.Of.IsJoinedToClosure
+        select new TableArgument(
+            column.Of, column.Of.Last, PutTogether, Parameter.ConcatFrom, 0, (column.Part - 1) / 64 + 1, Hand.Column(ColumnFinished(column.Of, column.Part, column.IsKey)), false);
+
+    [Rule]
+    static Facts<TableArgument> PutsTogetherFound(Table<Finishing> all, Table<Closure> closures) =>
+        from one in all.Rows
+        where one.IsJoinedToClosure
+        join closure in closures.Rows on new { one.In, one.Fact } equals new { closure.In, closure.Fact }
+        from slot in one.In.Slots.Part(0, 4).Rows
+        select new TableArgument(
+            one, one.Last, PutTogether, slot.Number < 2 ? Parameter.ConcatFrom : Parameter.ConcatTo, slot.Number < 2 ? 1 : 0, slot.Number % 2 + 1,
+            slot.Number < 2 ? Hand.Column(Found(closure, 11 + slot.Number)) : Hand.NewColumn(Stored.Narrow), false);
+
+    [Rule]
+    static Facts<AlsoCalled> RowsTogether(Table<Finishing> all) =>
+        from one in all.Rows where one.IsJoinedToClosure select new AlsoCalled(one.In, new Label(Parameter.TableRows, one.Fact.Number, 0), At(one, Parameter.ConcatTotal, PutTogether, 0));
+
+    [Rule]
+    static Facts<AlsoCalled> ColumnsTogether(Table<FactColumn> columns) =>
+        from column in columns.Rows
+        where column.Of.IsJoinedToClosure
+        select new AlsoCalled(
+            column.Of.In, new Label(Parameter.TableColumn, column.Of.Fact.Number, column.Part), At(column.Of, Parameter.ConcatTo, PutTogether, (column.Part - 1) / 64 + 1));
+
+    [Rule] static Facts<AlsoCalled> RowsAre(Table<Finishing> all) => from one in all.Rows where !one.IsJoinedToClosure select new AlsoCalled(one.In, new Label(Parameter.TableRows, one.Fact.Number, 0), RowsFinished(one));
 
     [Rule]
     static Facts<AlsoCalled> ColumnsAre(Table<FactColumn> columns) =>
         from column in columns.Rows
-        where HasTable(column.Of)
+        where HasTable(column.Of) && !column.Of.IsJoinedToClosure
         select new AlsoCalled(
             column.Of.In, new Label(Parameter.TableColumn, column.Of.Fact.Number, column.Part),
             column.Of.Way == FinishingWay.Scattered ? At(column.Of, Parameter.ScatterResult, ScatteredAs(column), 0) : ColumnFinished(column.Of, column.Part, column.IsKey));
@@ -910,7 +979,7 @@ public static class Completing
     [Rule]
     static Facts<AlsoCalled> IndexIs(Table<Finishing> all) =>
         from one in all.Rows
-        where IsIndexed(one) || (one.IsRead && one.Way is FinishingWay.ByRow or FinishingWay.Scattered)
+        where !one.IsJoinedToClosure && (IsIndexed(one) || (one.IsRead && one.Way is FinishingWay.ByRow or FinishingWay.Scattered))
         select new AlsoCalled(
             one.In, new Label(IsSet(one.Way) ? Parameter.TableFirst : Parameter.TableIndex, one.Fact.Number, 0),
             IsIndexed(one) ? At(one, Parameter.ScatterResult, Indexed, 0) : one.Way == FinishingWay.Scattered ? At(one, Parameter.ScatterResult, ScatteredFrom, 0) : At(one, Parameter.SettleIndex, SettledAll, 0));

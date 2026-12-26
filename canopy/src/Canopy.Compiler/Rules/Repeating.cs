@@ -728,7 +728,7 @@ public static class Collecting
     [Rule]
     static Facts<Argument> FromRules(Table<MadeFacts> all) =>
         from made in all.Rows
-        where made.Output.Owner.In.RunsInRounds && !made.IsClaimed
+        where made.In.RunsInRounds.Contains(made.Output.Owner.In) && !made.IsClaimed
         from fact in made.Output.GrownOf
         from slot in made.In.Slots.Part(0, 2).Rows
         select new Argument(
@@ -738,7 +738,7 @@ public static class Collecting
     [Rule]
     static Facts<Argument> ColumnsFromRules(Table<MadeFacts> all, Table<TableColumn> columns) =>
         from made in all.Rows
-        where made.Output.Owner.In.RunsInRounds && !made.IsClaimed
+        where made.In.RunsInRounds.Contains(made.Output.Owner.In) && !made.IsClaimed
         from fact in made.Output.GrownOf
         join column in columns.Rows on fact.Fact equals column.Table
         let part = Labels.PartOf(column.Column, column.Leaf)
@@ -750,7 +750,7 @@ public static class Collecting
     [Rule]
     static Facts<Command> RowsCounted(Table<MadeFacts> all) =>
         from made in all.Rows
-        where made.Output.Owner.In.RunsInRounds
+        where made.In.RunsInRounds.Contains(made.Output.Owner.In)
         from fact in made.Output.GrownOf
         where !fact.IsHelper
         select new Command(made.In, Routing.After(made.At), CommandKind.Tally, made.Output.Owner);
@@ -758,7 +758,7 @@ public static class Collecting
     [Rule]
     static Facts<Argument> RowsTallied(Table<MadeFacts> all) =>
         from made in all.Rows
-        where made.Output.Owner.In.RunsInRounds
+        where made.In.RunsInRounds.Contains(made.Output.Owner.In)
         from fact in made.Output.GrownOf
         where !fact.IsHelper
         from slot in made.In.Slots.Part(0, 2).Rows

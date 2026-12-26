@@ -649,6 +649,6 @@ static class Needing
 
 /// <summary>Writes all kernels of a program.</summary>
 [Pipeline(
-    Inputs = [typeof(Frame), typeof(Spot), typeof(Filler), typeof(StoredColumn), typeof(Divided), typeof(NumberOf), typeof(Kernel), typeof(Instruction), typeof(Operand), typeof(LibraryText), typeof(LibraryNeed), typeof(byte)],
+    Inputs = [typeof(Frame), typeof(Spot), typeof(Filler), typeof(StoredColumn), typeof(Divided), typeof(NumberOf), typeof(Kernel), typeof(Instruction), typeof(Operand), typeof(LibraryText), typeof(LibraryNeed), typeof(Chosen), typeof(byte)],
     Stages = [typeof(PartSharing), typeof(Framing)], Outputs = [])]
 public static partial class KernelWriting;

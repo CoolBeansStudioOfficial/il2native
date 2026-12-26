@@ -211,8 +211,8 @@ public sealed record Compose(int[] FromWords, int From, int FromRows, int[] ToWo
 /// <param name="Words">The kernel that makes the words of such rows, which the first merge of the fact ran, or -1.</param>
 public sealed record Produce(int Kernel, int Rows, int[] Reads, int[] Counts, int Made, int[] Writes, int[] Changes, bool IsSet, int Into = -1, int Words = -1, int Folds = 0) : Command
 {
-    /// <summary>What a core may keep of the rows that have the same words in all columns but the last: their total, the smallest, the largest.</summary>
-    public const int Summed = 1, Smallest = 2, Largest = 3;
+    /// <summary>What a core may keep of the rows that have the same words in all columns but the last: their total, the smallest, the largest, or one of them where all columns are the same.</summary>
+    public const int Summed = 1, Smallest = 2, Largest = 3, Once = 4;
 }
 
 /// <summary>
@@ -230,7 +230,7 @@ public sealed record Along(int Kernel, int Measure, int Rows, int[] Reads, int[]
 /// <param name="Rows">The row count, or the number of bytes.</param>
 /// <param name="Bytes">The column of the bytes it writes, or -1 if it makes rows.</param>
 /// <param name="Every">If there is one fact for each row of a table, that table's row count. Each fact is put where its row is. Otherwise -1.</param>
-public sealed record AlongResult(int Rows, int[] Columns, int Bytes, int Every);
+public sealed record AlongResult(int Rows, int[] Columns, int Bytes, int Every, int Folds = 0);
 
 /// <summary>
 /// Solves a tree from its roots down. From each row it climbs to the first one above that is solved, and solves everything

@@ -11,7 +11,7 @@ sealed record CudaBounds
     /// <summary>From how many rows on groups may be found by a hash table rather than a sort.</summary>
     public uint HashRows { get; init; } = 1u << 22;
 
-    /// <summary>After how many facts that its flow found a closure is found as rows of bits.</summary>
+    /// <summary>How many times its links a closure finds in facts before it is found as rows of bits instead, or <see cref="int.MaxValue"/> for never.</summary>
     public int CloseAfter { get; init; } = CudaClosing.After;
 
     /// <summary>The fewest number that the places which only commands need have, so that tests number them as a program with very many columns does.</summary>

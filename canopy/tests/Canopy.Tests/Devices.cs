@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using Canopy;
 using Canopy.Cpu;
@@ -79,12 +80,12 @@ static class Devices
                     told[all[i]] = $"grain {grain}, {With(CpuBounds.Usual, bounds)}";
                     break;
                 case GpuDevice card:
-                    var usual = GpuBounds.Usual(card.Vendor);
-                    if (mode != 0) card.Bounds = GpuBounds.Chosen(random, mode == 1, card.Vendor);
+                    var usual = GpuBounds.Usual(card.IsDedicated);
+                    if (mode != 0) card.Bounds = GpuBounds.Chosen(random, mode == 1, card.IsDedicated);
 
                     // A narrow window through which a kernel sees the heap also bounds how large the heap is, so the programs with
                     // many rows keep the usual one.
-                    if (seed % 10 == 3) card.WindowBits = GpuBounds.Usual(card.Vendor).WindowBits;
+                    if (seed % 10 == 3) card.WindowBits = GpuBounds.Usual(card.IsDedicated).WindowBits;
                     card.Left = (HeapLeft)new Random(~(31 * seed + i)).Next(4);
                     told[card] = $"{With(usual, card.Bounds)}, heap {card.Left}";
                     break;
@@ -140,9 +141,25 @@ static class Devices
         var library = WebGpuLibrary.Open(LibraryPath, isChecked: true);
 
         // Few rounds make small programs fast, and let some of them need more. Totals are found in one pass also on short inputs.
-        foreach (var gpu in library.Devices.Cast<GpuDevice>()) (gpu.FirstRounds, gpu.AtOnceFrom) = (6, 0);
+        foreach (var gpu in library.Devices.Cast<GpuDevice>()) (gpu.FirstRounds, gpu.AtOnceFrom, gpu.SubmissionEnded) = (6, 0, Submitted);
         return library;
     }
+
+    /// <summary>The longest that a submission of the test process took on each card of WebGPU.</summary>
+    static readonly ConcurrentDictionary<string, double> Longest = new();
+
+    static void Submitted(string card, double seconds) => Longest.AddOrUpdate(card, seconds, (_, longest) => Math.Max(longest, seconds));
+
+    // A driver gives up on a submission after about 2 s. So that a run that comes near that shows even when all goes well, the
+    // process says at its end what the longest one took, in a line of a file beside the tests.
+    static Devices() => AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+    {
+        if (Longest.IsEmpty) return;
+        var line = string.Join(", ", Longest.OrderBy(c => c.Key).Select(c => FormattableString.Invariant($"{c.Key} {c.Value:F2} s")));
+        File.AppendAllText(
+            Path.Combine(AppContext.BaseDirectory, "longest-submissions.txt"),
+            FormattableString.Invariant($"{DateTime.Now:yyyy-MM-dd HH:mm:ss} process {Environment.ProcessId}: {line}\n"));
+    };
 
     static string Find()
     {

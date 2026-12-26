@@ -14,6 +14,13 @@ using CanopyTests;
 // with and without the report. Everything that is printed goes into results/<machine>.txt beside this file.
 // The first runs of a pipeline in a process are mostly the JIT's, so the first is reported by itself and not with those after it.
 //   dotnet run -c Release --project tests/Canopy.Timing [the number of warm runs] [cpu, cards, cuda or parallel] [the number of copies of the graph] [commit=what is measured]
+// "choose" measures the numbers that decide how steps are put into kernels and records them, see Choosing.cs.
+if (args is ["choose", ..])
+{
+    Choosing.Choose();
+    return;
+}
+
 var warm = args.Length > 0 && int.TryParse(args[0], out var asked) ? asked : 9;
 var copies = args.Length > 2 && int.TryParse(args[2], out var times_) ? times_ : 1;
 
@@ -86,7 +93,12 @@ void Begin(Device device)
     {
         RunResult<Collapsed.Output> result;
         var tries = 0;
-        do (result, tries) = (Collapsed.Run(ring, device, new() { Unsolved = unsolved }), tries + 1);
+        var options = new RunOptions { Unsolved = unsolved };
+        do
+        {
+            (result, tries) = (Collapsed.Run(ring, device, options), tries + 1);
+            options = result.Next ?? options;
+        }
         while (result.Status is RunStatus.NeedsMoreRounds or RunStatus.NeedsMoreRoom && tries < 20);
     }
 
@@ -160,6 +172,7 @@ void Time<O>(string name, Device device, RunOptions options, Func<Device, RunOpt
     {
         (result, tries) = (run(device, options), tries + 1);
         preparing += result.Preparation.TotalMilliseconds;
+        options = result.Next ?? options;
     }
     while (result.Status is RunStatus.NeedsMoreRounds or RunStatus.NeedsMoreRoom && tries < 20);
 

@@ -14,9 +14,8 @@ public class FrontTests
     static void Check(Assemblies program, OneByOne expected, Device device)
     {
         var result = FrontEnd.Run(program.Input, device, new() { Memory = 2500L << 20 });
-        // A run that lacks memory or rounds says so and is run again. Each one without room gives the next twice as much.
-        for (var more = 0; result.Status == RunStatus.NeedsMoreRounds || result.Status == RunStatus.NeedsMoreRoom && !result.IsBeyondDevice && more++ < 8;)
-            result = FrontEnd.Run(program.Input, device, new() { Memory = 2500L << 20 });
+        // A run that lacks memory or rounds says so, and with which options another one has more.
+        while (result.Status != RunStatus.Done && result.Next is { } next) result = FrontEnd.Run(program.Input, device, next);
         Assert.True(result.Status == RunStatus.Done, $"{device.Name}: {result.Status} {result.Problem}");
         var output = result.Output!;
         int At(Ref<byte> at) => program.AllCode.IndexOf(at)!.Value;

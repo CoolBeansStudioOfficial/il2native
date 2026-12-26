@@ -87,6 +87,25 @@ public sealed record RunOptions
     /// </summary>
     public long? Memory { get; init; }
 
+    /// <summary>
+    /// What a run on a graphics card is known to need, in bytes: the <c>MemoryNeeded</c> of a run that was done with the same input. The run
+    /// begins with a quarter more than that, though with no more than <see cref="Memory"/> allows, instead of with a guess from the size of its
+    /// input, so that it need not begin again. It changes only how often a run begins again, never what comes out. A processor takes no
+    /// notice of it.
+    /// </summary>
+    public long? StartingMemory { get; init; }
+
+    /// <summary>
+    /// The most rows that a table of the input has in this run and in others like it, if the caller fixes that. What depends on how large an
+    /// input is, such as how many rounds a graphics card is given for a loop, is then worked out from it before the run, and is the same for
+    /// every input up to that size, so that what was prepared for one serves them all. If it is not given, the longest table says it. An input
+    /// that is longer is refused.
+    /// </summary>
+    public long? InputSize { get; init; }
+
+    /// <summary>What a chain of runs has found out so far. Only a result's <see cref="RunResult{O}.Next"/> has any.</summary>
+    internal Tried Tried { get; init; } = Tried.Nothing;
+
     /// <summary>Runs the rules one step at a time, as they were before they were solved. For debugging and comparison.</summary>
     public bool Unsolved { get; init; }
 
@@ -177,8 +196,16 @@ public sealed class RunResult<O> where O : class
     public long MemoryNeeded { get; }
 
     /// <summary>
-    /// Set with <see cref="RunStatus.NeedsMoreRoom"/> when this device can never hold the run, whatever the host allows. Running it
-    /// again there is of no use.
+    /// The options for the next run of the same rules, which carry what this one found out. Canopy itself remembers nothing from run to run.
+    /// After a run that is <see cref="RunStatus.Done"/>, another with inputs of about the same size begins with the memory that this one
+    /// needed. After one that needs more rounds or more room, these give it more. Null if a run with other options would end the same way:
+    /// if the device cannot hold it, or has failed, or if only more <see cref="RunOptions.Memory"/> from the caller helps.
+    /// </summary>
+    public RunOptions? Next { get; internal init; }
+
+    /// <summary>
+    /// Set with <see cref="RunStatus.NeedsMoreRoom"/> when this device cannot hold the run, whatever the host allows. Running it again
+    /// there is of no use as long as the device's memory is as it is: a card that others have since given back may hold it.
     /// </summary>
     public bool IsBeyondDevice { get; internal init; }
 

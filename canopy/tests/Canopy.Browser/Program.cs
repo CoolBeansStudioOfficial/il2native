@@ -25,7 +25,7 @@ foreach (var card in cards)
     card.FirstRounds = 6;
 }
 
-// A run that lacks rounds or room says so, and learns from it. Whether there is another one is for whoever asked.
+// A run that lacks rounds or room says so, and with which options another one has more. Whether there is one is for whoever asked.
 async Task<object> RunAsync(Type pipeline, object input, Device device, RunOptions? options)
 {
     for (var short_ = 0; ;)
@@ -34,8 +34,8 @@ async Task<object> RunAsync(Type pipeline, object input, Device device, RunOptio
         var task = (Task)started.GetType().GetMethod("AsTask")!.Invoke(started, null)!;
         await task;
         var result = task.GetType().GetProperty("Result")!.GetValue(task)!;
-        if (Status(result) == RunStatus.NeedsMoreRounds) continue;
-        if (Status(result) != RunStatus.NeedsMoreRoom || (bool)result.GetType().GetProperty("IsBeyondDevice")!.GetValue(result)! || ++short_ == 8) return result;
+        if (Status(result) == RunStatus.Done || (RunOptions?)result.GetType().GetProperty("Next")!.GetValue(result) is not { } next || ++short_ == 24) return result;
+        options = next;
     }
 }
 
@@ -103,7 +103,7 @@ try
         Require(lost.Status == RunStatus.DeviceLost && lost.Output is null, $"a lost card gave {lost.Status} {lost.Problem}");
         card.AfterSubmit = null;
         var again = await Collapsed.RunAsync(graph, card);
-        while (again.Status == RunStatus.NeedsMoreRounds || (again.Status == RunStatus.NeedsMoreRoom && !again.IsBeyondDevice)) again = await Collapsed.RunAsync(graph, card);
+        while (again.Status != RunStatus.Done && again.Next is { } next) again = await Collapsed.RunAsync(graph, card, next);
         Require(again.Status == RunStatus.Done, $"after the loss: {again.Status} {again.Problem}");
         try
         {

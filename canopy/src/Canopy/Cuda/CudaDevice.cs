@@ -115,6 +115,7 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
     /// <summary>The bytes of the card that the last run asked for its tables.</summary>
     internal ulong Asked { get; private set; }
 
+
     /// <summary>For tests: called after a run is launched, before its end is waited for.</summary>
     internal Action? AfterSubmit { get; set; }
 
@@ -137,6 +138,8 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
                 session.Preparing = default;
                 (session.MostBytes, session.Left) = (MostBytes, Left);
                 var result = session.Run(program, input, options, Bounds, AfterSubmit);
+
+
                 Asked = session.Asked;
                 ready[program] = true;
                 (Submissions, Waits) = (session.Submissions, session.Waits);
@@ -151,7 +154,7 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
 
                 // Section 4.1 of CANOPY.md: memory that ran out is a run that needs more room, whoever has the rest.
                 return lost.IsOutOfMemory
-                    ? new(RunStatus.NeedsMoreRoom, $"The card had no memory left for the {asked} bytes asked for.", asked, [])
+                    ? new(RunStatus.NeedsMoreRoom, $"The card had no memory left for the {asked} bytes asked for.", asked, []) { Next = asked > 0 ? options with { Tried = options.Tried.Refusing(asked) } : null }
                     : new(RunStatus.DeviceLost, lost.Message, 0, []);
             }
         }

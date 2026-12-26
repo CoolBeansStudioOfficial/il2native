@@ -89,7 +89,7 @@ public partial class CommandTests
             var result = device.Run(program, given, new() { Memory = memory });
 
             // A run that lacked memory or rounds says so, and whoever asked for it runs it again.
-            for (var i = 0; i < 8 && result.Status is RunStatus.NeedsMoreRoom or RunStatus.NeedsMoreRounds; i++) result = device.Run(program, given, new() { Memory = memory });
+            for (var i = 0; i < 8 && result.Status is RunStatus.NeedsMoreRoom or RunStatus.NeedsMoreRounds; i++) result = device.Run(program, given, result.Next ?? new() { Memory = memory });
             Assert.True(result.Status == RunStatus.Done, $"{device.Name}: {result.Status} {result.Problem}");
             for (var table = 0; table < expected.Length; table++)
                 for (var column = 0; column < expected[table].Length; column++)
@@ -137,6 +137,25 @@ public partial class CommandTests
         }
     }
 
+    /// <summary>
+    /// A place on a card begins at a multiple of four words, but a column says the length that was asked for, which tables take as how
+    /// many entries they have. Lengths just below, at and above such a multiple.
+    /// </summary>
+    [Theory, InlineData(1), InlineData(3), InlineData(4), InlineData(5), InlineData(1022), InlineData(1023), InlineData(1024), InlineData(1025), InlineData(1026)]
+    [Trait("Needs", "Cards")]
+    public void Columns_say_the_length_asked_for(int size) => Devices.WithOwn(library =>
+    {
+        foreach (var card in library?.Devices.Cast<Canopy.WebGpu.GpuDevice>() ?? [])
+        {
+            var bench = new Bench();
+            var (rows, table) = bench.Input(Enumerable.Repeat(1, size).ToArray());
+            var (kept, index) = (bench.Count(), bench.Column());
+            bench.Output(kept, index);
+            bench.Check([new Keep(table[0], rows, kept, index)], [[Enumerable.Range(0, size).ToArray()]], devices: [card]);
+            Assert.Equal(size, card.OutputSizes[index]);
+        }
+    });
+
     /// <summary>Bits of which hardly any, some, most or all are set.</summary>
     [Theory, MemberData(nameof(Sizes))]
     public void Unpack(int size)
@@ -175,6 +194,33 @@ public partial class CommandTests
     {
         foreach (var card in library?.Devices.Cast<Canopy.WebGpu.GpuDevice>() ?? []) card.DigitsFrom = 0;
         foreach (var size in ((IEnumerable<object[]>)Sizes).Select(s => (int)s[0]).Append(300_000)) SortOn(size, Devices.On(library));
+    });
+
+    /// <summary>
+    /// Cards with large enough subgroups sort by a digit in one pass. Here they do it at every size, with a heap seen through several
+    /// bindings that holds whatever a run before may have left.
+    /// </summary>
+    [Theory, InlineData(nameof(HeapLeft.Ones)), InlineData(nameof(HeapLeft.One)), InlineData(nameof(HeapLeft.Random))]
+    [Trait("Needs", "Cards")]
+    public void Sort_in_one_sweep(string left) => Devices.WithOwn(library =>
+    {
+        if (library is null) return;
+        foreach (var card in library.Devices.Cast<Canopy.WebGpu.GpuDevice>()) (card.DigitsFrom, card.WindowBits, card.Left) = (0, 20, Enum.Parse<HeapLeft>(left));
+        foreach (var size in (int[])[1, 2, 3, 63, 255, 256, 4095, 4096, 4097, 8192, 8193, 100_000])
+            SortOn(size, Devices.On(library).Where(d => d.Backend == Backend.WebGpu));
+
+        // Keys that are one column, some of whose digits are the same for all rows: the lowest, a middle one, and all but one.
+        foreach (var size in (int[])[300, 4097, 100_000])
+            foreach (var (times, range) in (ReadOnlySpan<(int, int)>)[(1 << 16, 1000), (256, 3), (1, 200), (1 << 24, 100)])
+            {
+                var random = new Random(size);
+                var bench = new Bench();
+                int[] word = [.. Numbers(random, size, 0, range).Select(n => n * times - 5)];
+                var (rows, table) = bench.Input(word);
+                var order = bench.Column();
+                bench.Output(rows, order);
+                bench.Check([new Sort(table, rows, order)], [[Sorted(size, [word])]], devices: Devices.On(library).Where(d => d.Backend == Backend.WebGpu));
+            }
     });
 
     [Theory, MemberData(nameof(Sizes)), InlineData(3), InlineData(256), InlineData(300), InlineData(3071), InlineData(3072), InlineData(3073), InlineData(5000), InlineData(1_000_000)]

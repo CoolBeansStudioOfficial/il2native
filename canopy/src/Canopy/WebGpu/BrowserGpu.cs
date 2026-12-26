@@ -18,7 +18,7 @@ sealed partial class BrowserGpu : GpuApi
     readonly ulong maxBinding, maxBufferSize;
     readonly int maxStorageBuffers;
     readonly uint alignment;
-    readonly bool hasSubgroups, hasTimes;
+    readonly bool hasSubgroups, hasTimes, sweepsDigits;
     int handles;
 
     /// <summary>Where what was read is looked at.</summary>
@@ -29,7 +29,7 @@ sealed partial class BrowserGpu : GpuApi
         this.id = id;
         var limits = Script.Limits(id);
         (maxBinding, maxStorageBuffers, maxBufferSize, alignment) = ((ulong)limits[0], (int)limits[1], (ulong)limits[2], (uint)limits[3]);
-        (hasSubgroups, hasTimes) = (limits[4] != 0, limits[5] != 0);
+        (hasSubgroups, hasTimes, sweepsDigits) = (limits[4] != 0, limits[5] != 0, limits[6] != 0);
     }
 
     /// <summary>Loads the script, which is part of this assembly, so that a host has nothing to serve for it.</summary>
@@ -56,6 +56,8 @@ sealed partial class BrowserGpu : GpuApi
     public override string? Error => Script.Error(id) is { Length: > 0 } error ? error : null;
 
     public override void ClearError() => Script.ClearError(id);
+
+    public override bool SweepsDigits => sweepsDigits;
 
     public override ulong MaxBinding => maxBinding;
 

@@ -12,8 +12,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>What one kernel or one row function does, or a part of a kernel that is written by itself.</summary>
 /// <param name="Number">What calls name it by.</param>
 /// <param name="MayBeVectors">Whether it may do several rows at a time, if all that it does has a form for that.</param>
+/// <param name="Jumps">Whether it chooses between values by jumping, see <see cref="KernelMaking.Jumps"/>. Rows done several at a time cannot.</param>
 /// <param name="All">All numbers there are.</param>
-[Fact(Combine.Any)] public readonly partial record struct Body(int Number, Target Target, bool IsFunction, bool MayBeVectors, Ref<Digits> All);
+[Fact(Combine.Any)] public readonly partial record struct Body(int Number, Target Target, bool IsFunction, bool MayBeVectors, bool Jumps, Ref<Digits> All);
 
 /// <summary>A part of a body that is run together: all of it, what is inside a loop, or one side of a choice.</summary>
 /// <param name="Place">Its number among those of its body.</param>

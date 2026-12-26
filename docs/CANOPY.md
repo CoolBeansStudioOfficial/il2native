@@ -341,6 +341,13 @@ Canopy**.
 The host gives Canopy the inputs, a device and a memory allowance. On a GPU, everything is recorded and submitted
 once. Each kernel's amount of work comes from counts written by earlier kernels. The host waits only for the end.
 
+**A run depends only on what it is given.** Canopy remembers nothing about a program from one run to the next. A
+process of several steps is several rulesets, and the caller passes the output of one to the next.
+
+**The caller may fix the size of the input.** What depends on that size is then worked out before the run, such as how
+many rounds of a loop are recorded, and it is the same for every input up to that size. Without it, the input's own
+size counts.
+
 A run finishes in one of these ways:
 
 | Result | Meaning |
@@ -352,7 +359,8 @@ A run finishes in one of these ways:
 | **Defect** | The rules broke a promise, such as two values for an `Only` fact |
 
 Only **Done** gives outputs. Every other result gives none, and the caller decides whether to run again. After a
-failure, the remaining kernels do nothing.
+failure, the remaining kernels do nothing. A result says with which options another run would have what this one
+lacked, or that no options would help.
 
 ### 4.2 Memory
 
@@ -361,8 +369,8 @@ failure, the remaining kernels do nothing.
   size guessed in advance, so none can overflow on its own.
 - Space is reused after a table's last reader, which is known from the plan.
 - Where a device limits how much memory one kernel can see, Canopy splits tables. Rules never see this.
-- Canopy estimates the allowance from the input's size and past runs. The needed size is reported after every run,
-  to improve the estimate.
+- Canopy estimates the allowance from the input's size, or takes what the caller says an earlier run needed. The
+  needed size is reported after every run.
 
 ### 4.3 Choosing a device
 

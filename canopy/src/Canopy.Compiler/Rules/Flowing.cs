@@ -66,6 +66,10 @@ public static class Flowing
     [Rule] static Facts<UsesIn> CountReads(Table<BeginsAt> reads) => from read in reads where !Beginning.IsAll(read.Read) select new UsesIn(read.Read.Owner.In, 1);
 
     /// <summary>The most facts that a repeat without rounds may have, and how often rules may read them. In each step, a thread looks for work for each fact, and there is room for a task for each use.</summary>
+    /// <remarks>
+    /// Measured at 7e72006d5: a repeat of what was measured reads facts up to 495 times, but 4 times MostUses changes no file of the
+    /// examples, the front end or the own rules except for the number itself.
+    /// </remarks>
     const int MostFacts = 48, MostUses = 200;
 
     static bool Flows(Ref<DividedRepeat> repeat) =>

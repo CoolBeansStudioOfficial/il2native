@@ -540,4 +540,35 @@ public class JoinTests
         // But not if what it would look up depends on both others.
         Assert.Equal(1, Of(Solve("from p in ps join q in qs on p.B equals q.A join r in rs on new { X = p.A < 2 ? p.B : q.B, Y = p.A } equals new { X = r.A, Y = r.B } select new F(p.A + q.B)")).Rules);
     }
+
+    /// <summary>What a join gives to a total of 64 bits may itself have 32, and be below zero.</summary>
+    [Theory, InlineData(3), InlineData(5_000), InlineData(300_000)]
+    public void Small_numbers_that_a_join_gives_are_added_up_as_large_ones(int rows)
+    {
+        var program = Build.Load("""
+            [Table] public readonly partial record struct A(int Key, int Value, int Group);
+            [Table] public readonly partial record struct B(int Key, int Factor);
+            [Fact(Combine.Sum)] public readonly partial record struct Total(int Group, long Value);
+            [Fact(Combine.Sum)] public readonly partial record struct Count(int Group, long Rows);
+            [Stage(Reads = [typeof(A), typeof(B)])] public static class S
+            {
+                [Rule] static Facts<Total> Add(Table<A> a, Table<B> b) => from x in a.Rows join y in b.Rows on x.Key equals y.Key where x.Value != 7 select new Total(x.Group, x.Value * y.Factor);
+                [Rule] static Facts<Count> Less(Table<A> a, Table<B> b) => from x in a.Rows join y in b.Rows on x.Key equals y.Key where y.Factor > 0 select new Count(x.Group, -1);
+            }
+            [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(S)], Outputs = [typeof(Total), typeof(Count)])] public static partial class P;
+            public static class Host
+            {
+                public static object Fill(int rows)
+                {
+                    var (random, input) = (new Random(rows), new P.Input());
+                    for (var i = 0; i < rows; i++) input.A.Add(new(random.Next(rows), random.Next(-1000, 1000), random.Next(20)));
+                    for (var i = 0; i < rows; i++) input.B.Add(new(i, random.Next(-9, 10)));
+                    return input;
+                }
+            }
+            """);
+        var (pipeline, input) = (program.GetType("P")!, program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [rows])!);
+        var expected = Agreement.Run(pipeline, input, Device.Scalar);
+        Assert.All(Devices.Parallel, device => Agreement.SameSolved(pipeline, input, expected, device, $"{rows} rows, {device.Name}"));
+    }
 }

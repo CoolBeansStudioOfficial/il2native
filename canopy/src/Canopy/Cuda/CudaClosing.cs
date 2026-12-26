@@ -9,11 +9,10 @@ namespace Canopy.Cuda;
 static class CudaClosing
 {
     /// <summary>
-    /// How many facts the flow of a closure may find before rows of bits are taken instead, which then begin anew, so that at most about twice as many are found twice: rows
-    /// of bits cost about 0.8 ms to set up here, in which lists find about this many facts (225 for each microsecond on 3,000 places and 30,000 links, RTX 4070 SUPER,
-    /// 2026-12-25). And the least links for each place: a graph with several leads from most places to most, and a link then costs one operation for 32 facts.
+    /// The flow of a closure gives way to rows of bits once it has found more facts than so many times the links that the graph has: two, for the ends of each link, see
+    /// <c>GpuClosing</c>. And the least links for each place: a graph with several leads from most places to most, and a link then costs one operation for 32 facts.
     /// </summary>
-    public const int After = 200_000, LinksForPlace = 4;
+    public const int After = 2, LinksForPlace = 4;
 
     /// <summary>How many words all links together may cost. Larger closures are often sparse, and then most of these words would be empty.</summary>
     const uint MostWork = 1u << 27;

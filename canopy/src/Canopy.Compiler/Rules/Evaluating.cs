@@ -101,7 +101,7 @@ public static class Questions
 
     [Rule]
     static Facts<Body> Bodies(Table<SaidBody> all, Table<Digits> digits) =>
-        from one in all.Rows join numbers in digits.Rows on 0 equals numbers.Number select new Body(one.Number, one.Target, one.IsFunction, MayBeVectors(one), numbers);
+        from one in all.Rows join numbers in digits.Rows on 0 equals numbers.Number select new Body(one.Number, one.Target, one.IsFunction, MayBeVectors(one), KernelMaking.Jumps(one.Target) && !MayBeVectors(one), numbers);
 
     [Rule] static Facts<IsBody> OfBodies(Table<SaidBody> all, Table<Body> bodies) => from one in all.Rows join body in bodies.Rows on one.Number equals body.Number select new IsBody(one, body);
 

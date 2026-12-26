@@ -1,4 +1,4 @@
-namespace Canopy.WebGpu;
+﻿namespace Canopy.WebGpu;
 
 /// <summary>
 /// The commands of the WebGPU back end. Each kernel finds the numbers it works with in its part of the script: most
@@ -239,6 +239,8 @@ static class GpuCommands
         fn prepare() {
             var next = 1u;
             var isIdle = false;
+            state[9] = 0u;
+            state[10] = 0xffffffffu;
             loop {
                 let step = order(next);
                 if (step == 0u) { break; }
@@ -254,6 +256,20 @@ static class GpuCommands
                     if (state[0] != 0u || state[1] != 0u || isIdle || (d != 0u && count <= d)) { groups = 0u; }
                     arguments[3u * a] = min(groups, 32768u);
                     arguments[3u * a + 1u] = select(1u, (groups - 1u) / 32768u + 1u, groups > 32768u);
+                    arguments[3u * a + 2u] = 1u;
+                    continue;
+                }
+                if (step == 29u) {
+                    // One part of a kernel's groups: its argument, the rows, which part, and of how many.
+                    let groups = select(0u, (state[b] - 1u) / 64u + 1u, state[b] != 0u);
+                    let size = select(0u, (groups - 1u) / d + 1u, groups != 0u);
+                    let first = min(c * size, groups);
+                    var taken = min(size, groups - first);
+                    if (state[0] != 0u || state[1] != 0u || isIdle) { taken = 0u; }
+                    state[9] = first;
+                    state[10] = first + taken;
+                    arguments[3u * a] = min(taken, 32768u);
+                    arguments[3u * a + 1u] = select(1u, (taken - 1u) / 32768u + 1u, taken > 32768u);
                     arguments[3u * a + 2u] = 1u;
                     continue;
                 }
@@ -841,16 +857,280 @@ static class GpuCommands
         }
         """;
 
+    // Onesweep (Adinets and Merrill, 2022): keys that carry one word of value are sorted by a digit of eight bits in one pass, in which a
+    // workgroup takes a tile of 4,096 rows, ranks its keys with the threads of each subgroup together, as their warp-level multisplit does,
+    // and learns from the tiles before it how many of each digit they have. It looks a few times, and then counts such a tile itself, since
+    // nothing says that another workgroup goes on. The tile's keys are put in their new order in workgroup memory first, so that they are
+    // stored near each other, as Gridwise's sort does. It takes subgroups and about 20 KiB of workgroup memory.
+
+    // Keys that are one column need no kernel to make them: a row's key is its word less the least one, and at first a row is where
+    // its number says. The first pass reads the column instead, and counting finds which digits differ.
+
+    // Rows, keys or else the column, a number whose set bits say which bits of the keys differ, whether they are one column, ranges.
+    // Counts of each digit of all four passes, added to what workgroups say, which is zero at first. The heap is bound plain: reading
+    // a heap that is bound atomic is an interlocked operation through D3D12, 4.4 ms for 16 million keys on an RTX 4070 SUPER
+    // against 0.19 ms through Vulkan.
+    public static readonly string SweepCount = Common + """
+        @group(1) @binding(0) var<storage, read_write> spine: array<atomic<u32>>;
+        var<workgroup> four: array<atomic<u32>, 1024>;
+        @compute @workgroup_size(256)
+        fn main(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_index) member: u32) {
+            let first = (id.y * 32768u + id.x) * 4096u;
+            let rows = at(0u);
+            var low = 0u;
+            var wanted = 0u;
+            if (script[3] == 0u) {
+                for (var p = 0u; p < 4u; p++) { wanted |= select(0u, 1u << p, ((at(2u) >> (8u * p)) & 255u) != 0u); }
+            } else {
+                // A column's keys have no more bits than its range.
+                low = heap[at(4u)];
+                let size = 32u - countLeadingZeros(~heap[at(4u) + 1u] - low);
+                wanted = (1u << ((size + 7u) / 8u)) - 1u;
+            }
+            let keys = at(1u);
+            for (var row = first + member; row < min(first + 4096u, rows); row += 256u) {
+                let key = heap[keys + row] - low;
+                for (var p = 0u; p < 4u; p++) {
+                    if (((wanted >> p) & 1u) != 0u) { atomicAdd(&four[256u * p + ((key >> (8u * p)) & 255u)], 1u); }
+                }
+            }
+            workgroupBarrier();
+            for (var i = member; i < 1024u; i += 256u) {
+                let count = atomicLoad(&four[i]);
+                if (count != 0u) { atomicAdd(&spine[i], count); }
+            }
+        }
+        """;
+
+    // One, counts, a number whose set bits say which bits of the keys differ, whether to find that here, rows. Where each digit of
+    // each pass begins, from the counts that workgroups said. A digit differs if rows were counted and they do not all have the same.
+    public static readonly string SweepStarts = Common + """
+        @group(1) @binding(0) var<storage, read_write> spine: array<atomic<u32>>;
+        var<workgroup> differs: atomic<u32>;
+        @compute @workgroup_size(4)
+        fn main(@builtin(local_invocation_index) pass_: u32) {
+            var sum = 0u;
+            var most = 0u;
+            for (var digit = 0u; digit < 256u; digit++) {
+                let count = atomicLoad(&spine[256u * pass_ + digit]);
+                heap[at(1u) + 256u * pass_ + digit] = sum;
+                sum += count;
+                most = max(most, count);
+            }
+            if (sum == at(4u) && most < sum) { atomicOr(&differs, 255u << (8u * pass_)); }
+            workgroupBarrier();
+            if (pass_ == 0u && script[3] != 0u) { heap[at(2u)] = atomicLoad(&differs); }
+        }
+        """;
+
+    // Rows, keys, order, starts, new keys, new order, shift, a number whose set bits say which bits of the keys differ, the column,
+    // ranges, whether the keys are that column. What workgroups say: a ticket, then 256 words for each tile, with 2 bits
+    // for what a word counts: its tile, or its tile and all before it.
+    public static readonly string SweepScatter = Subgroups + Common + """
+        @group(1) @binding(0) var<storage, read_write> spine: array<atomic<u32>>;
+        const ONE_TILE = 0x40000000u;
+        const ALL_BEFORE = 0x80000000u;
+        const MASK = 0x3fffffffu;
+        // While keys are ranked: 256 digits for each of at most 32 subgroups, two counts to a word, since a tile has no more rows than
+        // 16 bits count and the smallest subgroups have eight threads. Then the tile's keys, and then its values, in their new order.
+        var<workgroup> shared_: array<atomic<u32>, 4096>;
+        var<workgroup> parts: array<u32, 32>;
+        var<workgroup> found: array<atomic<u32>, 256>;
+        var<workgroup> starts: array<u32, 256>;
+        var<workgroup> goes: array<u32, 256>;
+        var<workgroup> need: atomic<u32>;
+        var<workgroup> missing: u32;
+        var<workgroup> tile_: u32;
+
+        fn below(mask: vec4<u32>, lane: u32) -> u32 {
+            let word = lane >> 5u;
+            var low = vec4<u32>(select(0u, 0xffffffffu, word > 0u), select(0u, 0xffffffffu, word > 1u), select(0u, 0xffffffffu, word > 2u), 0u);
+            low[word] = (1u << (lane & 31u)) - 1u;
+            let both = countOneBits(mask & low);
+            return both.x + both.y + both.z + both.w;
+        }
+
+        fn counted(digits: u32, digit: u32) -> u32 {
+            return (atomicLoad(&shared_[digits + (digit >> 1u)]) >> (16u * (digit & 1u))) & 0xffffu;
+        }
+
+        // Whether this is the first pass over keys that are one column, which reads them there, and where a row is where it says.
+        var<private> isFirst: bool;
+        var<private> low: u32;
+
+        var<private> keysAt: u32;
+
+        fn keyOf(row: u32) -> u32 {
+            if (isFirst) { return heap[keysAt + row] - low; }
+            return heap[keysAt + row];
+        }
+
+        fn highest(mask: vec4<u32>, lane: u32) -> u32 {
+            if (mask.w != 0u) { return 96u + firstLeadingBit(mask.w); }
+            if (mask.z != 0u) { return 64u + firstLeadingBit(mask.z); }
+            if (mask.y != 0u) { return 32u + firstLeadingBit(mask.y); }
+            if (mask.x != 0u) { return firstLeadingBit(mask.x); }
+            return lane;
+        }
+
+        @compute @workgroup_size(256)
+        fn main(
+            @builtin(local_invocation_index) member: u32, @builtin(subgroup_invocation_id) lane: u32, @builtin(subgroup_size) lanes: u32,
+            @builtin(subgroup_id) subgroup: u32) {
+            if (member == 0u) { tile_ = atomicAdd(&spine[0], 1u); }
+            let tile = workgroupUniformLoad(&tile_);
+            let rows = at(0u);
+            let shift = script[6];
+            isFirst = script[10] != 0u && (at(7u) & ((1u << shift) - 1u)) == 0u;
+            keysAt = at(1u);
+            if (isFirst) {
+                keysAt = at(8u);
+                low = heap[at(9u)];
+            }
+            let first = tile * 4096u + subgroup * 16u * lanes + lane;
+            let own_digits = 128u * subgroup;
+            for (var d = lane; d < 128u; d += lanes) { atomicStore(&shared_[own_digits + d], 0u); }
+            workgroupBarrier();
+
+            // Each key's place among the keys with its digit that its subgroup holds, in order.
+            var keys: array<u32, 16>;
+            var ranks: array<u32, 16>;
+            for (var i = 0u; i < 16u; i++) {
+                let row = first + i * lanes;
+                let is_there = row < rows;
+                var key = 0u;
+                if (is_there) { key = keyOf(row); }
+                keys[i] = key;
+                let digit = (key >> shift) & 255u;
+                var mask = subgroupBallot(is_there);
+                for (var b = 0u; b < 8u; b++) {
+                    let isSet = ((digit >> b) & 1u) != 0u;
+                    let those = subgroupBallot(isSet);
+                    mask &= select(~those, those, isSet);
+                }
+                let peer = highest(mask, lane);
+                var before = 0u;
+                if (is_there && peer == lane) {
+                    let all = countOneBits(mask);
+                    let half = 16u * (digit & 1u);
+                    before = (atomicAdd(&shared_[own_digits + (digit >> 1u)], (all.x + all.y + all.z + all.w) << half) >> half) & 0xffffu;
+                }
+                ranks[i] = subgroupShuffle(before, peer) + below(mask, lane);
+                workgroupBarrier();
+            }
+
+            // For each digit how many the subgroups ahead of each have, how many the tile has, and where it begins in the tile's order.
+            var total = 0u;
+            for (var s = 0u; s < 256u / lanes; s++) {
+                // The thread of the other count of the word adds to it too. In whatever order, both halves come out right.
+                let count = counted(128u * s, member);
+                atomicAdd(&shared_[128u * s + (member >> 1u)], (total - count) << (16u * (member & 1u)));
+                total += count;
+            }
+            let inside = subgroupExclusiveAdd(total);
+            let sum = subgroupAdd(total);
+            if (lane == 0u) { parts[subgroup] = sum; }
+            workgroupBarrier();
+            var start = inside;
+            for (var s = 0u; s < subgroup; s++) { start += parts[s]; }
+            starts[member] = start;
+            let own = 1u + 256u * tile + member;
+            atomicMax(&spine[own], select(ONE_TILE, ALL_BEFORE, tile == 0u) | total);
+
+            var before = 0u;
+            var looks_at = tile;
+            loop {
+                var spins = 0u;
+                while (looks_at > 0u && spins < 512u) {
+                    let said = atomicLoad(&spine[1u + 256u * (looks_at - 1u) + member]);
+                    if (said < ONE_TILE) {
+                        spins++;
+                        continue;
+                    }
+                    before += said & MASK;
+                    spins = 0u;
+                    looks_at = select(looks_at - 1u, 0u, said >= ALL_BEFORE);
+                }
+                atomicMax(&need, looks_at);
+                workgroupBarrier();
+                if (member == 0u) {
+                    missing = atomicLoad(&need);
+                    atomicStore(&need, 0u);
+                }
+                let wanted = workgroupUniformLoad(&missing);
+                if (wanted == 0u) { break; }
+
+                // Nobody knows whether that workgroup ever goes on.
+                atomicStore(&found[member], 0u);
+                workgroupBarrier();
+                for (var row = (wanted - 1u) * 4096u + member; row < min(wanted * 4096u, rows); row += 256u) {
+                    atomicAdd(&found[(keyOf(row) >> shift) & 255u], 1u);
+                }
+                workgroupBarrier();
+                atomicMax(&spine[1u + 256u * (wanted - 1u) + member], select(ONE_TILE, ALL_BEFORE, wanted == 1u) | atomicLoad(&found[member]));
+            }
+            atomicMax(&spine[own], ALL_BEFORE | (before + total));
+            goes[member] = heap[at(3u) + 256u * (shift >> 3u) + member] + before - start;
+            workgroupBarrier();
+
+            // Each key's place in the tile's new order, then the keys there, then from there to where they go.
+            var places: array<u32, 16>;
+            let orderAt = at(2u);
+            let newKeysAt = at(4u);
+            let newOrderAt = at(5u);
+            for (var i = 0u; i < 16u; i++) {
+                let digit = (keys[i] >> shift) & 255u;
+                places[i] = starts[digit] + counted(own_digits, digit) + ranks[i];
+            }
+            workgroupBarrier();
+            for (var i = 0u; i < 16u; i++) {
+                if (first + i * lanes < rows) { atomicStore(&shared_[places[i]], keys[i]); }
+            }
+            workgroupBarrier();
+            let present = min(4096u, rows - tile * 4096u);
+            var digits: array<u32, 16>;
+            for (var i = 0u; i < 16u; i++) {
+                let place = member + 256u * i;
+                if (place >= present) { break; }
+                let key = atomicLoad(&shared_[place]);
+                digits[i] = (key >> shift) & 255u;
+                heap[newKeysAt + goes[digits[i]] + place] = key;
+            }
+            workgroupBarrier();
+            for (var i = 0u; i < 16u; i++) {
+                let row = first + i * lanes;
+                if (row < rows) {
+                    var value = row;
+                    if (!isFirst) { value = heap[orderAt + row]; }
+                    atomicStore(&shared_[places[i]], value);
+                }
+            }
+            workgroupBarrier();
+            for (var i = 0u; i < 16u; i++) {
+                let place = member + 256u * i;
+                if (place >= present) { break; }
+                heap[newOrderAt + goes[digits[i]] + place] = atomicLoad(&shared_[place]);
+            }
+        }
+        """;
+
     /// <summary>What a kernel begins with that has the threads of a subgroup work together. Not every device lets it.</summary>
     public const string Subgroups = "enable subgroups;\n";
+
+    /// <summary>In the place of a kernel of a program that the card cannot take, and that no run of it takes.</summary>
+    public const string Unused = "@compute @workgroup_size(1) fn main() {}";
+
+    public static bool NeedsSubgroups(string kernel) => kernel.AsSpan().TrimStart().StartsWith(Subgroups, StringComparison.Ordinal);
 
     /// <summary>Kernels that sort by a digit.</summary>
     /// <param name="Bits">How many bits it has.</param>
     /// <param name="Rows">How many rows one workgroup has.</param>
-    public sealed record Digits(int Bits, int Rows, string Count, string Scatter);
+    /// <param name="IsSwept">Whether a digit is sorted by in one pass, which then needs neither <paramref name="Count"/> nor totals.</param>
+    public sealed record Digits(int Bits, int Rows, string Count, string Scatter, bool IsSwept = false);
 
     /// <summary>What every device can do, and what those with subgroups can. Half as many passes then cost less than larger digits do.</summary>
-    public static readonly Digits NarrowDigits = new(4, 1024, SortCount, SortScatter), WideDigits = new(8, 4096, SortCountWide, SortScatterWide);
+    public static readonly Digits NarrowDigits = new(4, 1024, SortCount, SortScatter), WideDigits = new(8, 4096, SortCountWide, SortScatterWide),
+        SweptDigits = new(8, 4096, SortCountWide, SweepScatter, IsSwept: true);
 
     // Rows, result.
     public static readonly string Number = ForEach("heap[at(1u) + row] = row;");
@@ -1174,7 +1454,7 @@ static class GpuCommands
                 loop {
                     if (member == 0u) {
                         var spins = 0u;
-                        while (looks_at > 0u && spins < 8u) {
+                        while (looks_at > 0u && spins < 512u) {
                             let place = {{words}}u * looks_at;
                             var said = vec4<u32>();
                             for (var i = 0u; i < {{words}}u; i++) { said[i] = atomicLoad(&spine[place + i]); }
@@ -1564,15 +1844,16 @@ static class GpuCommands
     /// <summary>The longest list of a key that <see cref="OrderKeys"/> puts in order. A workgroup of many lists is not held up long by one of these.</summary>
     const int LongestOrdered = 32;
 
-    // Places, starts, members, a word that says whether some key has more rows than are put in order here. Puts the members of each key in order, by
-    // insertion, which only looks where they are in order already. It reads and writes only from the key's start to before the next one's.
+    // Places, starts, a word that says whether some key has more rows than that.
+    public static readonly string FindLongKeys = ForEach("""
+        if (heap[at(1u) + row + 1u] - heap[at(1u) + row] > LONGEST_ORDERED) { heap[at(2u)] = 1u; }
+        """.Replace("LONGEST_ORDERED", $"{LongestOrdered}u"));
+
+    // Places, starts, members. Puts the members of each key in order, by insertion, which only looks where they are in order already. No key has more
+    // than LongestOrdered of them. It reads and writes only from the key's start to before the next one's.
     public static readonly string OrderKeys = ForEach("""
         let from_ = heap[at(1u) + row];
         let to_ = heap[at(1u) + row + 1u];
-        if (to_ - from_ > LONGEST_ORDERED) {
-            heap[at(3u)] = 1u;
-            return;
-        }
         for (var i = from_ + 1u; i < to_; i++) {
             let value = heap[at(2u) + i];
             var j = i;
@@ -1582,7 +1863,7 @@ static class GpuCommands
             }
             if (j != i) { heap[at(2u) + j] = value; }
         }
-        """.Replace("LONGEST_ORDERED", $"{LongestOrdered}u"));
+        """);
 
     // Rows, places, values, result.
     public static readonly string Scatter = ForEach("""
@@ -1723,15 +2004,15 @@ static class GpuCommands
 
     /// <summary>What there is besides on a device with subgroups.</summary>
     /// <summary>The kernels whose second group is where workgroups say what they have found.</summary>
-    public static bool IsSaying(string? command) => command is not null && (command == ClearSaid || command == KeepAtOnce || command == StartsAtOnce
+    public static bool IsSaying(string? command) => command is not null && (command == ClearSaid || command == SweepCount || command == SweepStarts || command == SweepScatter || command == KeepAtOnce || command == StartsAtOnce
         || command == TotalsAtOnce || command == RunningAtOnce || command == BitTotalsAtOnce);
 
-    public static readonly IReadOnlyList<string> WithSubgroups = [WideDigits.Count, WideDigits.Scatter, KeepAtOnce, StartsAtOnce, TotalsAtOnce, RunningAtOnce, BitTotalsAtOnce];
+    public static readonly IReadOnlyList<string> WithSubgroups = [WideDigits.Count, WideDigits.Scatter, SweepScatter, KeepAtOnce, StartsAtOnce, TotalsAtOnce, RunningAtOnce, BitTotalsAtOnce];
 
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static readonly IReadOnlyList<string> All =
     [
         Prepare, PrepareMore, PrepareAny, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortSample, SortRange, SortKey, SortCount, SortScatter, Keep, .. GpuHashing.All, Expand, Begins, Starts, Pick, PickBest.All, PickBest.Others, GroupTotal.All, GroupTotal.Others,
-        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, OrderKeys, Unpack, UnpackEach, ClearSaid, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All, .. GpuClosing.All,
+        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, FindLongKeys, OrderKeys, Unpack, UnpackEach, ClearSaid, SweepCount, SweepStarts, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All, .. GpuClosing.All,
     ];
 }

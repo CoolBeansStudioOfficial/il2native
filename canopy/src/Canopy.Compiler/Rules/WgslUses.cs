@@ -36,6 +36,7 @@ static class WgslUses
         Act.Convert when IsWidened(KindOf(line)) && (IsWide(line.Kind) || line.Kind == Primitive.F32) => LibraryPart.Widen,
         Act.Store when line.B == 1 && IsWidened(SecondKind(line)) => LibraryPart.Widen,
         Act.AddTo when IsWidened(SecondKind(line)) => LibraryPart.Widen,
+        Act.KeepRow or Act.KeepMade when line.B == 1 && IsWidened(KindOf(line)) => LibraryPart.Widen,
         _ => LibraryPart.None,
     };
 

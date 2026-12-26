@@ -801,6 +801,14 @@ sealed class KernelWriter
         CountMade();
     }
 
+    /// <summary>The same, one word after another, for a kernel that keeps the words of all columns in one array.</summary>
+    public void KeepWords(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values)
+    {
+        for (int i = 0, at = 0; i < values.Count; at += recorder.IsWide(columns[i]) ? 2 : 1, i++)
+            Do(Act.KeepRow, values[i].Kind, x: at, y: recorder.IsWide(columns[i]) ? 1 : 0, operands: Of(values[i]));
+        CountMade();
+    }
+
     // What a part of a rule ends with, in the kernels for repeats that do everything together.
 
     /// <summary>Says which rows, next to each other, the next part is for.</summary>
