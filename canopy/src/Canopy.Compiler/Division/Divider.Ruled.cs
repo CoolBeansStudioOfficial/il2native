@@ -101,8 +101,8 @@ sealed partial class Divider
         var (maker, which) = divided.BucketsOf(number, side);
         var place = Times.Of(maker, 2 * which);
 
-        // On the CPU the buckets have the words of keys too, and are chosen when it runs.
-        if (!isGpu) return bucketed[(number, side)] = new(route, [], named[new(Parameter.LookupStart, place + 1, 0)], named[new(Parameter.LookupMembers, place + 1, 0)]);
+        // Where rows are looked up, the lists have the words of keys too, and are chosen when it runs.
+        if (divided.BackEnds[partition].LooksRowsUp) return bucketed[(number, side)] = new(route, [], named[new(Parameter.LookupStart, place + 1, 0)], named[new(Parameter.LookupMembers, place + 1, 0)]);
         return bucketed[(number, side)] = new(
             route, [.. Enumerable.Range(1, keys.Sum(k => WordCount(k.Type))).Select(word => named[new(Parameter.ApplyWrites, place, word)])],
             named[new(Parameter.GatherStart, place + 1, 0)], named[new(Parameter.GatherMembers, place + 1, 0)]);
@@ -125,9 +125,9 @@ sealed partial class Divider
         setsOf.Clear();
         Take(step);
         var place = step.Commands[^1].At.At;
-        return isGpu
-            ? (named[new(Parameter.WriteBytesSize, place, 0)], named[new(Parameter.WriteBytesOutput, place, 0)])
-            : (named[new(Parameter.AlongResults, place, Labels.InRecord(0, 1, 0))], named[new(Parameter.AlongResults, place, Labels.InRecord(0, 3, 0))]);
+        return divided.BackEnds[step.Partition].WritesAlong
+            ? (named[new(Parameter.AlongResults, place, Labels.InRecord(0, 1, 0))], named[new(Parameter.AlongResults, place, Labels.InRecord(0, 3, 0))])
+            : (named[new(Parameter.WriteBytesSize, place, 0)], named[new(Parameter.WriteBytesOutput, place, 0)]);
     }
 
     /// <summary>What there is for each column of a fact, by <see cref="Labels.PartOf"/>.</summary>
@@ -173,8 +173,8 @@ sealed partial class Divider
         foreach (var (command, part) in step.Commands.SelectMany(PartsOf))
         {
             if (step.Rules.Count > 0) rule = command.Rule is { } of ? costsOf.GetValueOrDefault(of.Index, -1) : -1;
-            // What finds rows is part of that.
-            if (isAtOnce && command.Do == CommandKind.Chain && command.At.Inside > 0) continue;
+            // Rules say what is part of a flow, and so is not a command of its own.
+            if (divided.InFlows.Contains((partition, command.At))) continue;
             commands = command.At.Inside > 0 ? loops[command.At.At] : all;
             var (_, count, lists) = CommandTables.Forms[(int)command.Do];
             var arguments = new object?[count];
@@ -228,12 +228,10 @@ sealed partial class Divider
             if (command.Do == CommandKind.Loop)
             {
                 // On a processor whose rounds grow one fact, a closure can be found as bits before them.
-                if (command.At.Inside == 0 && divided.Closures.TryGetValue((partition, now), out var closure) && closure.At == ClosureAt.BeforeLoop) CloseBefore(step, partition);
                 commands.Add(new(CommandKind.Loop, rule, now, arguments[..2], loops[command.At.At] = []));
             }
             else
             {
-                if (command.Do is CommandKind.Flow or CommandKind.Advance) arguments[^1] = closing.ToList();
                 Command(command.Do, arguments);
             }
 
@@ -396,7 +394,6 @@ sealed partial class Divider
         {
             var first = commands.Count;
             Place(fact, number);
-            TakeClosed(fact);
             Own(commands, first, "fact " + fact.Name, null, One);
         }
 

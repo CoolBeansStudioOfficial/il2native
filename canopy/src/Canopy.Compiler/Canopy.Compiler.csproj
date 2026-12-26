@@ -9,8 +9,8 @@
     <!-- Its own rules run inside the C# compiler, on one core. -->
     <CanopyCards>false</CanopyCards>
     <!-- Dividing rules has more to write than a pipeline is given unless a project says more. -->
-    <CanopyMostKernels>5000</CanopyMostKernels>
-    <CanopyMostKernelSize>24000000</CanopyMostKernelSize>
+    <CanopyMostKernels>5400</CanopyMostKernels>
+    <CanopyMostKernelSize>26000000</CanopyMostKernelSize>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Canopy/Canopy.csproj" />
@@ -22,6 +22,11 @@
   <!-- What its rules read of its frames, so that no compiler has to read them again. -->
   <ItemGroup>
     <EmbeddedResource Include="Rules/Frames.bin" LogicalName="Canopy.Compiler.Rules.Frames.bin" Condition="Exists('$(MSBuildThisFileDirectory)Rules/Frames.bin')" />
+  </ItemGroup>
+
+  <!-- The numbers that its rules read where measurement chooses, see Division/Measured.cs. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Division/Measured.txt" LogicalName="Canopy.Compiler.Division.Measured.txt" />
   </ItemGroup>
 
   <!-- Its own rules are Canopy, so it takes a Canopy to build it. tools/build-itself.ps1 has the one that comes out build it again. -->

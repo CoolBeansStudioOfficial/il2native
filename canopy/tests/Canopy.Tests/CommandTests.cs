@@ -137,6 +137,25 @@ public partial class CommandTests
         }
     }
 
+    /// <summary>
+    /// A place on a card begins at a multiple of four words, but a column says the length that was asked for, which tables take as how
+    /// many entries they have. Lengths just below, at and above such a multiple.
+    /// </summary>
+    [Theory, InlineData(1), InlineData(3), InlineData(4), InlineData(5), InlineData(1022), InlineData(1023), InlineData(1024), InlineData(1025), InlineData(1026)]
+    [Trait("Needs", "Cards")]
+    public void Columns_say_the_length_asked_for(int size) => Devices.WithOwn(library =>
+    {
+        foreach (var card in library?.Devices.Cast<Canopy.WebGpu.GpuDevice>() ?? [])
+        {
+            var bench = new Bench();
+            var (rows, table) = bench.Input(Enumerable.Repeat(1, size).ToArray());
+            var (kept, index) = (bench.Count(), bench.Column());
+            bench.Output(kept, index);
+            bench.Check([new Keep(table[0], rows, kept, index)], [[Enumerable.Range(0, size).ToArray()]], devices: [card]);
+            Assert.Equal(size, card.OutputSizes[index]);
+        }
+    });
+
     /// <summary>Bits of which hardly any, some, most or all are set.</summary>
     [Theory, MemberData(nameof(Sizes))]
     public void Unpack(int size)
@@ -175,6 +194,20 @@ public partial class CommandTests
     {
         foreach (var card in library?.Devices.Cast<Canopy.WebGpu.GpuDevice>() ?? []) card.DigitsFrom = 0;
         foreach (var size in ((IEnumerable<object[]>)Sizes).Select(s => (int)s[0]).Append(300_000)) SortOn(size, Devices.On(library));
+    });
+
+    /// <summary>
+    /// Cards with large enough subgroups sort by a digit in one pass. Here they do it at every size, with a heap seen through several
+    /// bindings that holds whatever a run before may have left.
+    /// </summary>
+    [Theory, InlineData(nameof(HeapLeft.Ones)), InlineData(nameof(HeapLeft.One)), InlineData(nameof(HeapLeft.Random))]
+    [Trait("Needs", "Cards")]
+    public void Sort_in_one_sweep(string left) => Devices.WithOwn(library =>
+    {
+        if (library is null) return;
+        foreach (var card in library.Devices.Cast<Canopy.WebGpu.GpuDevice>()) (card.DigitsFrom, card.WindowBits, card.Left) = (0, 20, Enum.Parse<HeapLeft>(left));
+        foreach (var size in (int[])[1, 2, 3, 63, 255, 256, 4095, 4096, 4097, 8192, 8193, 100_000])
+            SortOn(size, Devices.On(library).Where(d => d.Backend == Backend.WebGpu));
     });
 
     [Theory, MemberData(nameof(Sizes)), InlineData(3), InlineData(256), InlineData(300), InlineData(3071), InlineData(3072), InlineData(3073), InlineData(5000), InlineData(1_000_000)]
@@ -832,6 +865,47 @@ public partial class CommandTests
                 if (isWrong) Assert.True(result.Status == RunStatus.DeviceLost && result.Problem!.Contains("outside of what the run has"), $"{result.Status} {result.Problem}");
                 else Assert.True(result.Status == RunStatus.Done && result.Facts[0]![0] is int[] facts && facts.SequenceEqual(values), $"{result.Status} {result.Problem}");
             }
+        }
+    }
+
+    /// <summary>
+    /// A preparation has as much as there is room for near by. Each step and each launch is in one of them, once and in order, whether the steps
+    /// have to be divided for the numbers they name, the launches for the room they take, or both.
+    /// </summary>
+    [Fact]
+    public void Preparations_are_divided_into_what_fits()
+    {
+        const int Fixed = 16, Beginning = 7, InLaunch = 9, Ending = 5;
+        var steps = Enumerable.Range(0, 96).SelectMany(i => new uint[] { (uint)Step.GrowExactly, (uint)(10_000 + 8 * i), (uint)(10_002 + 8 * i), (uint)(10_004 + 8 * i), (uint)i, (uint)(10_005 + 8 * i) }).ToList();
+        for (var count = 1; count <= 400; count++)
+        {
+            var launches = Enumerable.Range(0, count).Select(j => new Launch(100 + 3 * j, j, j, 1, 101 + 3 * j, 102 + 3 * j) { Command = CudaCommands.Fill, Numbers = [100 + 3 * j] }).ToList();
+            var scripts = CudaPreparing.Compile(steps, launches, 80, 40..80, 100, true).ToList();
+            var (stepsFound, launched) = (new List<uint>(), new List<(uint Rows, uint Rule)>());
+            foreach (var script in scripts)
+            {
+                var (words, named, groups, many) = ((int)script[0], (int)script[1], (int)script[3], (int)script[4]);
+                Assert.Equal(script.Length, words);
+                Assert.True(words <= 3584 && Fixed + named <= 1024, $"{count} launches: {words} words, {named} numbers");
+                uint Number(uint near) => near < Fixed ? near : script[Beginning + near - Fixed];
+                foreach (var group in script.Skip(Beginning + named).Take(groups))
+                    for (var k = 0; k < (group >> 16 & 0x7fff); k++)
+                    {
+                        var at = (int)(group & 0xffff) + 6 * k;
+                        stepsFound.AddRange([script[at], Number(script[at + 1]), Number(script[at + 2]), Number(script[at + 3]), script[at + 4], Number(script[at + 5])]);
+                    }
+
+                var (end, few) = (words - Ending, (int)script[words - Ending + 1]);
+                if (scripts.Count(s => s[4] != 0) > 1) Assert.Equal(0, few);
+                for (var i = 0; i < many; i++)
+                {
+                    var record = end - few - InLaunch * (many - i);
+                    launched.Add((Number(script[record]), script[record + 1]));
+                }
+            }
+
+            Assert.Equal(steps, stepsFound);
+            Assert.Equal(launches.Select(l => ((uint)l.Rows, (uint)l.Rule)), launched);
         }
     }
 

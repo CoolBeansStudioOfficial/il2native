@@ -19,7 +19,7 @@ static class PipelineWriter
 
     /// <summary>The files for a project's rules and pipelines, by their names.</summary>
     /// <param name="report">Is told what each pipeline's kernels and solution came to, by its place among the pipelines.</param>
-    public static IReadOnlyList<(string Name, byte[] Code)> Write(Declared program, Action<int, DiagnosticDescriptor, object[]> report)
+    public static IReadOnlyList<(string Name, byte[] Code)> Write(Declared program, IReadOnlyList<Rules.Chosen> measured, Action<int, DiagnosticDescriptor, object[]> report)
     {
         var (isMerged, hasCards, budget, classes) = (program.IsMerged, program.HasCards, program.Budget, program.Classes);
         if (classes.Count == 0 && program.Pipelines.Count == 0) return [];
@@ -68,8 +68,8 @@ static class PipelineWriter
             var depth = DepthOf(pipeline);
             Pipeline? forCards = null;
             var solved = isMerged ? Solving.Solver.Solve(plan, out forCards) : null;
-            var unsolved = Divided(plan, null, false, isMerged, hasCards, depth);
-            var solution = solved is null ? null : Divided(solved, hasCards ? forCards : null, true, isMerged, hasCards, depth) with { Unsolved = plan };
+            var unsolved = Divided(plan, null, false, isMerged, hasCards, depth, measured);
+            var solution = solved is null ? null : Divided(solved, hasCards ? forCards : null, true, isMerged, hasCards, depth, measured) with { Unsolved = plan };
             var steps = plan.Contents.Stages.SelectMany(s => s.Steps).Select(step => new StepOf(
                 step is Repeat,
                 input.RuleOf.AddRange([.. Model.RulesOf(step).Select(r => new RuleOf(tables.NameOf(r.Name), r.Output is Emit emit ? tables.TableOf(emit.Fact) : null))]),
@@ -105,21 +105,21 @@ static class PipelineWriter
     /// for a pipeline depends on nothing but itself, and all that dividing takes is gone before the next plan.
     /// </summary>
     /// <param name="forCards">What graphics cards run, where it is another solution than <paramref name="plan"/>.</param>
-    static ScheduleWriter.Divisions Divided(Pipeline plan, Pipeline? forCards, bool isSolved, bool isMerged, bool hasCards, int depth)
+    static ScheduleWriter.Divisions Divided(Pipeline plan, Pipeline? forCards, bool isSolved, bool isMerged, bool hasCards, int depth, IReadOnlyList<Rules.Chosen> measured)
     {
-        var bodies = new Bodies();
-        var divided = Dividing(plan, forCards, isSolved, isMerged, hasCards, depth, bodies);
+        var bodies = new Bodies(measured);
+        var divided = Dividing(plan, forCards, isSolved, isMerged, hasCards, depth, bodies, measured);
         bodies.Lower();
         var (cpu, webGpu, cuda) = (divided.Cpu(), divided.WebGpu(), divided.Cuda());
         return divided with { Cpu = () => cpu, WebGpu = () => webGpu, Cuda = () => cuda };
     }
 
     /// <summary>Asks the rules how to divide a plan, and records its kernels. What the rules said is not needed after.</summary>
-    static ScheduleWriter.Divisions Dividing(Pipeline plan, Pipeline? forCards, bool isSolved, bool isMerged, bool hasCards, int depth, Bodies bodies)
+    static ScheduleWriter.Divisions Dividing(Pipeline plan, Pipeline? forCards, bool isSolved, bool isMerged, bool hasCards, int depth, Bodies bodies, IReadOnlyList<Rules.Chosen> measured)
     {
         List<(Pipeline Plan, bool IsSolved)> plans = [(plan, isSolved)];
         if (forCards is not null) plans.Add((forCards, true));
-        var byRules = new PlanDivision(plans, isMerged, hasCards);
+        var byRules = new PlanDivision(plans, isMerged, hasCards, measured);
         return ScheduleWriter.Divide(plan, bodies, byRules, isMerged, hasCards, depth, forCards);
     }
 

@@ -57,7 +57,7 @@ static class CudaPreparing
     /// <summary>How many places are read whether or not there are so many.</summary>
     public const int PlacesAtOnce = 256;
 
-    /// <summary>How many steps a preparation has at most. What is longer is divided.</summary>
+    /// <summary>How many steps a preparation has at most. What is longer, or has no room near by, is divided.</summary>
     const int MostSteps = 96;
 
     /// <summary>The numbers of the state that every preparation has near by.</summary>
@@ -162,8 +162,30 @@ static class CudaPreparing
     public static IEnumerable<uint[]> Compile(IReadOnlyList<uint> steps, IReadOnlyList<Launch> launches, int nodes, Range slots, int end, bool carriesOutFew)
     {
         var all = steps.Chunk(6).Where(s => (Step)s[0] != Step.End).ToList();
-        for (var first = 0; first == 0 || first < all.Count; first += MostSteps)
-            yield return Compile(all.GetRange(first, Math.Min(MostSteps, all.Count - first)), first + MostSteps < all.Count ? [] : launches, nodes, slots, end, carriesOutFew);
+
+        // Each preparation has as many steps as there is room for near by, and the launches follow the last steps.
+        var (first, count) = (0, 0);
+        for (; ; first += count)
+        {
+            count = Math.Min(MostSteps, all.Count - first);
+            while (count > 1 && !Fits(all.GetRange(first, count), [], nodes)) count /= 2;
+            if (first + count == all.Count) break;
+            yield return Compile(all.GetRange(first, count), [], nodes, slots, end, carriesOutFew);
+        }
+
+        // Launches that have no room behind those get preparations of their own, as few as possible and each with about as many.
+        var (last, parts) = (all.GetRange(first, count), 1);
+        if (!Fits(last, launches, nodes))
+        {
+            if (last.Count > 0) yield return Compile(last, [], nodes, slots, end, carriesOutFew);
+            last = [];
+            while (!Enumerable.Range(0, parts).All(i => Fits([], Part(i), nodes))) parts++;
+        }
+
+        // Commands are carried out here only if one preparation knows of all of them.
+        for (var i = 0; i < parts; i++) yield return Compile(last, Part(i), nodes, slots, end, carriesOutFew && parts == 1);
+
+        IReadOnlyList<Launch> Part(int i) => parts == 1 ? launches : [.. launches.Take((i + 1) * launches.Count / parts).Skip(i * launches.Count / parts)];
     }
 
     /// <summary>Says in a script where the lists are, which is known when all are written.</summary>
@@ -193,13 +215,9 @@ static class CudaPreparing
         (script[end - NextFromEnd], script[end - NextNodeFromEnd]) = ((uint)(next - at), (uint)node);
     }
 
-    static uint[] Compile(List<uint[]> steps, IReadOnlyList<Launch> launches, int nodes, Range slots, int end, bool carriesOutFew)
+    /// <summary>Which numbers of the state a preparation needs: two that belong together, those that change, and those that are only read.</summary>
+    static (SortedSet<uint> Pairs, SortedSet<uint> Changed, SortedSet<uint> Read) Needed(List<uint[]> steps, IReadOnlyList<Launch> launches, int nodes)
     {
-        foreach (var step in steps)
-            if ((Step)step[0] == Step.Divide && BitOperations.IsPow2(step[3]))
-                (step[0], step[3]) = ((uint)Step.Shift, (uint)BitOperations.Log2(step[3]));
-
-        // Which numbers of the state are needed. Two that belong together stay together, and those that change come first.
         var (pairs, changed, read) = (new SortedSet<uint>(), new SortedSet<uint>(), new SortedSet<uint>());
         foreach (var step in steps)
             for (var i = 0; i < 5; i++)
@@ -218,6 +236,28 @@ static class CudaPreparing
         }
 
         read.Add((uint)nodes);
+        return (pairs, changed, read);
+    }
+
+    /// <summary>
+    /// Whether there is room near by for a preparation of these: for its words, of which each step has six and at most one for the group it
+    /// begins, and for the numbers of the state it names.
+    /// </summary>
+    static bool Fits(List<uint[]> steps, IReadOnlyList<Launch> launches, int nodes)
+    {
+        var (pairs, changed, read) = Needed(steps, launches, nodes);
+        var named = pairs.SelectMany(p => new[] { p, p + 1 }).Concat(changed).Concat(read).Distinct().Count(n => n >= Fixed);
+        return Fixed + named <= MostNumbers && Beginning + named + 7 * steps.Count + InLaunch * launches.Count + Ending <= MostWords;
+    }
+
+    static uint[] Compile(List<uint[]> steps, IReadOnlyList<Launch> launches, int nodes, Range slots, int end, bool carriesOutFew)
+    {
+        foreach (var step in steps)
+            if ((Step)step[0] == Step.Divide && BitOperations.IsPow2(step[3]))
+                (step[0], step[3]) = ((uint)Step.Shift, (uint)BitOperations.Log2(step[3]));
+
+        // Two that belong together stay together, and those that change come first.
+        var (pairs, changed, read) = Needed(steps, launches, nodes);
         var (index, near) = (new List<uint>(), new Dictionary<uint, uint>());
         for (var i = 0u; i < Fixed; i++) near.Add(i, i);
         foreach (var number in pairs.SelectMany(p => new[] { p, p + 1 }).Concat(changed)) Have(number);

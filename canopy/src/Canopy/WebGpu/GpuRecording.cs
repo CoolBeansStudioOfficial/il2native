@@ -356,7 +356,8 @@ sealed class GpuRecording
         var (keys, nextKeys, counts_) = (NewSlot(), NewSlot(), NewSlot());
         Place(keys, active);
         Place(nextKeys, active);
-        Place(counts_, blocks, values);
+        if (digits.IsSwept) Place(counts_, Rows(Schedule.One), 4 * values);
+        else Place(counts_, blocks, values);
         for (var part = 0; part < words.Count; part++)
         {
             Run(GpuCommands.SortKey, active, [active, order, keys, difference, part, ranges, .. list], group: GpuCommands.RowsInRun);
@@ -365,14 +366,37 @@ sealed class GpuRecording
             Add(Step.Hear, differs, difference);
             Add(Step.Hear, isMore, ranges, known - 2);
             Add(Step.If, next, active, isMore);
+            var (spineWords, four) = (NewCount(), NewCount());
+            if (digits.IsSwept)
+            {
+                // How many keys have each digit is the same however they are ordered, so it is counted once for all four passes.
+                var all = NewCount();
+                Add(Step.Scale, all, Rows(Schedule.One), 1024);
+                Add(Step.Scale, four, Rows(Schedule.One), 4);
+                Run(GpuCommands.Fill, all, [all, counts_, 0]);
+                // Only the digits that differ are counted, since there is no pass over the others.
+                Run(GpuCommands.SweepCount, active, [active, keys, counts_, differs], group: digits.Rows);
+                Run(GpuCommands.SweepStarts, four, [four, counts_], group: 1);
+            }
+
             for (var shift = 0; shift < 32; shift += digits.Bits)
             {
                 var (moved, places) = (NewCount(), NewCount());
                 Add(Step.Digit, moved, active, differs, shift, values - 1);
                 Add(Step.Divide, blocks, moved, digits.Rows);
-                Add(Step.Scale, places, blocks, values);
-                Run(digits.Count, moved, [moved, keys, counts_, shift], group: digits.Rows);
-                Total(counts_, 0, places, counts_, isWide: false, hasTotal: false);
+                if (digits.IsSwept)
+                {
+                    // A word for the ticket, and one for each digit of each tile.
+                    Add(Step.Scale, spineWords, blocks, values, 1);
+                    Run(GpuCommands.ClearSaid, spineWords, [spineWords]);
+                }
+                else
+                {
+                    Add(Step.Scale, places, blocks, values);
+                    Run(digits.Count, moved, [moved, keys, counts_, shift], group: digits.Rows);
+                    Total(counts_, 0, places, counts_, isWide: false, hasTotal: false);
+                }
+
                 Run(digits.Scatter, moved, [moved, keys, order, counts_, nextKeys, spare, shift], group: digits.Rows);
                 yield return default;
                 Add(Step.Exchange, keys, nextKeys, differs, shift, values - 1);
@@ -386,7 +410,7 @@ sealed class GpuRecording
     }
 
     /// <summary>Whether the device has what <see cref="GpuCommands.KeepAtOnce"/> and its like need.</summary>
-    bool HasAtOnce => ReferenceEquals(digits, GpuCommands.WideDigits);
+    bool HasAtOnce => digits.Bits == GpuCommands.WideDigits.Bits;
 
     /// <summary>
     /// Whether totals are found and used in one pass. On NVIDIA a short input takes a little longer that way than over a tree, by some 4 µs for
@@ -706,17 +730,48 @@ sealed class GpuRecording
         // Leaps are worth a try after 1, 2, 4 and so on of these, and shortcuts once. In between even steps without work would take their time.
         List<GpuStep> plain = [.. round.Take(leap.Start - first), .. round.Skip(leap.End - first)];
         steps.RemoveRange(first, steps.Count - first);
-        for (var i = 0; i < count; i++) steps.AddRange(((i == leapsFrom || (i >= leapsFrom && !isLeapOnce && (i & (i + 1)) == 0)) ? round : plain).Where(s => IsIn(i, s)));
 
         // The first round after the last one leaves nothing for its kernels to do, and the ones after that need not say so again. That
         // is so for what every round has, if a round ends in one place.
         var preparations = plain.Where(s => s.Work < 0).ToList();
         if (preparations.Sum(BreaksIn) == 1)
             foreach (var step in preparations) script[step.Script] |= 1;
+
+        // A preparation is a dispatch, which takes a card as long as a small kernel. What a round only moves and frees at its end, with
+        // no kernel after it, is done at the start of the next one by the preparation that is there anyway. So the first round goes
+        // without it, and after the last one it is done by itself.
+        var last = plain.Count > 1 && leap.Start == leap.End && count > 1 && plain[0].Work < 0 && plain[^1].Work < 0 && OnlyMoves(plain[^1]) ? plain[^1] : null;
+        var joined = last is null ? null : plain[0] with { Script = Joined(last, plain[0]) };
+        for (var i = 0; i < count; i++)
+        {
+            var steps_ = ((i == leapsFrom || (i >= leapsFrom && !isLeapOnce && (i & (i + 1)) == 0)) ? round : plain).Where(s => IsIn(i, s));
+            if (last is not null) steps_ = i == 0 ? steps_.SkipLast(1) : steps_.SkipLast(1).Skip(1).Prepend(joined!);
+            steps.AddRange(steps_);
+        }
+
+        if (last is not null) steps.Add(last);
         (leap, isLeapOnce, leapsFrom) = (default, false, 0);
         Add(Step.EndLoop, times > 0 ? 1 : 0);
         isInLoop = false;
         placedInLoop.Clear();
+    }
+
+    /// <summary>Whether a preparation gives no kernel its work and ends no loop, so that it can wait for the next one.</summary>
+    bool OnlyMoves(GpuStep step)
+    {
+        for (var at = step.Script + 1; script[at] != (uint)Step.End; at += 6)
+            if ((Step)script[at] is Step.Work or Step.Break or Step.EndLoop) return false;
+        return true;
+    }
+
+    /// <summary>The script of one preparation that does what two do, the one after the other.</summary>
+    int Joined(GpuStep earlier, GpuStep later)
+    {
+        List<uint> words = [];
+        foreach (var step in (GpuStep[])[earlier, later])
+            for (var at = step.Script + 1; script[at] != (uint)Step.End; at += 6) words.AddRange(script.GetRange(at, 6));
+        words.AddRange([(uint)Step.End, 0, 0, 0, 0, 0]);
+        return Write(words.Prepend((uint)(words.Count + 1) << 1 | script[later.Script] & 1));
     }
 
     /// <summary>How many times a preparation may end a loop.</summary>
@@ -903,14 +958,14 @@ sealed class GpuRecording
         Flush();
         // A closure's facts are made in lists until there are more than so many. Then they are found as rows of bits, which begin anew from what was there before the
         // rounds. Where those do not fit, the rounds go on.
-        if (advance.Closure.Length == 0)
+        if (advance.Closure.Length == 0 || bounds.CloseAfter == int.MaxValue)
         {
             Rounds(null);
         }
         else
         {
             var (after, pending, stopped, over, resume) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
-            Add(Step.Scale, after, one, 0, bounds.CloseAfter);
+            Add(Step.Scale, after, Rows(advance.Closure[4]), Math.Min(bounds.CloseAfter, ushort.MaxValue));
             Flush();
             Rounds(items =>
             {
@@ -1760,8 +1815,25 @@ sealed class GpuRecording
                 yield return default;
                 var members = NewCount();
                 Add(Step.Read, members, Slot(gather.Start), places);
-                PlaceColumn(gather.Members, members);
+                var inOrder = gather.InOrder == true;
+                PlaceColumn(gather.Members, inOrder ? rows : members);
                 Run(GpuCommands.PlaceKeys, rows, [rows, Slot(gather.Key), places, counted, Slot(gather.Start), SlotOrNone(gather.Value), Slot(gather.Members)]);
+                if (inOrder)
+                {
+                    // Rows of a key arrive in any order. Short lists are put in order where they are. If some list is long, all rows are sorted by
+                    // their keys instead, which keeps rows of equal keys in their order, and puts those that are left out last.
+                    var (long_, many, resorted, first) = (NewSlot(), NewCount(), NewCount(), NewCount());
+                    Place(long_, Rows(Schedule.One));
+                    Run(GpuCommands.Fill, Rows(Schedule.One), [Rows(Schedule.One), long_, 0]);
+                    Run(GpuCommands.OrderKeys, places, [places, Slot(gather.Start), Slot(gather.Members), long_]);
+                    yield return default;
+                    Add(Step.Subtract, first, Rows(Schedule.One), Rows(Schedule.One));
+                    Add(Step.Read, many, long_, first);
+                    Add(Step.If, resorted, rows, many);
+                    foreach (var pause in Sort([gather.Key], resorted, Slot(gather.Members))) yield return pause;
+                    finished.Add(long_);
+                }
+
                 finished.Add(counted);
                 break;
             }

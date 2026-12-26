@@ -87,6 +87,14 @@ public sealed record RunOptions
     /// </summary>
     public long? Memory { get; init; }
 
+    /// <summary>
+    /// What a run on a graphics card is known to need, in bytes: the <c>MemoryNeeded</c> of a run that was done with the same input. The run
+    /// begins with a quarter more than that, though with no more than <see cref="Memory"/> allows, instead of with a guess from the size of its
+    /// input, so that it need not begin again. It changes only how often a run begins again, never what comes out. A processor takes no
+    /// notice of it.
+    /// </summary>
+    public long? StartingMemory { get; init; }
+
     /// <summary>Runs the rules one step at a time, as they were before they were solved. For debugging and comparison.</summary>
     public bool Unsolved { get; init; }
 
@@ -177,8 +185,8 @@ public sealed class RunResult<O> where O : class
     public long MemoryNeeded { get; }
 
     /// <summary>
-    /// Set with <see cref="RunStatus.NeedsMoreRoom"/> when this device can never hold the run, whatever the host allows. Running it
-    /// again there is of no use.
+    /// Set with <see cref="RunStatus.NeedsMoreRoom"/> when this device cannot hold the run, whatever the host allows. Running it again
+    /// there is of no use as long as the device's memory is as it is: a card that others have since given back may hold it.
     /// </summary>
     public bool IsBeyondDevice { get; internal init; }
 

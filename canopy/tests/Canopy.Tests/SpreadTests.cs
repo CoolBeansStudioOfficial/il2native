@@ -178,7 +178,7 @@ public class SpreadTests
 
     /// <summary>
     /// What a rule reads of a link is laid out in the order of the lists, but not the row that it waits for, which is the number of the list:
-    /// of the three columns that a link's distance reads, two are laid out.
+    /// of the three columns that a link's distance reads, two are laid out. The CPU lays them out one after another.
     /// </summary>
     [Fact]
     public void The_column_that_lists_are_by_is_not_laid_out()
@@ -190,6 +190,7 @@ public class SpreadTests
             var lists = all.OfType<Canopy.Parallel.Gather>().Select(g => g.Members).ToHashSet();
             var laid = all.OfType<Canopy.Parallel.Apply>().Where(a => a.Reads.Any(lists.Contains)).ToList();
             Assert.Equal(2, laid.Sum(a => a.Writes.Length));
+            Assert.Equal(schedule == program.CpuSchedule ? 2 : 1, laid.Count);
         }
 
         static IEnumerable<Canopy.Parallel.Command> Flat(IEnumerable<Canopy.Parallel.Command> commands) => commands.SelectMany(c => c is Canopy.Parallel.Loop loop ? Flat(loop.Body) : [c]);

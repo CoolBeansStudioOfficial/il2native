@@ -165,9 +165,19 @@ static class Spread
 
     public static Label HowManyWait(int read) => Made(Parameter.CountResults, Waiting, read, 1);
 
+    /// <summary>
+    /// Which of the commands that lay out for a wait holds a column. A card lays out all columns in one. The CPU has a command for each: a pass
+    /// over one column finds much of it in the cache, and a pass that reads several columns at random places at once finds little of any. Measured
+    /// over 16 M rows on 16 threads, three columns took 36 ms at once and 17 ms one after another, and over 100 M rows 338 and 328 ms.
+    /// </summary>
+    public static int LaidIn(Ref<SpreadRepeat> repeat, int column) => repeat.In.Target == Target.Cpu ? column : 0;
+
+    public static bool Lays(Ref<SpreadCommand> one, int column) => one.At.At == PlaceOf(Laid, one.Of, LaidIn(one.In, column));
+
     /// <summary>A column that is laid out in the order of the lists.</summary>
     /// <param name="column">Its place among those that are.</param>
-    public static Label LaidOut(int read, int column, int leaf) => Made(Parameter.ApplyWrites, Laid, read, Labels.PartOf(column, leaf));
+    /// <param name="command">Which of the commands that lay out holds it.</param>
+    public static Label LaidOut(int read, int column, int leaf, int command) => new(Parameter.ApplyWrites, PlaceOf(Laid, read, command), Labels.PartOf(column, leaf));
 
     /// <summary>The rows of a rule for which lists are made: all of them, or none if the lists are not needed.</summary>
     public static Label NeededOf(int read) => Made(Parameter.EitherResult, Needed, read, 0);
@@ -396,7 +406,7 @@ static class HandingValuesOn
         typeof(SpreadRepeat), typeof(GrownFact), typeof(GrownOf), typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name),
         typeof(byte), typeof(Slot), typeof(TypeColumn), typeof(TableColumn), typeof(Awaiting), typeof(WaitsOn), typeof(WaitsIn), typeof(IsAwaited), typeof(AwaitedIn), typeof(SpreadsValues), typeof(IsGoneOver),
         typeof(HasEarlier), typeof(HasStarts), typeof(MustWait), typeof(AsksForValue), typeof(StaysOpen), typeof(IsHandedOn), typeof(SpreadsFrom), typeof(PlaceInRepeat), typeof(ReadsOwn), typeof(ReadsBefore),
-        typeof(HasLaid), typeof(FirstNode), typeof(PrefersLargest), typeof(PrefersSmallest), typeof(HasNoPreference), typeof(KeyAt)])]
+        typeof(HasLaid), typeof(LaidColumn), typeof(FirstNode), typeof(PrefersLargest), typeof(PrefersSmallest), typeof(HasNoPreference), typeof(KeyAt)])]
 public static class SpreadDividing
 {
     internal static int FirstOf(Ref<SpreadRepeat> repeat) => repeat.Grows.At(0) is { } fact ? fact.Number : 0;
@@ -456,10 +466,19 @@ public static class SpreadDividing
         from wait in waits.Rows
         from slot in wait.In.In.Slots.Part(Spread.Keys, 4).Rows
         let kind = ForWait(wait, slot.Number)
-        where kind != CommandKind.Unsupported
+        where kind != CommandKind.Unsupported && !(slot.Number == Spread.Laid && IsCpu(wait.In))
         select new SpreadCommand(
             wait.In, At(wait.In, slot.Number, wait.Wait.Read.Number, 0), slot.Number, wait.Wait.Read.Number, kind,
             slot.Number == Spread.Laid ? Spread.HowManyWait(wait.Wait.Read.Number) : ListedRows(wait), null, wait, null);
+
+    [Rule]
+    static Facts<SpreadCommand> LayingOneByOne(Table<Awaiting> waits, Table<LaidColumn> laid) =>
+        from wait in waits.Rows
+        where IsCpu(wait.In) && !wait.IsOwn && !wait.IsLast
+        join column in laid.Rows on wait.Wait.Rule equals column.Rule
+        where !WaitFinding.IsListsNumber(wait.Wait, column.Column)
+        let read = wait.Wait.Read.Number
+        select new SpreadCommand(wait.In, At(wait.In, Spread.Laid, read, column.Place), Spread.Laid, read, CommandKind.Apply, Spread.HowManyWait(read), null, wait, null);
 
     // What a rule's lists are made of. The rows that wait for their own number mark at once what they have, so that is made anyway.
     static Label ListedRows(Ref<Awaiting> wait) => wait.In.IsSwept && !wait.IsOwn ? Spread.NeededOf(wait.Wait.Read.Number) : RowsOf(wait.Wait.Rule);
@@ -628,7 +647,7 @@ public static class SpreadDividing
         where one.What == Spread.Laid
         from wait in one.Wait
         join read in reads.Rows on wait.Wait.Rule equals read.Rule
-        where read.ReadsBefore < Spread.MostLaid && !WaitFinding.IsListsNumber(wait.Wait, read.Column)
+        where read.ReadsBefore < Spread.MostLaid && !WaitFinding.IsListsNumber(wait.Wait, read.Column) && Spread.Lays(one, (int)read.ReadsBefore)
         from type in read.Column.Type
         join column in columns.Rows on type equals column.Type
         select new Argument(one.In.In, one.At, Parameter.ApplyWrites, 0, 0, Labels.PartOf((int)read.ReadsBefore, column.Leaf), Hand.NewColumn(column.As), null);

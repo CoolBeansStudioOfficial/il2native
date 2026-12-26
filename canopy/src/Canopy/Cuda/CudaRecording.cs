@@ -52,6 +52,9 @@ sealed class CudaRecording
     /// <summary>How many kernels preparations may leave out.</summary>
     int nodesLeftOut;
 
+    /// <summary>The last of several preparations that have the launches of one round between them.</summary>
+    CudaStep? stands;
+
     /// <summary>How many counters each phase of a kernel has: one for the shares or tiles that are taken, and one more for what it likes.</summary>
     const int CountersEach = 2;
     readonly List<int> finished = [];
@@ -337,16 +340,20 @@ sealed class CudaRecording
     /// <param name="isApart">Whether the preparation before must not do this one too.</param>
     void Prepare(IReadOnlyList<Launch> launches, bool isApart = false)
     {
+        var launching = 0;
         foreach (var part in CudaPreparing.Compile(preparation, launches, NodesAt, FirstSlot..TemporaryCounts, TemporaryCounts + counts, bounds.CarriesOutFew))
         {
             // One that follows another in the same round, or both in none, can be done by that. If it decides about a loop after it, that is for itself to say.
+            // None can do what follows launches that several had between them: the last does not know whether those before it left kernels to run first.
             var node = -1;
-            if (!isApart && nodes.FindLastIndex(n => n is not CudaStep { Chain: >= 0 }) is >= 0 and var before && nodes[before] is CudaStep { Kernel: -1, Command: null } other)
+            if (!isApart && nodes.FindLastIndex(n => n is not CudaStep { Chain: >= 0 }) is >= 0 and var before && nodes[before] is CudaStep { Kernel: -1, Command: null } other && other != stands)
                 CudaPreparing.Follow(script, other.Script, script.Count, node = nodesLeftOut++);
             preparations.Add(Write(part));
             nodes.Add(new CudaStep(-1, null, preparations[^1], rule, 0, IsAlone: true, Node: node));
+            if (part[4] != 0) launching++;
         }
 
+        if (launching > 1) stands = (CudaStep)nodes[^1];
         preparation.Clear();
     }
 
@@ -691,10 +698,12 @@ sealed class CudaRecording
         var places = flow.Facts.Select(f => Array.FindIndex(flow.Facts, g => g.Rows == f.Places) is >= 0 and var other ? rooms[other] : f.Places < 0 ? 0 : Rows(f.Places)).ToList();
         // The flow of a closure stops once it has found so many facts. Then they are found as rows of bits, which begin anew from what was there before the flow.
         // Where those do not fit, the flow goes on.
-        var isClosure = flow.Closure.Length > 0;
-        var (over, unused, resume) = (NewCount(), NewCount(), NewCount());
+        var isClosure = flow.Closure.Length > 0 && bounds.CloseAfter != int.MaxValue;
+        var (over, unused, resume, after, never) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
         Add(Step.Subtract, over, one, one);
-        Repeat(0, () => Round(isClosure ? bounds.CloseAfter : int.MaxValue, isClosure ? over : unused));
+        Add(Step.Scale, never, one, 0, int.MaxValue);
+        if (isClosure) Add(Step.Scale, after, Rows(flow.Closure[4]), bounds.CloseAfter);
+        Repeat(0, () => Round(isClosure ? after : never, isClosure ? over : unused));
         if (isClosure)
         {
             var isUsed = Close(flow, over);
@@ -709,7 +718,7 @@ sealed class CudaRecording
             Prepare([], isApart: true);
             var outer = nodes;
             nodes = [];
-            Round(int.MaxValue, unused);
+            Round(never, unused);
             if (waiting.Count > 0) Flush();
 
             // It ends by count too, whatever the step before decided: a fault there may give too few facts, but the card goes on.

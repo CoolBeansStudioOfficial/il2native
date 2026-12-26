@@ -370,7 +370,7 @@ public static class SpreadTelling
         where one.What == Spread.Laid
         from wait in one.Wait
         join column in laid.Rows on wait.Wait.Rule equals column.Rule
-        where !WaitFinding.IsListsNumber(wait.Wait, column.Column)
+        where !WaitFinding.IsListsNumber(wait.Wait, column.Column) && Spread.Lays(one, column.Place)
         from row in column.Column.First
         select new Binding(one.In.In, SpreadDividing.BodyOf(one), new Moment(0, 0, 0), row, BoundAs.Read, null, Marks.Kernel(), Spread.MembersOf(one.Of));
 
@@ -380,7 +380,7 @@ public static class SpreadTelling
         where one.What == Spread.Laid
         from wait in one.Wait
         join column in laid.Rows on wait.Wait.Rule equals column.Rule
-        where !WaitFinding.IsListsNumber(wait.Wait, column.Column)
+        where !WaitFinding.IsListsNumber(wait.Wait, column.Column) && Spread.Lays(one, column.Place)
         select new Reckoning(one.In.In, SpreadDividing.BodyOf(one), Of(column.Column, Laid), Reckoned.Under, 0, Nowhere(), Nowhere(), column.Column, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
 
     [Rule]
@@ -389,9 +389,9 @@ public static class SpreadTelling
         where one.What == Spread.Laid
         from wait in one.Wait
         join column in laid.Rows on wait.Wait.Rule equals column.Rule
-        where !WaitFinding.IsListsNumber(wait.Wait, column.Column)
+        where !WaitFinding.IsListsNumber(wait.Wait, column.Column) && Spread.Lays(one, column.Place)
         select new Happens(
-            one.In.In, SpreadDividing.BodyOf(one), new Moment(0, 2, column.Place), Happening.PutAll, 0, Spread.LaidOut(one.Of, column.Place, 0), Of(column.Column, Laid), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+            one.In.In, SpreadDividing.BodyOf(one), new Moment(0, 2, column.Place), Happening.PutAll, 0, Spread.LaidOut(one.Of, column.Place, 0, Spread.LaidIn(one.In, column.Place)), Of(column.Column, Laid), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
 
     // The best values of a fact go from their words to the table that is left.
 
@@ -594,7 +594,8 @@ public static class SpreadTelling
         join column in laid.Rows on wait.Wait.Rule equals column.Rule
         where !WaitFinding.IsListsNumber(wait.Wait, column.Column)
         select new Happens(
-            one.In.In, SpreadDividing.BodyOf(one), new Moment(wait.Wait.Read.Number, 1, column.Place), Happening.Assume, 1, Spread.LaidOut(wait.Wait.Read.Number, column.Place, 0),
+            one.In.In, SpreadDividing.BodyOf(one), new Moment(wait.Wait.Read.Number, 1, column.Place), Happening.Assume, 1,
+            Spread.LaidOut(wait.Wait.Read.Number, column.Place, 0, Spread.LaidIn(one.In, column.Place)),
             OfSpread(TheMember), Marks.Kernel(), Marks.Kernel(), column.Column, null, Nowhere());
 
     // A column that is the number of the list is the row whose list is gone through.
