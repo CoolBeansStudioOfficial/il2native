@@ -42,6 +42,7 @@ int[] reached = [], owned = [];
 Simple("reachability", () => reached = Copied(graph.Reach().Reached, graph.Methods));
 Simple("ownership", () => owned = Copied(graph.Own(), graph.Parameters));
 var cases = new List<Action<Device, int, bool>>();
+var ready = new Dictionary<string, Func<double>>();
 foreach (var unsolved in (bool[])[false, true])
 {
     var way = unsolved ? "unsolved" : "solved";
@@ -79,7 +80,31 @@ void On(Device device, int runs, bool isPaired, string note)
 {
     Console.WriteLine($"\n{device.Name}{note}");
     Begin(device);
+    ready.Clear();
     foreach (var one in cases) one(device, runs, isPaired);
+    if (runs > 1) InTurn(runs);
+}
+
+// Solving never makes a program slower. A card gets faster while it works, so whichever form comes second looks better: they take turns, and who begins
+// takes turns too.
+void InTurn(int runs)
+{
+    const string Solved = " solved", Unsolved = " unsolved";
+    Console.WriteLine("  solved and unsolved in turn, least:");
+    foreach (var (name, solved) in ready.Where(r => r.Key.EndsWith(Solved, StringComparison.Ordinal)))
+    {
+        var program = name[..^Solved.Length];
+        if (!ready.TryGetValue(program + Unsolved, out var unsolved)) continue;
+        var (one, other) = (double.MaxValue, double.MaxValue);
+        for (var i = 0; i < 2 * Math.Max(runs, 9); i++)
+        {
+            if (i % 2 == 0) one = Math.Min(one, solved());
+            other = Math.Min(other, unsolved());
+            if (i % 2 != 0) one = Math.Min(one, solved());
+        }
+
+        Console.WriteLine($"    {program,-26} {one,8:N2} and {other,8:N2} ms{(one > 1.02 * other ? "   SOLVED IS SLOWER" : "")}");
+    }
 }
 
 // Starting a driver, and the runtime's first use of what every run needs, are no part of the first case's first run. So a pipeline that is not timed goes ahead.
@@ -194,6 +219,7 @@ void Time<O>(string name, Device device, RunOptions options, Func<Device, RunOpt
     }
 
     Console.WriteLine(line + (right ? "" : "   WRONG ANSWER"));
+    ready[name] = () => Once(options);
 
     // Section 6 of CANOPY.md: the report costs nothing when unused. Turns are taken alternately, so that the machine treats both alike.
     if (!isPaired) return;

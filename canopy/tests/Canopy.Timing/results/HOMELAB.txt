@@ -1,0 +1,151 @@
+2026-12-26 20:55:35Z  HOMELAB, 16 threads, commit e28946ebf, 9 warm runs, 1 copies of the graph
+161,344 methods, 14,890 types, 558,055 calls, 94,831 calls of slots, 68,531 overrides, 323,037 parameters, 481,970 arguments
+  reachability         one step at a time    205.7 ms
+  ownership            one step at a time    155.1 ms
+
+scalar
+  starting the device                      41.9 ms
+  reachability solved            first  2,119.7 ms in 1 run ,      0.0 ms preparing   then  1,458.4 ms (1,458.4 to 1,458.4)   9 MB   expected 2,477.8 ms, and 2,119.6 after one run
+  ownership in rounds solved     first  1,278.4 ms in 1 run ,      0.0 ms preparing   then  1,021.2 ms (1,021.2 to 1,021.2)   8 MB   expected 559.1 ms, and 1,278.2 after one run
+  ownership by tree solved       first  1,039.2 ms in 1 run ,      0.0 ms preparing   then    965.7 ms (965.7 to 965.7)   10 MB   expected 2,429.1 ms, and 1,039.0 after one run
+  ownership by group solved      first  2,094.3 ms in 1 run ,      0.0 ms preparing   then  1,396.1 ms (1,396.1 to 1,396.1)   17 MB   expected 1,542.3 ms, and 2,094.1 after one run
+  one chain of 1M solved         first  1,687.6 ms in 1 run ,      0.0 ms preparing   then  1,733.2 ms (1,733.2 to 1,733.2)   35 MB   expected 5,040.0 ms, and 1,687.5 after one run
+  10M ops solved                 first 17,019.1 ms in 1 run ,      0.0 ms preparing   then 15,385.5 ms (15,385.5 to 15,385.5)   476 MB   expected 23,600.0 ms, and 17,018.9 after one run
+  reachability unsolved          first  1,421.4 ms in 1 run ,      0.0 ms preparing   then  1,326.7 ms (1,326.7 to 1,326.7)   9 MB   expected 2,477.8 ms, and 1,421.4 after one run
+  ownership in rounds unsolved   first  1,081.1 ms in 1 run ,      0.0 ms preparing   then    973.7 ms (973.7 to 973.7)   8 MB   expected 559.1 ms, and 1,081.1 after one run
+  ownership by tree unsolved     first    930.5 ms in 1 run ,      0.0 ms preparing   then    822.1 ms (822.1 to 822.1)   10 MB   expected 2,429.1 ms, and 930.4 after one run
+  ownership by group unsolved    first  1,673.5 ms in 1 run ,      0.0 ms preparing   then  1,273.6 ms (1,273.6 to 1,273.6)   17 MB   expected 1,542.3 ms, and 1,673.5 after one run
+  one chain of 1M unsolved       first  1,791.4 ms in 1 run ,      0.0 ms preparing   then  1,827.8 ms (1,827.8 to 1,827.8)   35 MB   expected 5,040.0 ms, and 1,791.4 after one run
+  10M ops unsolved               first 15,282.5 ms in 1 run ,      0.0 ms preparing   then 14,676.4 ms (14,676.4 to 14,676.4)   476 MB   expected 23,600.0 ms, and 15,282.5 after one run
+
+single core
+  starting the device                      26.1 ms
+  reachability solved            first     31.0 ms in 1 run ,      0.0 ms preparing   then      6.3 ms (6.2 to 13.6)   11 MB   expected 45.1 ms, and 31.0 after one run
+  ownership in rounds solved     first     18.6 ms in 1 run ,      0.0 ms preparing   then      3.7 ms (3.6 to 3.9)   9 MB   expected 10.0 ms, and 18.6 after one run
+  ownership by tree solved       first     14.2 ms in 1 run ,      0.0 ms preparing   then      3.7 ms (3.6 to 3.7)   9 MB   expected 10.0 ms, and 14.2 after one run
+  ownership by group solved      first     14.1 ms in 1 run ,      0.0 ms preparing   then      3.8 ms (3.7 to 3.8)   9 MB   expected 10.0 ms, and 14.1 after one run
+  one chain of 1M solved         first     10.5 ms in 1 run ,      0.0 ms preparing   then      9.6 ms (9.2 to 10.4)   19 MB   expected 20.8 ms, and 10.5 after one run
+  10M ops solved                 first     38.0 ms in 1 run ,      0.0 ms preparing   then     28.6 ms (28.3 to 29.7)   132 MB   expected 48.0 ms, and 38.0 after one run
+  reachability unsolved          first     19.3 ms in 1 run ,      0.0 ms preparing   then      6.7 ms (6.6 to 10.6)   13 MB   expected 49.6 ms, and 19.3 after one run
+  ownership in rounds unsolved   first     15.1 ms in 1 run ,      0.0 ms preparing   then      4.8 ms (4.7 to 4.9)   10 MB   expected 11.2 ms, and 15.1 after one run
+  ownership by tree unsolved     first     32.9 ms in 1 run ,      0.0 ms preparing   then      8.1 ms (8.0 to 11.1)   8 MB   expected 48.7 ms, and 32.9 after one run
+  ownership by group unsolved    first     85.6 ms in 1 run ,      0.0 ms preparing   then     37.7 ms (26.1 to 42.9)   20 MB   expected 30.9 ms, and 85.6 after one run
+  one chain of 1M unsolved       first     24.7 ms in 1 run ,      0.0 ms preparing   then     21.3 ms (20.5 to 24.5)   25 MB   expected 100.9 ms, and 24.7 after one run
+  10M ops unsolved               first    459.9 ms in 1 run ,      0.0 ms preparing   then    382.9 ms (336.4 to 384.1)   321 MB   expected 472.0 ms, and 459.8 after one run
+
+16 cores
+  starting the device                       0.2 ms
+  reachability solved            first     20.4 ms in 1 run ,      0.0 ms preparing   then      3.5 ms (3.0 to 12.2)   11 MB   expected 17.2 ms, and 20.4 after one run
+  ownership in rounds solved     first      4.0 ms in 1 run ,      0.0 ms preparing   then      1.8 ms (1.7 to 2.1)   9 MB   expected 3.9 ms, and 4.0 after one run
+  ownership by tree solved       first      2.2 ms in 1 run ,      0.0 ms preparing   then      1.7 ms (1.7 to 1.9)   9 MB   expected 3.9 ms, and 2.2 after one run
+  ownership by group solved      first      3.4 ms in 1 run ,      0.0 ms preparing   then      1.7 ms (1.6 to 2.1)   9 MB   expected 3.9 ms, and 3.4 after one run
+  one chain of 1M solved         first      7.3 ms in 1 run ,      0.0 ms preparing   then      6.4 ms (6.3 to 6.7)   19 MB   expected 7.9 ms, and 7.3 after one run
+  10M ops solved                 first     16.5 ms in 1 run ,      0.0 ms preparing   then     11.6 ms (11.1 to 12.7)   132 MB   expected 18.0 ms, and 16.5 after one run
+  reachability unsolved          first     15.9 ms in 1 run ,      0.0 ms preparing   then      3.8 ms (3.6 to 8.6)   13 MB   expected 18.9 ms, and 15.9 after one run
+  ownership in rounds unsolved   first      6.9 ms in 1 run ,      0.0 ms preparing   then      4.3 ms (4.1 to 4.7)   10 MB   expected 4.3 ms, and 6.9 after one run
+  ownership by tree unsolved     first     24.7 ms in 1 run ,      0.0 ms preparing   then      6.8 ms (6.5 to 9.3)   8 MB   expected 19.9 ms, and 24.7 after one run
+  ownership by group unsolved    first     39.3 ms in 1 run ,      0.0 ms preparing   then     19.8 ms (18.9 to 23.5)   18 MB   expected 11.8 ms, and 39.3 after one run
+  one chain of 1M unsolved       first     11.6 ms in 1 run ,      0.0 ms preparing   then      9.6 ms (9.4 to 12.2)   24 MB   expected 39.5 ms, and 11.6 after one run
+  10M ops unsolved               first     91.9 ms in 1 run ,      0.0 ms preparing   then     93.4 ms (80.5 to 106.5)   321 MB   expected 177.8 ms, and 91.8 after one run
+
+NVIDIA GeForce RTX 4070 SUPER, empty cache
+  starting the device                     773.2 ms
+  reachability solved            first    350.7 ms in 1 run ,    335.6 ms preparing
+  ownership in rounds solved     first    115.8 ms in 1 run ,    109.4 ms preparing
+  ownership by tree solved       first    139.2 ms in 1 run ,    131.8 ms preparing
+  ownership by group solved      first      6.0 ms in 1 run ,      0.4 ms preparing
+  one chain of 1M solved         first     23.2 ms in 1 run ,      0.5 ms preparing
+  10M ops solved                 first    114.7 ms in 2 runs,     20.7 ms preparing
+  reachability unsolved          first    371.4 ms in 1 run ,    340.1 ms preparing
+  ownership in rounds unsolved   first    114.3 ms in 1 run ,    108.7 ms preparing
+  ownership by tree unsolved     first    142.1 ms in 1 run ,    135.8 ms preparing
+  ownership by group unsolved    first    158.8 ms in 1 run ,    140.2 ms preparing
+  one chain of 1M unsolved       first     21.7 ms in 1 run ,      0.3 ms preparing
+  10M ops unsolved               first    177.1 ms in 2 runs,     73.6 ms preparing
+
+AMD Radeon(TM) Graphics, empty cache
+  starting the device                   1,396.0 ms
+  reachability solved            first    314.6 ms in 1 run ,    268.7 ms preparing
+  ownership in rounds solved     first    154.8 ms in 1 run ,    135.9 ms preparing
+  ownership by tree solved       first    183.8 ms in 1 run ,    160.4 ms preparing
+  ownership by group solved      first     18.8 ms in 1 run ,      0.3 ms preparing
+  one chain of 1M solved         first     99.7 ms in 1 run ,      0.3 ms preparing
+  10M ops solved                 first    488.9 ms in 4 runs,    186.1 ms preparing
+  reachability unsolved          first    351.9 ms in 1 run ,    271.0 ms preparing
+  ownership in rounds unsolved   first    150.5 ms in 1 run ,    131.3 ms preparing
+  ownership by tree unsolved     first    187.6 ms in 1 run ,    163.1 ms preparing
+  ownership by group unsolved    first    302.7 ms in 1 run ,    157.0 ms preparing
+  one chain of 1M unsolved       first     83.0 ms in 1 run ,      0.3 ms preparing
+  10M ops unsolved               NeedsMoreRoom: The card refused 334420936 bytes, and a run of 263235264 had too few. This device cannot hold the run, and another run on it would not either.
+
+NVIDIA GeForce RTX 4070 SUPER (CUDA), empty cache
+  starting the device                     528.5 ms
+  reachability solved            first    168.0 ms in 1 run ,    155.5 ms preparing
+  ownership in rounds solved     first     86.7 ms in 1 run ,     85.0 ms preparing
+  ownership by tree solved       first    117.6 ms in 1 run ,    115.3 ms preparing
+  ownership by group solved      first      2.9 ms in 1 run ,      1.3 ms preparing
+  one chain of 1M solved         first     15.5 ms in 1 run ,      0.0 ms preparing
+  10M ops solved                 first     94.8 ms in 2 runs,     36.5 ms preparing
+  reachability unsolved          first    195.6 ms in 1 run ,    178.6 ms preparing
+  ownership in rounds unsolved   first     93.9 ms in 1 run ,     92.4 ms preparing
+  ownership by tree unsolved     first    141.4 ms in 1 run ,    138.7 ms preparing
+  ownership by group unsolved    first    123.9 ms in 1 run ,    117.8 ms preparing
+  one chain of 1M unsolved       first     15.3 ms in 1 run ,      0.0 ms preparing
+  10M ops unsolved               first    216.1 ms in 3 runs,    105.0 ms preparing
+
+NVIDIA GeForce RTX 4070 SUPER, filled cache
+  starting the device                      74.0 ms
+  reachability solved            first     22.1 ms in 1 run ,      7.7 ms preparing   then      6.1 ms (6.0 to 7.6)   15 MB   expected 111.4 ms, and 14.5 after one run
+  ownership in rounds solved     first     13.3 ms in 1 run ,      4.5 ms preparing   then      2.5 ms (2.5 to 3.6)   9 MB   expected 70.7 ms, and 8.9 after one run
+  ownership by tree solved       first     15.2 ms in 1 run ,      5.7 ms preparing   then      3.5 ms (3.5 to 4.7)   14 MB   expected 187.0 ms, and 9.5 after one run
+  ownership by group solved      first      8.9 ms in 1 run ,      0.2 ms preparing   then      2.5 ms (2.5 to 3.5)   9 MB   expected 70.7 ms, and 8.7 after one run
+  one chain of 1M solved         first     21.1 ms in 1 run ,      0.2 ms preparing   then      4.2 ms (4.1 to 7.3)   24 MB   expected 11.9 ms, and 20.9 after one run
+  10M ops solved                 first     95.5 ms in 2 runs,      2.8 ms preparing   then     14.9 ms (14.3 to 31.6)   164 MB   expected 71.1 ms, and 70.6 after one run
+  reachability unsolved          first     32.6 ms in 1 run ,      7.6 ms preparing   then      5.6 ms (5.5 to 7.8)   18 MB   expected 124.6 ms, and 25.0 after one run
+  ownership in rounds unsolved   first     17.5 ms in 1 run ,      5.2 ms preparing   then      2.4 ms (2.3 to 17.4)   11 MB   expected 76.3 ms, and 12.4 after one run
+  ownership by tree unsolved     first     15.4 ms in 1 run ,      6.5 ms preparing   then      3.4 ms (3.4 to 5.3)   14 MB   expected 218.4 ms, and 8.9 after one run
+  ownership by group unsolved    first     25.7 ms in 1 run ,      5.5 ms preparing   then      7.0 ms (7.0 to 7.6)   28 MB   expected 191.0 ms, and 20.2 after one run
+  one chain of 1M unsolved       first     25.4 ms in 1 run ,      5.6 ms preparing   then      4.2 ms (4.2 to 6.1)   27 MB   expected 13.2 ms, and 19.8 after one run
+  10M ops unsolved               first     98.6 ms in 2 runs,      3.9 ms preparing   then     23.8 ms (23.7 to 25.7)   306 MB   expected 114.6 ms, and 75.5 after one run
+
+AMD Radeon(TM) Graphics, filled cache
+  starting the device                   1,308.9 ms
+  reachability solved            first    305.7 ms in 1 run ,    259.3 ms preparing   then     20.7 ms (20.7 to 21.2)   15 MB   expected 111.4 ms, and 46.3 after one run
+  ownership in rounds solved     first    148.8 ms in 1 run ,    127.0 ms preparing   then      9.4 ms (9.3 to 10.4)   9 MB   expected 70.7 ms, and 21.8 after one run
+  ownership by tree solved       first    164.5 ms in 1 run ,    133.0 ms preparing   then     13.8 ms (13.7 to 14.5)   14 MB   expected 187.0 ms, and 31.5 after one run
+  ownership by group solved      first     26.4 ms in 1 run ,      0.2 ms preparing   then      9.4 ms (9.3 to 9.9)   9 MB   expected 70.7 ms, and 26.2 after one run
+  one chain of 1M solved         first     93.6 ms in 1 run ,      0.2 ms preparing   then     42.5 ms (42.2 to 54.8)   24 MB   expected 11.9 ms, and 93.5 after one run
+  10M ops solved                 first    516.2 ms in 4 runs,    184.7 ms preparing   then    106.7 ms (106.3 to 107.2)   164 MB   expected 71.1 ms, and 202.4 after one run
+  reachability unsolved          first    326.2 ms in 1 run ,    248.4 ms preparing   then     22.4 ms (22.3 to 22.9)   18 MB   expected 124.6 ms, and 77.9 after one run
+  ownership in rounds unsolved   first    147.5 ms in 1 run ,    125.6 ms preparing   then     10.1 ms (9.8 to 10.8)   11 MB   expected 76.3 ms, and 21.9 after one run
+  ownership by tree unsolved     first    173.9 ms in 1 run ,    148.7 ms preparing   then     14.8 ms (14.6 to 15.8)   14 MB   expected 218.4 ms, and 25.2 after one run
+  ownership by group unsolved    first    280.8 ms in 1 run ,    130.3 ms preparing   then    124.0 ms (118.6 to 135.1)   28 MB   expected 191.0 ms, and 150.5 after one run
+  one chain of 1M unsolved       first     82.0 ms in 1 run ,      0.2 ms preparing   then     47.6 ms (47.4 to 49.9)   27 MB   expected 13.2 ms, and 81.8 after one run
+  10M ops unsolved               NeedsMoreRoom: The card refused 334420936 bytes, and a run of 263235264 had too few. This device cannot hold the run, and another run on it would not either.
+
+NVIDIA GeForce RTX 4070 SUPER (CUDA), filled cache
+  starting the device                      67.1 ms
+  reachability solved            first     11.9 ms in 1 run ,      1.4 ms preparing   then      1.4 ms (1.4 to 1.4)   18 MB   expected 129.8 ms, and 10.5 after one run
+                                 least without the report 1.36 ms, with it 1.33 ms
+  ownership in rounds solved     first      2.8 ms in 1 run ,      1.1 ms preparing   then      1.0 ms (0.9 to 1.0)   11 MB   expected 69.8 ms, and 1.7 after one run
+                                 least without the report 0.93 ms, with it 0.93 ms
+  ownership by tree solved       first     11.3 ms in 1 run ,      8.9 ms preparing   then      1.4 ms (1.4 to 1.4)   14 MB   expected 176.3 ms, and 2.4 after one run
+                                 least without the report 1.34 ms, with it 1.35 ms
+  ownership by group solved      first      2.8 ms in 1 run ,      1.0 ms preparing   then      1.0 ms (0.9 to 1.0)   11 MB   expected 69.8 ms, and 1.8 after one run
+                                 least without the report 0.93 ms, with it 0.93 ms
+  one chain of 1M solved         first     17.3 ms in 1 run ,      0.0 ms preparing   then      2.5 ms (2.5 to 7.4)   23 MB   expected 8.4 ms, and 17.3 after one run
+                                 least without the report 2.38 ms, with it 2.34 ms
+  10M ops solved                 first     66.4 ms in 2 runs,      0.9 ms preparing   then     11.8 ms (11.6 to 13.8)   163 MB   expected 41.0 ms, and 49.8 after one run
+                                 least without the report 11.46 ms, with it 11.41 ms
+  reachability unsolved          first     19.8 ms in 1 run ,      1.6 ms preparing   then      1.3 ms (1.3 to 1.4)   21 MB   expected 146.5 ms, and 18.2 after one run
+                                 least without the report 1.27 ms, with it 1.29 ms
+  ownership in rounds unsolved   first      2.4 ms in 1 run ,      1.0 ms preparing   then      0.9 ms (0.9 to 0.9)   13 MB   expected 76.8 ms, and 1.4 after one run
+                                 least without the report 0.89 ms, with it 0.89 ms
+  ownership by tree unsolved     first     10.4 ms in 1 run ,      1.9 ms preparing   then      1.3 ms (1.3 to 1.3)   14 MB   expected 223.6 ms, and 8.4 after one run
+                                 least without the report 1.30 ms, with it 1.30 ms
+  ownership by group unsolved    first     11.3 ms in 1 run ,      5.4 ms preparing   then      4.5 ms (4.4 to 4.5)   26 MB   expected 185.1 ms, and 5.9 after one run
+                                 least without the report 4.23 ms, with it 4.33 ms
+  one chain of 1M unsolved       first     14.8 ms in 1 run ,      0.0 ms preparing   then      2.4 ms (2.3 to 7.0)   27 MB   expected 9.4 ms, and 14.7 after one run
+                                 least without the report 2.34 ms, with it 2.36 ms
+  10M ops unsolved               first    108.5 ms in 3 runs,      1.3 ms preparing   then     22.0 ms (21.9 to 22.2)   344 MB   expected 111.2 ms, and 62.0 after one run
+                                 least without the report 21.86 ms, with it 21.87 ms
