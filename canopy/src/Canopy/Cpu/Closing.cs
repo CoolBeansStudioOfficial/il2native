@@ -267,12 +267,12 @@ static class Closing
         // Parts in chunks of about the same number of links, several for each core.
         var share = Math.Max(1, (links + before) / (workers.Count * 8));
         List<int> chunks = [0];
-        for (var (p, taken) = (0, 0); p < part.Length; p++)
+        for (var (p, filled) = (0, 0); p < part.Length; p++)
         {
-            if (placeBegins[p + 1] > placeBegins[p]) taken += needs[placeBegins[p + 1]] - needs[placeBegins[p]] + factBegins[p + 1] - factBegins[p];
-            if (taken < share && p + 1 < part.Length) continue;
+            if (placeBegins[p + 1] > placeBegins[p]) filled += needs[placeBegins[p + 1]] - needs[placeBegins[p]] + factBegins[p + 1] - factBegins[p];
+            if (filled < share && p + 1 < part.Length) continue;
             chunks.Add(p + 1);
-            taken = 0;
+            filled = 0;
         }
 
         workers.Each(chunks.Count - 1, chunk =>
