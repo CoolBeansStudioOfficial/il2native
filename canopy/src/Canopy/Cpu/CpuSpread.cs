@@ -20,6 +20,9 @@ public sealed class CpuSpread
     /// <summary>Whether other cores set bits at the same time.</summary>
     internal bool IsShared { get; set; }
 
+    /// <summary>Whether rows only get their bit, and nobody goes on with them from here.</summary>
+    internal bool OnlyMarks { private get; init; }
+
     /// <summary>How many rows to look at before giving the rest to others.</summary>
     public int Left { get; set; }
 
@@ -95,7 +98,7 @@ public sealed class CpuSpread
         if (!IsShared) word |= bit;
         else if ((Interlocked.Or(ref word, bit) & bit) != 0) return;
         Touched?.Add(row);
-        Wait(fact, row, 0);
+        if (!OnlyMarks) Wait(fact, row, 0);
     }
 
     /// <summary>Gives a row a value if it is smaller than what the row has.</summary>
