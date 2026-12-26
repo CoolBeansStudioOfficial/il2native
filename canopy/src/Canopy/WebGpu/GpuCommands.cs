@@ -1774,15 +1774,16 @@ static class GpuCommands
     /// <summary>The longest list of a key that <see cref="OrderKeys"/> puts in order. A workgroup of many lists is not held up long by one of these.</summary>
     const int LongestOrdered = 32;
 
-    // Places, starts, members, a word that says whether some key has more rows than are put in order here. Puts the members of each key in order, by
-    // insertion, which only looks where they are in order already. It reads and writes only from the key's start to before the next one's.
+    // Places, starts, a word that says whether some key has more rows than that.
+    public static readonly string FindLongKeys = ForEach("""
+        if (heap[at(1u) + row + 1u] - heap[at(1u) + row] > LONGEST_ORDERED) { heap[at(2u)] = 1u; }
+        """.Replace("LONGEST_ORDERED", $"{LongestOrdered}u"));
+
+    // Places, starts, members. Puts the members of each key in order, by insertion, which only looks where they are in order already. No key has more
+    // than LongestOrdered of them. It reads and writes only from the key's start to before the next one's.
     public static readonly string OrderKeys = ForEach("""
         let from_ = heap[at(1u) + row];
         let to_ = heap[at(1u) + row + 1u];
-        if (to_ - from_ > LONGEST_ORDERED) {
-            heap[at(3u)] = 1u;
-            return;
-        }
         for (var i = from_ + 1u; i < to_; i++) {
             let value = heap[at(2u) + i];
             var j = i;
@@ -1792,7 +1793,7 @@ static class GpuCommands
             }
             if (j != i) { heap[at(2u) + j] = value; }
         }
-        """.Replace("LONGEST_ORDERED", $"{LongestOrdered}u"));
+        """);
 
     // Rows, places, values, result.
     public static readonly string Scatter = ForEach("""
@@ -1942,6 +1943,6 @@ static class GpuCommands
     public static readonly IReadOnlyList<string> All =
     [
         Prepare, PrepareMore, PrepareAny, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortSample, SortRange, SortKey, SortCount, SortScatter, Keep, .. GpuHashing.All, Expand, Begins, Starts, Pick, PickBest.All, PickBest.Others, GroupTotal.All, GroupTotal.Others,
-        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, OrderKeys, Unpack, UnpackEach, ClearSaid, SweepCount, SweepStarts, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All, .. GpuClosing.All,
+        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, FindLongKeys, OrderKeys, Unpack, UnpackEach, ClearSaid, SweepCount, SweepStarts, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All, .. GpuClosing.All,
     ];
 }
