@@ -71,6 +71,33 @@ static class ClosureBodies
     Rules = [typeof(ClosureNames), typeof(ClosureBodies)])]
 public static class TellingClosures;
 
+// Only where the repeat is divided so that there is a place for a closure is one found: inside a flow on a card, before the loop of its rounds
+// on a processor. A repeat that is divided another way makes its facts as all others do.
+
+/// <summary>A step whose repeat has its closure found.</summary>
+[Fact(Combine.Any)] public readonly partial record struct FindsClosure(Ref<Partition> In, int Step);
+
+static class ClosurePlaces
+{
+    [Rule]
+    static Facts<FindsClosure> InFlows(Table<Closure> all, Table<FlowRepeat> flows) =>
+        from one in all.Rows
+        where one.At == ClosureAt.InFlow
+        join flow in flows on new { one.In, one.Step } equals new { flow.In, flow.Step }
+        select new FindsClosure(one.In, one.Step);
+
+    [Rule]
+    static Facts<FindsClosure> BeforeLoops(Table<Closure> all, Table<RoundRepeat> rounds) =>
+        from one in all.Rows
+        where one.At == ClosureAt.BeforeLoop
+        join repeat in rounds.Rows on new { one.In, one.Step } equals new { repeat.In, repeat.Step }
+        select new FindsClosure(one.In, one.Step);
+}
+
+/// <summary>Says which closures are found.</summary>
+[Stage(Reads = [typeof(Closure), typeof(FlowRepeat), typeof(RoundRepeat), typeof(Partition)], Rules = [typeof(ClosurePlaces)])]
+public static class PlacingClosures;
+
 // The commands of a closure. An apply finds the links, just before the loop of the repeat. On the CPU a command then finds the closure, before
 // the loop; on a graphics card the kernel of the flow does, which is told the same of it: which column of a fact is kept and which is moved,
 // the columns of what waits for nothing, the rows that have the links with the two columns of their ends, whether the two are signed numbers,
@@ -113,22 +140,32 @@ static class ClosureCommands
         _ => Hand.NewColumn(Stored.Narrow),
     };
 
-    [Rule] static Facts<Command> Applies(Table<Closure> all) => from one in all.Rows select new Command(one.In, ApplyAt(one), CommandKind.Apply, null);
+    [Rule]
+    static Facts<Command> Applies(Table<Closure> all, Table<FindsClosure> found) =>
+        from one in all.Rows
+        join finds in found on new { one.In, one.Step } equals new { finds.In, finds.Step }
+        select new Command(one.In, ApplyAt(one), CommandKind.Apply, null);
 
     [Rule]
-    static Facts<Argument> ApplyArguments(Table<Closure> all, Table<SideRows> sides) =>
+    static Facts<Argument> ApplyArguments(Table<Closure> all, Table<FindsClosure> found, Table<SideRows> sides) =>
         from one in all.Rows
+        join finds in found on new { one.In, one.Step } equals new { finds.In, finds.Step }
         join side in sides.Rows on new { User = one.Join, Number = one.Side } equals new { side.User, side.Number }
         from slot in one.In.Slots.Part(0, 7).Rows
         select new Argument(
             one.In, ApplyAt(one), slot.Number < 5 ? Parameter.ApplyKernel + slot.Number : Parameter.ApplyWrites, 0, 0, slot.Number < 5 ? 0 : slot.Number - 4, Applying(one, side.From, slot.Number), null);
 
     [Rule]
-    static Facts<Command> Closes(Table<Closure> all) => from one in all.Rows where one.At == ClosureAt.BeforeLoop select new Command(one.In, CloseAt(one), CommandKind.Close, null);
+    static Facts<Command> Closes(Table<Closure> all, Table<FindsClosure> found) =>
+        from one in all.Rows
+        where one.At == ClosureAt.BeforeLoop
+        join finds in found on new { one.In, one.Step } equals new { finds.In, finds.Step }
+        select new Command(one.In, CloseAt(one), CommandKind.Close, null);
 
     [Rule]
-    static Facts<Argument> CloseRows(Table<Closure> all, Table<RepeatStep> repeats) =>
+    static Facts<Argument> CloseRows(Table<Closure> all, Table<FindsClosure> found, Table<RepeatStep> repeats) =>
         from one in all.Rows
+        join finds in found on new { one.In, one.Step } equals new { finds.In, finds.Step }
         where one.At == ClosureAt.BeforeLoop
         join repeat in repeats.Rows on new { one.In, one.Step } equals new { repeat.In, repeat.Step }
         from fact in repeat.Grows.At(0)
@@ -136,8 +173,9 @@ static class ClosureCommands
             one.In, CloseAt(one), Parameter.CloseBeforeRows, 0, 0, 0, Hand.Count(new Label(Parameter.ConcatTotal, Repeating.CandidatesAt(fact.Number), 0)), null);
 
     [Rule]
-    static Facts<Argument> CloseTold(Table<Closure> all, Table<RepeatStep> repeats, Table<SideRows> sides) =>
+    static Facts<Argument> CloseTold(Table<Closure> all, Table<FindsClosure> found, Table<RepeatStep> repeats, Table<SideRows> sides) =>
         from one in all.Rows
+        join finds in found on new { one.In, one.Step } equals new { finds.In, finds.Step }
         where one.At == ClosureAt.BeforeLoop
         join repeat in repeats.Rows on new { one.In, one.Step } equals new { repeat.In, repeat.Step }
         from fact in repeat.Grows.At(0)
@@ -146,8 +184,9 @@ static class ClosureCommands
         select new Argument(one.In, CloseAt(one), Parameter.CloseClosure, 0, 0, slot.Number, At(one, fact, side.From, slot.Number), null);
 
     [Rule]
-    static Facts<Argument> FlowTold(Table<Closure> all, Table<RepeatStep> repeats, Table<SideRows> sides) =>
+    static Facts<Argument> FlowTold(Table<Closure> all, Table<FindsClosure> found, Table<RepeatStep> repeats, Table<SideRows> sides) =>
         from one in all.Rows
+        join finds in found on new { one.In, one.Step } equals new { finds.In, finds.Step }
         where one.At == ClosureAt.InFlow
         join repeat in repeats.Rows on new { one.In, one.Step } equals new { repeat.In, repeat.Step }
         from fact in repeat.Grows.At(0)
@@ -160,6 +199,6 @@ static class ClosureCommands
 
 /// <summary>Says the commands of closures.</summary>
 [Stage(
-    Reads = [typeof(Closure), typeof(RepeatStep), typeof(SideRows), typeof(GrownFact), typeof(Node), typeof(Partition), typeof(Slot), typeof(Declared)],
+    Reads = [typeof(Closure), typeof(FindsClosure), typeof(RepeatStep), typeof(SideRows), typeof(GrownFact), typeof(Node), typeof(Partition), typeof(Slot), typeof(Declared)],
     Rules = [typeof(ClosureCommands)])]
 public static class GivingClosures;

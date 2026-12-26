@@ -98,7 +98,7 @@ public enum FinishingWay
 /// <summary>A fact that is put together with what a closure found, once it is finished.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsJoinedToClosure(Ref<Finishing> Of);
 
-[Stage(Reads = [typeof(Closure), typeof(Partition), typeof(DividedRule), typeof(FactIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ResultAlong), typeof(FoldedResult), typeof(Folding), typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(TypeColumn), typeof(TableColumn), typeof(Slot), typeof(IsInOrder)])]
+[Stage(Reads = [typeof(Closure), typeof(FindsClosure), typeof(Partition), typeof(DividedRule), typeof(FactIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ResultAlong), typeof(FoldedResult), typeof(Folding), typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(TypeColumn), typeof(TableColumn), typeof(Slot), typeof(IsInOrder)])]
 public static class Completing
 {
     // The numbers of the commands for one table, in their order. The columns that a row number or a place is found by come last, when all tables
@@ -864,10 +864,11 @@ public static class Completing
     // A fact that a closure finds is put together with what the closure found once it is finished, and goes by what that makes: its rows and
     // columns are those, and it has no index. Such facts are said here, and the rules that name a finished table give way for them.
     [Rule]
-    static Facts<IsJoinedToClosure> ToClosures(Table<Finishing> all, Table<Closure> closures) =>
+    static Facts<IsJoinedToClosure> ToClosures(Table<Finishing> all, Table<Closure> closures, Table<FindsClosure> found) =>
         from one in all.Rows
         join closure in closures.Rows on new { one.In, one.Fact } equals new { closure.In, closure.Fact }
         where closure.Step + 1 == one.Last
+        join finds in found on new { closure.In, closure.Step } equals new { finds.In, finds.Step }
         select new IsJoinedToClosure(one);
 
     // Putting together comes after all else that finishes the tables of a step.
