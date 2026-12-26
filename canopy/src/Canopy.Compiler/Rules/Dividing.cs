@@ -30,8 +30,11 @@ namespace Canopy.Compiler.Rules;
 /// <summary>A rule in a step that is divided by rules, alone or with others. What does not depend on how it ends is said for these.</summary>
 [Fact(Combine.Any)] public readonly partial record struct OwnerIn(Ref<Partition> In, int Step, Ref<Owner> Rule);
 
-/// <summary>That the facts of a repeat are tables that get longer in each round.</summary>
-[Fact(Combine.Any)] public readonly partial record struct RunsInRounds(Ref<Together> Repeat);
+/// <summary>
+/// That the facts of a repeat are tables that get longer in each round, for a partition. Another may run the same repeat otherwise: a
+/// processor can spread what a card does in rounds.
+/// </summary>
+[Fact(Combine.Union)] public readonly partial record struct RunsInRounds(Ref<Partition> In, Ref<Together> Repeat);
 
 // What is asked for.
 
