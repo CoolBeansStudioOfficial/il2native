@@ -39,11 +39,15 @@ public class ItselfTests
         return CSharpCompilation.Create("Canopy.Compiler", [.. sources.Select(f => CSharpSyntaxTree.ParseText(change(File.ReadAllText(f)), options, f)), CSharpSyntaxTree.ParseText(Usings, options), CSharpSyntaxTree.ParseText(more, options)], references, compiling);
     }
 
+    /// <summary>What the compiler reads out of itself, as its project file says: the frames of its kernels and what was measured.</summary>
+    static IEnumerable<ResourceDescription> Resources => new[] { "Rules/Frames.bin", "Division/Measured.txt" }
+        .Select(file => new ResourceDescription("Canopy.Compiler." + file.Replace('/', '.'), () => File.OpenRead(Path.Combine(Folder(), file)), isPublic: true));
+
     static System.Reflection.Assembly Loaded(Compilation compilation)
     {
         var next = new AssemblyLoadContext("the next Canopy", isCollectible: true);
         using var image = new MemoryStream();
-        var built = compilation.Emit(image);
+        var built = compilation.Emit(image, manifestResources: Resources);
         Assert.True(built.Success, string.Join("\n", built.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)));
         image.Position = 0;
         return next.LoadFromStream(image);
