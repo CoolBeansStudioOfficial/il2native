@@ -16,6 +16,7 @@
     <ProjectReference Include="../Canopy/Canopy.csproj" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" PrivateAssets="all" />
     <InternalsVisibleTo Include="Canopy.Tests" />
+    <InternalsVisibleTo Include="Canopy.Timing" />
     <CompilerVisibleProperty Include="CanopyCards;CanopyMostKernels;CanopyMostKernelSize" />
   </ItemGroup>
 

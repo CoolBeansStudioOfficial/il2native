@@ -26,6 +26,12 @@ static class KernelMaking
     // A processor does both.
     static bool IsProcessor(Target target) => target == Target.Cpu;
 
+    /// <summary>
+    /// Whether the code that a back end has for one row at a time chooses between values by jumping, as a processor's does. Cards run
+    /// rows in lanes of a warp, and what a jump costs them is not measured, so they are not said to.
+    /// </summary>
+    internal static bool Jumps(Target target) => IsProcessor(target);
+
     [Rule]
     static Facts<BackEnd> BackEnds(Table<Partition> partitions) =>
         from partition in partitions.Rows select new BackEnd(partition, IsProcessor(partition.Target), IsProcessor(partition.Target));
