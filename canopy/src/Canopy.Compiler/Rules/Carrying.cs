@@ -59,7 +59,7 @@ public enum Landing
 [Stage(
     Reads = [
         typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(TableColumn),
-        typeof(FactIn), typeof(CoveredBy), typeof(Slot), typeof(IsTabled), typeof(TabledBy)])]
+        typeof(FactIn), typeof(CoveredBy), typeof(Slot), typeof(IsTabled), typeof(TabledBy), typeof(Chosen)])]
 public static class Carrying
 {
     [Rule]
@@ -94,10 +94,7 @@ public static class Carrying
     // A row loop that writes into more columns than a core has of ways in its first cache, of buffers for lines on their way and of places for
     // pages in its TLB misses on every store. What carries nothing is cut into loops of about ten columns, one after another, in the order of
     // the results, so that those of one rule, which share the most, stay together. A shared value is computed once in each loop that needs it.
-    // Measured with 68 columns of a million rows on a Ryzen 9 9950X: 180 ms in one loop on one core, 48 to 57 ms in loops of 6 to 10 columns,
-    // 42 against 14 ms on all cores.
-    const int MostColumns = 10;
-
+    // How many columns a loop writes is measured, see Chosen.
     [Rule]
     static Facts<ColumnsBefore> Before(Table<Inside> parts, Table<Inside> others, Table<TableColumn> columns) =>
         from part in parts.Rows
@@ -110,10 +107,11 @@ public static class Carrying
         select new ColumnsBefore(part.Part, 1);
 
     [Rule]
-    static Facts<GivenIn> Groups(Table<Inside> parts) =>
+    static Facts<GivenIn> Groups(Table<Inside> parts, Table<Chosen> measured) =>
         from part in parts.Rows
         where part.Of.Kind == NodeKind.Solved && part.Part.Kind == NodeKind.Result
-        select new GivenIn(part.Part, part.Of.Carries ? 0 : (int)part.Part.ColumnsBefore / MostColumns);
+        join chosen in measured.Rows on Target.Cpu equals chosen.Target
+        select new GivenIn(part.Part, part.Of.Carries ? 0 : (int)part.Part.ColumnsBefore / Math.Max(chosen.ColumnsPerLoop, 1));
 
     [Rule]
     static Facts<NumberInGroup> Numbers(Table<Inside> parts, Table<Inside> others) =>

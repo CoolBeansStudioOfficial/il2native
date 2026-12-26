@@ -14,6 +14,19 @@ using CanopyTests;
 // with and without the report. Everything that is printed goes into results/<machine>.txt beside this file.
 // The first runs of a pipeline in a process are mostly the JIT's, so the first is reported by itself and not with those after it.
 //   dotnet run -c Release --project tests/Canopy.Timing [the number of warm runs] [cpu, cards, cuda or parallel] [the number of copies of the graph] [commit=what is measured]
+// "choose" measures the numbers that decide how steps are put into kernels and records them, see Choosing.cs.
+if (args is ["choose", ..])
+{
+    Choosing.Choose();
+    return;
+}
+
+if (args is ["programs", ..])
+{
+    Choosing.Programs();
+    return;
+}
+
 var warm = args.Length > 0 && int.TryParse(args[0], out var asked) ? asked : 9;
 var copies = args.Length > 2 && int.TryParse(args[2], out var times_) ? times_ : 1;
 
