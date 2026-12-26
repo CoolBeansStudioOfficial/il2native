@@ -9,7 +9,7 @@ namespace Canopy.WebGpu;
 /// <summary>One graphics card. Runs on it take turns.</summary>
 /// <param name="open">Opens it, again after it was lost.</param>
 /// <param name="blocks">Whether a run can be waited for, which a browser cannot.</param>
-sealed class GpuDevice(string name, uint vendor, bool isDedicated, Func<ValueTask<GpuApi>> open, bool blocks) : Device, IDisposable
+sealed class GpuDevice(string name, bool isDedicated, Func<ValueTask<GpuApi>> open, bool blocks) : Device, IDisposable
 {
     readonly SemaphoreSlim turn = new(1);
     GpuSession? session;
@@ -34,8 +34,6 @@ sealed class GpuDevice(string name, uint vendor, bool isDedicated, Func<ValueTas
     public override string Name => name;
 
     /// <summary>The PCI number of who made the card.</summary>
-    internal uint Vendor => vendor;
-
     internal bool IsDedicated => isDedicated;
 
 
@@ -348,7 +346,8 @@ sealed partial class GpuSession : IDisposable
     async ValueTask<Loaded> Make(ParallelProgram program, GpuRecording recording, int windows)
     {
         var view = await ViewsOf(windows);
-        if (!kernels.TryGetValue((program, windows), out var made)) kernels[(program, windows)] = made = await Pipelines([.. program.WebGpu], windows, view.PipelineLayout);
+        if (!kernels.TryGetValue((program, windows), out var made)) kernels[(program, windows)] = made = await Pipelines(
+            [.. program.WebGpu.Select(t => hasSubgroups || !GpuCommands.NeedsSubgroups(t) ? t : GpuCommands.Unused)], windows, view.PipelineLayout);
         var script = new Buffer();
         Reserve(script, (ulong)recording.Script.Length * 4, Storage | CopyTarget);
         Write<uint>(script.Handle, 0, recording.Script);
@@ -572,7 +571,7 @@ sealed partial class GpuSession : IDisposable
             Record(GpuOp.First, first, (nint)((uint)step.Script * 4));
 
             // A kernel may not be able to write the arguments that say how much it does.
-            var other = step.Work < 0 ? toArguments : GpuCommands.IsSaying(step.Command) ? toSaid : toResult;
+            var other = step.Work < 0 ? toArguments : step.IsSaying || GpuCommands.IsSaying(step.Command) ? toSaid : toResult;
             if (other != second) Record(GpuOp.Second, second = other);
             if (step.Work < 0) Record(GpuOp.Dispatch);
             else Record(GpuOp.Indirect, arguments.Handle, step.Work * 12);

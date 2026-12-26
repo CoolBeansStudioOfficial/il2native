@@ -11,7 +11,8 @@ public class WebGpuTests
     [Fact]
     [Trait("Needs", "Cards")]
     public void There_are_cards_from_more_than_one_vendor() =>
-        Assert.True(Devices.Gpus.Cast<GpuDevice>().Select(d => d.Vendor).Distinct().Count() > 1, string.Join(", ", Devices.Gpus.Select(d => d.Name)));
+        // A card's name begins with its maker's.
+        Assert.True(Devices.Gpus.Select(d => d.Name.Split(' ', '(')[0]).Distinct().Count() > 1, string.Join(", ", Devices.Gpus.Select(d => d.Name)));
 
     /// <summary>
     /// A heap that no kernel can see through one binding is seen through several. Small ones let little inputs reach all of them.

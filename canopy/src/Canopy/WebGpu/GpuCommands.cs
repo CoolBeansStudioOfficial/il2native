@@ -1102,6 +1102,11 @@ static class GpuCommands
     /// <summary>What a kernel begins with that has the threads of a subgroup work together. Not every device lets it.</summary>
     public const string Subgroups = "enable subgroups;\n";
 
+    /// <summary>In the place of a kernel of a program that the card cannot take, and that no run of it takes.</summary>
+    public const string Unused = "@compute @workgroup_size(1) fn main() {}";
+
+    public static bool NeedsSubgroups(string kernel) => kernel.AsSpan().TrimStart().StartsWith(Subgroups, StringComparison.Ordinal);
+
     /// <summary>Kernels that sort by a digit.</summary>
     /// <param name="Bits">How many bits it has.</param>
     /// <param name="Rows">How many rows one workgroup has.</param>

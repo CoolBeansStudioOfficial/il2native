@@ -390,6 +390,9 @@ static class WgslCode
         Act.CountMade => Write.Text("made += 1u;"),
 
         // The words of a value go into the record of a new fact, and what else a part of a rule leaves into variables of the thread.
+        // A wide value is two words, the low one first.
+        Act.KeepRow => Write.Text("record[made * kept_words + ") + Number(line.A) + Write.Text("u] = ") + (line.B == 0 ? Word(line, 0) + Write.Text(";")
+            : Of(line, 0) + Write.Text(".x; record[made * kept_words + ") + Number(line.A + 1) + Write.Text("u] = ") + Of(line, 0) + Write.Text(".y;")),
         Act.KeepMade => Write.Text("record[") + Number(line.A) + Write.Text("] = ") + (line.B == 0 ? Word(line, 0) + Write.Text(";")
             : Of(line, 0) + Write.Text(".x; record[") + Number(line.A + 1) + Write.Text("] = ") + Of(line, 0) + Write.Text(".y;")),
         Act.Go => Write.Text("next_first = ") + Word(line, 0) + Write.Text("; next_count = select(0u, ") + Word(line, 1) + Write.Text(", ") + Of(line, 1) + Write.Text(" > 0);"),

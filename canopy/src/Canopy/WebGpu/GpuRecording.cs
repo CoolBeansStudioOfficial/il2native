@@ -9,7 +9,8 @@ namespace Canopy.WebGpu;
 /// <param name="Work">Which arguments say how much it does, or -1 for <see cref="GpuCommands.Prepare"/>, which runs once.</param>
 /// <param name="Rule">The rule it belongs to, or -1.</param>
 /// <param name="IsPart">Whether it is one of the parts a kernel is run in, which each go to the card in a submission of their own.</param>
-sealed record GpuStep(int Kernel, string? Command, int Script, int Work, int Rule, bool IsPart = false);
+/// <param name="IsSaying">Whether it is a kernel of the program that binds what workgroups say.</param>
+sealed record GpuStep(int Kernel, string? Command, int Script, int Work, int Rule, bool IsPart = false, bool IsSaying = false);
 
 /// <summary>An output in the order in which outputs are published.</summary>
 /// <param name="Slot">Where in the state its place is.</param>
@@ -40,6 +41,7 @@ sealed class GpuRecording
     readonly GpuCommands.Digits digits;
     readonly int atOnceFrom;
     readonly int sortsBucketsFrom;
+    readonly IReadOnlyList<string> kernels;
 
     // The preparation being written, the kernels that wait for it, and the places that are free after them.
     readonly List<uint> preparation = [];
@@ -64,12 +66,13 @@ sealed class GpuRecording
     /// <param name="bounds">From how many rows on it goes which way.</param>
     /// <param name="digits">What sorts by digits on this device.</param>
     /// <param name="doublings">How many rounds a loop needs that doubles a distance until it is as long as the longest input.</param>
-    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, IReadOnlyList<int> rounds, int mostRounds, int doublings, GpuBounds bounds, GpuCommands.Digits digits, int parts = 1)
+    public GpuRecording(Schedule schedule, IReadOnlyList<string> kernels, bool capture, int alignment, long room, IReadOnlyList<int> rounds, int mostRounds, int doublings, GpuBounds bounds, GpuCommands.Digits digits, int parts = 1)
     {
         this.bounds = bounds;
         (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits, this.parts) = (schedule, alignment, room, rounds, mostRounds, doublings, bounds.DigitsFrom, digits, parts);
         this.atOnceFrom = bounds.AtOnceFrom;
         this.sortsBucketsFrom = bounds.SortsBucketsFrom;
+        this.kernels = kernels;
 
         (Allowed, ResultRoom) = (NewCount(), NewCount());
         placed.UnionWith(schedule.Inputs.SelectMany(t => t.Columns).Select(Slot));
@@ -214,11 +217,11 @@ sealed class GpuRecording
     /// <param name="group">How many of them one workgroup handles.</param>
     /// <param name="above">There is nothing to do unless there are more rows than this.</param>
     /// <param name="least">The fewest workgroups there are otherwise.</param>
-    void Run(string? command, int rows, int[] numbers, int kernel = -1, int group = 64, int above = 0, int least = 0)
+    void Run(string? command, int rows, int[] numbers, int kernel = -1, int group = 64, int above = 0, int least = 0, bool isSaying = false)
     {
         if (command is not null) arguments.Check(command, numbers.Length);
         Add(Step.Work, Works, rows, group, above, least);
-        waiting.Add(new(kernel, command, Write(numbers.Select(n => (uint)n)), Works++, rule));
+        waiting.Add(new(kernel, command, Write(numbers.Select(n => (uint)n)), Works++, rule, IsSaying: isSaying));
     }
 
     /// <summary>
@@ -457,6 +460,13 @@ sealed class GpuRecording
     /// a command on 16,384 rows (RTX 4070 SUPER and 5070 Laptop). AMD and Intel are faster in one pass at every size.
     /// </summary>
     bool IsAtOnce => HasAtOnce && doublings >= atOnceFrom;
+
+    /// <summary>
+    /// Whether the kernel that stores, of that number, has one after it that counts too, and the run takes that one. A kernel that is run in
+    /// parts, so that a submission does not take long, is not one of them.
+    /// </summary>
+    bool IsInOnePass(int storing) =>
+        IsAtOnce && parts == 1 && storing + 1 < kernels.Count && GpuCommands.NeedsSubgroups(kernels[storing + 1]);
 
     /// <summary>Room for what the workgroups of a kernel that does it all in one pass say, zero at first. It is free to use after a pause.</summary>
     /// <param name="words">How many words say a total.</param>
@@ -1695,6 +1705,10 @@ sealed class GpuRecording
     {
         switch (command)
         {
+            // The kernel that only counts is left out where the next but one counts and stores.
+            case Apply counted when IsInOnePass(counted.Kernel + 1):
+                break;
+
             case Apply apply:
             {
                 var entries = Enumerable.Range(0, apply.Writes.Length).Select(apply.ScaleOf).Distinct().ToDictionary(s => s, s => s == 1 ? Rows(apply.Rows) : Scaled(Rows(apply.Rows), s));
@@ -1964,6 +1978,19 @@ sealed class GpuRecording
 
                 Run(null, rows, [maps, starts], fold.Kernel + 2, group: fold.GroupRows);
                 finished.AddRange([maps, starts]);
+                break;
+            }
+
+            case Emplace emplace when IsInOnePass(emplace.Kernel) && !emplace.FindsSizes:
+            {
+                // What is stored is not known before, so there is room for a row from each.
+                var rows = Rows(emplace.Rows);
+                var said = Said(rows, 2);
+                foreach (var column in emplace.Writes) PlaceColumn(column, rows);
+                Run(GpuCommands.ClearSaid, said.Words, [said.Words]);
+                Run(null, rows, [said.Total], emplace.Kernel + 1, group: GpuCommands.RowsAtOnce, isSaying: true);
+                yield return default;
+                Add(Step.Read, Rows(emplace.Made), said.Total, Rows(Schedule.One));
                 break;
             }
 

@@ -326,7 +326,7 @@ sealed partial class Divider
             if ((KernelForm)kernel.Number == KernelForm.Storing) return storingAt[kernel.Label];
             var first = kernels;
             if ((KernelForm)kernel.Number == KernelForm.Counting) storingAt.Add(kernel.Label, first + 1);
-            kernels += kernel.Number == (int)KernelForm.Fold ? inFold : kernel.Number is (int)KernelForm.Counting or (int)KernelForm.CountingAndStoring ? 2 : 1;
+            kernels += kernel.Number == (int)KernelForm.Fold ? inFold : kernel.Number == (int)KernelForm.Counting && card.AddedOnePass ? 3 : kernel.Number is (int)KernelForm.Counting or (int)KernelForm.CountingAndStoring ? 2 : 1;
             return first;
 
             IReadOnlyList<int> Stored() => [.. step.Arguments[command.At].Where(a => a.Value.Is == Giving.NewColumn).OrderBy(a => a.As == Parameter.FoldResults && step.Last.Contains((a.Item, a.Field))).Select(a => named[NameOf(a)])];

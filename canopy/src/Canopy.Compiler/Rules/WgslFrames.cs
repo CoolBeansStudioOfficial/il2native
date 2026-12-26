@@ -24,6 +24,7 @@ static class WgslFrames
             Role.Apply => Apply,
             Role.Stage => Stage,
             Role.Emplace => Emplace,
+            Role.Compact => Compact(variant),
             Role.Chain => Chain,
             Role.Links => Links,
             Role.Count => Count,
@@ -132,6 +133,125 @@ static class WgslFrames
 
     /// <summary>Each row stores from the place that the script says on.</summary>
     const string Emplace = Given + Script + Each + Main + RowOfMain + "    made = heap[state[script[0]] + row];\n    each(bitcast<i32>(row));\n}\n";
+
+    /// <summary>
+    /// Counts what rows make and stores it in one pass over them: each workgroup takes the next 4096 rows, keeps what they make, says how much
+    /// that is, adds up what those before it said, and stores from there on. One that waits in vain for another goes over its rows itself,
+    /// which leaves what they make in no place. A row makes at most one, of so many words. What all make is said in the second word of the
+    /// place that the script says.
+    /// </summary>
+    static string Compact(int words) => "enable subgroups;\n" + Given + Script + """
+        @group(1) @binding(0) var<storage, read_write> spine: array<atomic<u32>>;
+
+        """ + $"const kept_words = {words}u;\nvar<private> record: array<u32, {16 * words}>;\n" + Each + $$"""
+        var<workgroup> tile_: u32;
+        var<workgroup> parts: array<u32, 64>;
+        var<workgroup> before: u32;
+        var<workgroup> looks_at: u32;
+        var<workgroup> stalls: u32;
+        var<workgroup> found: atomic<u32>;
+
+        fn say(tile: u32, sum: u32, kind: u32) {
+            let place = 2u + 2u * tile;
+            atomicMax(&spine[place], (sum & 0xffffu) | (kind << 16u));
+            atomicMax(&spine[place + 1u], (sum >> 16u) | (kind << 16u));
+        }
+
+        @compute @workgroup_size(256)
+        fn main(@builtin(local_invocation_index) member: u32, @builtin(subgroup_invocation_id) lane: u32, @builtin(subgroup_size) lanes: u32,
+            @builtin(subgroup_id) subgroup: u32) {
+            let rows = §rows§;
+            if (member == 0u) {
+                tile_ = atomicAdd(&spine[0], 1u);
+                if (tile_ * 4096u >= rows) { tile_ = 0xffffffffu; }
+            }
+            let tile = workgroupUniformLoad(&tile_);
+            if (tile == 0xffffffffu) { return; }
+            // The lanes of the subgroups take runs of rows that follow each other, in their order, so that what rows make stays in order.
+            let mine = tile * 4096u + (subgroup * lanes + lane) * 16u;
+            // What each row makes is kept after what the rows before it made.
+            for (var k = 0u; k < 16u; k++) { if (mine + k < rows) { each(bitcast<i32>(mine + k)); } }
+            let own = made;
+            let ahead_in_group = subgroupExclusiveAdd(own);
+            let sum = subgroupAdd(own);
+            if (lane == 0u) { parts[subgroup] = sum; }
+            workgroupBarrier();
+            var place_ = 0u;
+            var all = 0u;
+            for (var i = 0u; i < 256u / lanes; i++) {
+                if (i == subgroup) { place_ = all; }
+                all += parts[i];
+            }
+            let total = all;
+            if (member == 0u) {
+                before = 0u;
+                looks_at = tile;
+                say(tile, total, select(1u, 2u, tile == 0u));
+            }
+            loop {
+                if (member == 0u) {
+                    var spins = 0u;
+                    while (looks_at > 0u && spins < 8u) {
+                        let place = 2u * looks_at;
+                        let x = atomicLoad(&spine[place]);
+                        let y = atomicLoad(&spine[place + 1u]);
+                        let kinds = vec2<u32>(x, y) >> vec2<u32>(16u);
+                        if (kinds.x == 0u || kinds.y != kinds.x) {
+                            spins++;
+                            continue;
+                        }
+                        before += (x & 0xffffu) | ((y & 0xffffu) << 16u);
+                        spins = 0u;
+                        looks_at = select(looks_at - 1u, 0u, kinds.x == 2u);
+                    }
+                    stalls = looks_at;
+                    atomicStore(&found, 0u);
+                }
+                let stalled = workgroupUniformLoad(&stalls);
+                if (stalled == 0u) { break; }
+
+                // Nobody knows whether that workgroup ever goes on.
+                let theirs = (stalled - 1u) * 4096u + member * 16u;
+                let kept = record;
+                made = 0u;
+                for (var k = 0u; k < 16u; k++) { if (theirs + k < rows) { each(bitcast<i32>(theirs + k)); } }
+                let together = subgroupAdd(made);
+                record = kept;
+                if (lane == 0u) { atomicAdd(&found, together); }
+                workgroupBarrier();
+                if (member == 0u) {
+                    let whole = atomicLoad(&found);
+                    say(stalled - 1u, whole, select(1u, 2u, stalled == 1u));
+                    before += whole;
+                    looks_at = stalled - 1u;
+                }
+                workgroupBarrier();
+            }
+            let ahead = workgroupUniformLoad(&before);
+            let through = ahead + total;
+            if (member == 0u) { say(tile, through, 2u); }
+            if ((tile + 1u) * 4096u >= rows && member == 0u) { heap[state[script[0]] + 1u] = through; }
+            let first = ahead + place_ + ahead_in_group;
+            // Where each column begins is read once, not for every row.
+            §for kept§
+            let base§kept§ = §place column§;
+            §end§
+            for (var j = 0u; j < own; j++) {
+                let to_ = first + j;
+                var from_ = j * {{words}}u;
+                §for kept§
+                §if wide§
+                heap[base§kept§ + 2u * to_] = record[from_];
+                heap[base§kept§ + 2u * to_ + 1u] = record[from_ + 1u];
+                from_ += 2u;
+                §else§
+                heap[base§kept§ + to_] = record[from_];
+                from_ += 1u;
+                §end§
+                §end§
+            }
+        }
+        """;
 
     /// <summary>Makes rows findable by the hash of a key.</summary>
     const string Chain = Given + Script + Called + Main + """

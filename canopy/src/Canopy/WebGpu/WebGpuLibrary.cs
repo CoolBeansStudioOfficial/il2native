@@ -51,7 +51,7 @@ public sealed class WebGpuLibrary : IDisposable
             var info = new Native.AdapterInfo();
             native.AdapterGetInfo(adapter, &info);
             if (info.AdapterType != Software && known.Add((info.VendorId, info.DeviceId)))
-                devices.Add(new(info.Device.ToString(), info.VendorId, info.AdapterType == Discrete, () => new(new NativeGpu(this, native, choice)), blocks: true));
+                devices.Add(new(info.Device.ToString(), info.AdapterType == Discrete, () => new(new NativeGpu(this, native, choice)), blocks: true));
             native.AdapterInfoFreeMembers(info);
             native.AdapterRelease(adapter);
         }

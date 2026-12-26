@@ -16,6 +16,8 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
 
     static Traits If(bool holds, Traits trait) => Fill.If(holds, trait);
 
+    Primitive RegisterOf(int column) => recorder.IsWide(column) ? Primitive.U64 : Primitive.U32;
+
     public override IReadOnlyList<string> Finish() => kernels.Texts;
 
     /// <summary>Adds a kernel, with whether all that it does with the heap is atomic.</summary>
@@ -54,8 +56,22 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
             w.StoreMade(writes, body(w));
             w.CountMade();
         });
-        return (counting, Add(() => new(Role.Emplace, rows) { Inner = [Fill.Body(writer)] }, [writer]));
+        var storing = Add(() => new(Role.Emplace, rows) { Inner = [Fill.Body(writer)] }, [writer]);
+
+        // Where each row makes at most one, a card with subgroups can count and store in one pass, which the run chooses.
+        var words = writes.Sum(c => recorder.IsWide(c) ? 2 : 1);
+        AddedOnePass = words is > 0 and <= MostKeptWords && !IsPartial(w => body(w)).GoesOver;
+        if (AddedOnePass)
+        {
+            var kept = recorder.Record(w => w.KeepWords(writes, body(w)));
+            Add(() => new(Role.Compact, rows) { Variant = words, Inner = [Fill.Body(kept), .. writes.Select(c => new Fill(Role.Kept, c) { Kind = RegisterOf(c) })] }, [kept]);
+        }
+
+        return (counting, storing);
     }
+
+    /// <summary>The most words of a row that a thread keeps for sixteen rows.</summary>
+    const int MostKeptWords = 8;
 
     public override (bool LeavesOut, bool GoesOver) IsPartial(Action<KernelWriter> body)
     {
