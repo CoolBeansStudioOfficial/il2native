@@ -706,17 +706,48 @@ sealed class GpuRecording
         // Leaps are worth a try after 1, 2, 4 and so on of these, and shortcuts once. In between even steps without work would take their time.
         List<GpuStep> plain = [.. round.Take(leap.Start - first), .. round.Skip(leap.End - first)];
         steps.RemoveRange(first, steps.Count - first);
-        for (var i = 0; i < count; i++) steps.AddRange(((i == leapsFrom || (i >= leapsFrom && !isLeapOnce && (i & (i + 1)) == 0)) ? round : plain).Where(s => IsIn(i, s)));
 
         // The first round after the last one leaves nothing for its kernels to do, and the ones after that need not say so again. That
         // is so for what every round has, if a round ends in one place.
         var preparations = plain.Where(s => s.Work < 0).ToList();
         if (preparations.Sum(BreaksIn) == 1)
             foreach (var step in preparations) script[step.Script] |= 1;
+
+        // A preparation is a dispatch, which takes a card as long as a small kernel. What a round only moves and frees at its end, with
+        // no kernel after it, is done at the start of the next one by the preparation that is there anyway. So the first round goes
+        // without it, and after the last one it is done by itself.
+        var last = plain.Count > 1 && leap.Start == leap.End && count > 1 && plain[0].Work < 0 && plain[^1].Work < 0 && OnlyMoves(plain[^1]) ? plain[^1] : null;
+        var joined = last is null ? null : plain[0] with { Script = Joined(last, plain[0]) };
+        for (var i = 0; i < count; i++)
+        {
+            var steps_ = ((i == leapsFrom || (i >= leapsFrom && !isLeapOnce && (i & (i + 1)) == 0)) ? round : plain).Where(s => IsIn(i, s));
+            if (last is not null) steps_ = i == 0 ? steps_.SkipLast(1) : steps_.SkipLast(1).Skip(1).Prepend(joined!);
+            steps.AddRange(steps_);
+        }
+
+        if (last is not null) steps.Add(last);
         (leap, isLeapOnce, leapsFrom) = (default, false, 0);
         Add(Step.EndLoop, times > 0 ? 1 : 0);
         isInLoop = false;
         placedInLoop.Clear();
+    }
+
+    /// <summary>Whether a preparation gives no kernel its work and ends no loop, so that it can wait for the next one.</summary>
+    bool OnlyMoves(GpuStep step)
+    {
+        for (var at = step.Script + 1; script[at] != (uint)Step.End; at += 6)
+            if ((Step)script[at] is Step.Work or Step.Break or Step.EndLoop) return false;
+        return true;
+    }
+
+    /// <summary>The script of one preparation that does what two do, the one after the other.</summary>
+    int Joined(GpuStep earlier, GpuStep later)
+    {
+        List<uint> words = [];
+        foreach (var step in (GpuStep[])[earlier, later])
+            for (var at = step.Script + 1; script[at] != (uint)Step.End; at += 6) words.AddRange(script.GetRange(at, 6));
+        words.AddRange([(uint)Step.End, 0, 0, 0, 0, 0]);
+        return Write(words.Prepend((uint)(words.Count + 1) << 1 | script[later.Script] & 1));
     }
 
     /// <summary>How many times a preparation may end a loop.</summary>
