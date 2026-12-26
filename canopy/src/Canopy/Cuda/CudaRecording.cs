@@ -706,6 +706,16 @@ sealed class CudaRecording
         Repeat(0, () => Round(isClosure ? after : never, isClosure ? over : unused));
         if (isClosure)
         {
+            // All of that is one branch of the graph, decided by whether the flow stopped for it. Where the flow ended first, nothing of it is
+            // launched, not even kernels without rows.
+            if (waiting.Count > 0) Flush();
+            ReleaseFinished();
+            Add(Step.Break, over);
+            Add(Step.EndRound, 0, NewCount());
+            Prepare([], isApart: true);
+            var around = nodes;
+            nodes = [];
+
             var isUsed = Close(flow, over);
             rule = flow.Rule;
             foreach (var fact in flow.Facts) Add(Step.IfNot, Rows(fact.Rows), Rows(fact.Rows), isUsed);
@@ -726,6 +736,11 @@ sealed class CudaRecording
             Flush();
             outer.Add(new CudaLoop(nodes, IsDecidedBefore: true));
             nodes = outer;
+
+            ReleaseFinished();
+            Prepare([], isApart: true);
+            around.Add(new CudaLoop(nodes, IsDecidedBefore: true, IsOnce: true));
+            nodes = around;
         }
 
         void Round(int cap, int isOver)
