@@ -331,38 +331,71 @@ public sealed class CpuRows
             return into;
         }
 
+        arrays?.Return(places);
         var kept = new int[ranges];
         var each = (int)Math.Min(keys / ranges * 5 / 4 + 16, rows);
         var view = new CpuRows(kinds, apart, arrays) { Folds = folds };
         workers.Each(ranges, r => view.Choose(new FoldingPart(listed, starts[r], starts[r + 1], each, kept, r)));
 
-        // What is left, in the order in which it came: where the row that was first of its key is now, or nowhere.
+        // What is left goes back into the order in which it came. Each core does that for a stretch of the rows: it sets a bit for each row that
+        // was the first of its key, and how many bits come before one is its place. The rows of each part are in their order, so those of a
+        // stretch are next to each other there, and a stretch has words of bits of its own.
         var chunks = workers.Count;
-        workers.Each(chunks, chunk => places.AsSpan(Workers.FirstOf(chunk, chunks, rows), Workers.FirstOf(chunk + 1, chunks, rows) - Workers.FirstOf(chunk, chunks, rows)).Fill(-1));
-        workers.Each(ranges, r =>
-        {
-            for (var j = starts[r]; j < starts[r] + kept[r]; j++) places[listed[j]] = j;
-        });
+        var words = (rows + 63) / 64;
+        var firsts = arrays?.Rent<long>(words) ?? new long[words];
+        var earlier = arrays?.Rent<int>(words) ?? new int[words];
+        var spans = new (int From, int To)[chunks][];
         var before = new long[chunks];
         workers.Each(chunks, chunk =>
         {
+            var (from, to) = (BorderOf(chunk), BorderOf(chunk + 1));
+            var mine = spans[chunk] = new (int, int)[ranges];
+            Array.Clear(firsts, from / 64, (to + 63) / 64 - from / 64);
+            for (var r = 0; r < ranges; r++)
+            {
+                var held = listed.AsSpan(starts[r], kept[r]);
+                var (first, end) = (FirstFrom(held, from), FirstFrom(held, to));
+                mine[r] = (starts[r] + first, starts[r] + end);
+                foreach (var row in held[first..end]) firsts[row >> 6] |= 1L << row;
+            }
+
             var count = 0;
-            for (var i = Workers.FirstOf(chunk, chunks, rows); i < Workers.FirstOf(chunk + 1, chunks, rows); i++) count += places[i] >= 0 ? 1 : 0;
+            for (var w = from / 64; w < (to + 63) / 64; w++) (earlier[w], count) = (count, count + BitOperations.PopCount((ulong)firsts[w]));
             before[chunk] = count;
         });
         var left = (int)Workers.Accumulate(before);
         workers.Each(chunks, chunk =>
         {
-            var at = (int)before[chunk];
-            for (var i = Workers.FirstOf(chunk, chunks, rows); i < Workers.FirstOf(chunk + 1, chunks, rows); i++)
-                if (places[i] >= 0) listed[at++] = places[i];
+            var begin = (int)before[chunk];
+            foreach (var (from, to) in spans[chunk])
+                for (var j = from; j < to; j++)
+                {
+                    var row = listed[j];
+                    listed[j] = begin + earlier[row >> 6] + BitOperations.PopCount((ulong)(firsts[row >> 6] & ((1L << row) - 1)));
+                }
         });
-
+        arrays?.Return(firsts);
+        arrays?.Return(earlier);
         var columns = new Array[kinds.Length];
         for (var c = 0; c < kinds.Length; c++) columns[c] = kinds[c] == 'w' ? Ordered<long>(c) : Ordered<int>(c);
-        arrays?.Return(places);
         arrays?.Return(listed);
         return [new(kinds, columns, arrays) { Folds = folds, Count = left, Folded = parts.Sum(p => p.Folded) + rows - left }];
+
+        // No word of bits is of two cores.
+        int BorderOf(int chunk) => chunk == chunks ? rows : Workers.FirstOf(chunk, chunks, rows) & ~63;
+
+        static int FirstFrom(ReadOnlySpan<int> rising, int least)
+        {
+            var (low, high) = (0, rising.Length);
+            while (low < high)
+            {
+                var middle = (low + high) >>> 1;
+                if (rising[middle] < least) low = middle + 1;
+                else high = middle;
+            }
+
+            return low;
+        }
 
         T[] Ordered<T>(int column) where T : unmanaged
         {
@@ -370,7 +403,8 @@ public sealed class CpuRows
             var into = arrays?.Rent<T>(Math.Max(left, First)) ?? new T[Math.Max(left, First)];
             workers.Each(chunks, chunk =>
             {
-                for (var i = Workers.FirstOf(chunk, chunks, left); i < Workers.FirstOf(chunk + 1, chunks, left); i++) into[i] = from[listed[i]];
+                foreach (var (first, end) in spans[chunk])
+                    for (var j = first; j < end; j++) into[listed[j]] = from[j];
             });
             arrays?.Return(from);
             return into;
