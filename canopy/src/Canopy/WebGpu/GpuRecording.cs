@@ -342,7 +342,10 @@ sealed class GpuRecording
         Add(Step.If, some, one, many);
         Run(GpuCommands.SortSample, some, [many, ranges, digits.Bits, .. list], group: 1);
         Run(GpuCommands.Fill, one, [one, difference, 0]);
-        Run(GpuCommands.Number, many, [many, order]);
+
+        // Keys that are one column are read there by the first pass, which then also says where a row was.
+        var isColumn = digits.IsSwept && words.Count == 1;
+        if (!isColumn) Run(GpuCommands.Number, many, [many, order]);
         yield return default;
         var (isWorth, looked) = (NewCount(), NewCount());
         Add(Step.Hear, isWorth, ranges, known - 1);
@@ -353,6 +356,14 @@ sealed class GpuRecording
         Add(Step.Hear, isSorted, ranges, known - 3);
         Add(Step.IfNot, active, many, isSorted);
         Add(Step.Divide, blocks, active, digits.Rows);
+        if (isColumn)
+        {
+            // Rows that are in order stay where they are, and no pass says where that is.
+            var staying = NewCount();
+            Add(Step.If, staying, many, isSorted);
+            Run(GpuCommands.Number, staying, [staying, order]);
+        }
+
         var (keys, nextKeys, counts_) = (NewSlot(), NewSlot(), NewSlot());
         Place(keys, active);
         Place(nextKeys, active);
@@ -360,13 +371,17 @@ sealed class GpuRecording
         else Place(counts_, blocks, values);
         for (var part = 0; part < words.Count; part++)
         {
-            Run(GpuCommands.SortKey, active, [active, order, keys, difference, part, ranges, .. list], group: GpuCommands.RowsInRun);
-            yield return default;
             var (differs, isMore, next) = (NewCount(), NewCount(), NewCount());
-            Add(Step.Hear, differs, difference);
-            Add(Step.Hear, isMore, ranges, known - 2);
-            Add(Step.If, next, active, isMore);
             var (spineWords, four) = (NewCount(), NewCount());
+            if (!isColumn)
+            {
+                Run(GpuCommands.SortKey, active, [active, order, keys, difference, part, ranges, .. list], group: GpuCommands.RowsInRun);
+                yield return default;
+                Add(Step.Hear, differs, difference);
+                Add(Step.Hear, isMore, ranges, known - 2);
+                Add(Step.If, next, active, isMore);
+            }
+
             if (digits.IsSwept)
             {
                 // How many keys have each digit is the same however they are ordered, so it is counted once for all four passes.
@@ -374,9 +389,15 @@ sealed class GpuRecording
                 Add(Step.Scale, all, Rows(Schedule.One), 1024);
                 Add(Step.Scale, four, Rows(Schedule.One), 4);
                 Run(GpuCommands.Fill, all, [all, counts_, 0]);
-                // Only the digits that differ are counted, since there is no pass over the others.
-                Run(GpuCommands.SweepCount, active, [active, keys, counts_, differs], group: digits.Rows);
-                Run(GpuCommands.SweepStarts, four, [four, counts_], group: 1);
+                // Of keys made before, only the digits that differ are counted, since there is no pass over the others.
+                Run(GpuCommands.SweepCount, active, [active, isColumn ? words[0] : keys, counts_, differs, isColumn ? 1 : 0, ranges], group: digits.Rows);
+                Run(GpuCommands.SweepStarts, four, [four, counts_, difference, isColumn ? 1 : 0, active], group: 1);
+            }
+
+            if (isColumn)
+            {
+                yield return default;
+                Add(Step.Hear, differs, difference);
             }
 
             for (var shift = 0; shift < 32; shift += digits.Bits)
@@ -397,7 +418,7 @@ sealed class GpuRecording
                     Total(counts_, 0, places, counts_, isWide: false, hasTotal: false);
                 }
 
-                Run(digits.Scatter, moved, [moved, keys, order, counts_, nextKeys, spare, shift], group: digits.Rows);
+                Run(digits.Scatter, moved, [moved, keys, order, counts_, nextKeys, spare, shift, .. digits.IsSwept ? (int[])[differs, words[0], ranges, isColumn ? 1 : 0] : []], group: digits.Rows);
                 yield return default;
                 Add(Step.Exchange, keys, nextKeys, differs, shift, values - 1);
                 Add(Step.Exchange, order, spare, differs, shift, values - 1);
