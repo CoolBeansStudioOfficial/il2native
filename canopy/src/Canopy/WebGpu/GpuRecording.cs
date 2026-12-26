@@ -1854,21 +1854,29 @@ sealed class GpuRecording
                 yield return default;
                 var members = NewCount();
                 Add(Step.Read, members, Slot(gather.Start), places);
-                var inOrder = gather.InOrder == true;
-                PlaceColumn(gather.Members, inOrder ? rows : members);
-                Run(GpuCommands.PlaceKeys, rows, [rows, Slot(gather.Key), places, counted, Slot(gather.Start), SlotOrNone(gather.Value), Slot(gather.Members)]);
-                if (inOrder)
+                if (gather.InOrder != true)
                 {
-                    // Rows of a key arrive in any order. Short lists are put in order where they are. If some list is long, all rows are sorted by
-                    // their keys instead, which keeps rows of equal keys in their order, and puts those that are left out last.
-                    var (long_, many, resorted, first) = (NewSlot(), NewCount(), NewCount(), NewCount());
+                    PlaceColumn(gather.Members, members);
+                    Run(GpuCommands.PlaceKeys, rows, [rows, Slot(gather.Key), places, counted, Slot(gather.Start), SlotOrNone(gather.Value), Slot(gather.Members)]);
+                }
+                else
+                {
+                    // Rows of a key arrive in any order. Where all lists are short, each row is put in its key's list, and the lists are put in order
+                    // where they are. If some list is long, all rows are sorted by their keys instead, which keeps rows of equal keys in their
+                    // order, and puts those that are left out last. Which of the two it is is known before any row is moved.
+                    var (long_, many, unsorted, short_, resorted, first) = (NewSlot(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
+                    PlaceColumn(gather.Members, rows);
                     Place(long_, Rows(Schedule.One));
                     Run(GpuCommands.Fill, Rows(Schedule.One), [Rows(Schedule.One), long_, 0]);
-                    Run(GpuCommands.OrderKeys, places, [places, Slot(gather.Start), Slot(gather.Members), long_]);
+                    Run(GpuCommands.FindLongKeys, places, [places, Slot(gather.Start), long_]);
                     yield return default;
                     Add(Step.Subtract, first, Rows(Schedule.One), Rows(Schedule.One));
                     Add(Step.Read, many, long_, first);
+                    Add(Step.IfNot, unsorted, rows, many);
+                    Add(Step.IfNot, short_, places, many);
                     Add(Step.If, resorted, rows, many);
+                    Run(GpuCommands.PlaceKeys, unsorted, [unsorted, Slot(gather.Key), places, counted, Slot(gather.Start), SlotOrNone(gather.Value), Slot(gather.Members)]);
+                    Run(GpuCommands.OrderKeys, short_, [short_, Slot(gather.Start), Slot(gather.Members)]);
                     foreach (var pause in Sort([gather.Key], resorted, Slot(gather.Members))) yield return pause;
                     finished.Add(long_);
                 }
