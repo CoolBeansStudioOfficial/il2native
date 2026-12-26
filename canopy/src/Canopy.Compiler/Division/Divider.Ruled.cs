@@ -228,7 +228,6 @@ sealed partial class Divider
             if (command.Do == CommandKind.Loop)
             {
                 // On a processor whose rounds grow one fact, a closure can be found as bits before them.
-                if (command.At.Inside == 0 && divided.Closures.TryGetValue((partition, now), out var closure) && closure.At == ClosureAt.BeforeLoop) CloseBefore(step, partition);
                 commands.Add(new(CommandKind.Loop, rule, now, arguments[..2], loops[command.At.At] = []));
             }
             else
@@ -395,7 +394,6 @@ sealed partial class Divider
         {
             var first = commands.Count;
             Place(fact, number);
-            TakeClosed(fact);
             Own(commands, first, "fact " + fact.Name, null, One);
         }
 

@@ -128,8 +128,6 @@ sealed partial class Divider
             else first.Add((FrameOf(partition, use.First().Read.Index).Rows, stages));
         }
 
-        if (divided!.Closures.TryGetValue((step.Partition, now), out var closure) && closure.At == ClosureAt.InFlow)
-            Closing(step, (FactTable)all.Single().Layout.Table, all.Single().Candidates.Columns);
         int Said(int parameter) => given[(CommandTables.Of(command.Do, parameter), 0, 0)].Single().Value.Number;
         (reads, var made) = card.AddFlow(new(
             all, first, step.Counting.Count, () => named[NameOf(given[(Parameter.FlowControl, 0, 0)].Single())], step.Arranged!, step.Tasks, () => Said(6)));
