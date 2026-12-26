@@ -24,6 +24,11 @@
     <EmbeddedResource Include="Rules/Frames.bin" LogicalName="Canopy.Compiler.Rules.Frames.bin" Condition="Exists('$(MSBuildThisFileDirectory)Rules/Frames.bin')" />
   </ItemGroup>
 
+  <!-- The numbers that its rules read where measurement chooses, see Division/Measured.cs. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Division/Measured.txt" LogicalName="Canopy.Compiler.Division.Measured.txt" />
+  </ItemGroup>
+
   <!-- Its own rules are Canopy, so it takes a Canopy to build it. tools/build-itself.ps1 has the one that comes out build it again. -->
   <PropertyGroup>
     <CanopyBuiltBy Condition="'$(CanopyBuiltBy)' == ''">$(MSBuildThisFileDirectory)../../seed</CanopyBuiltBy>

@@ -1,0 +1,12 @@
+# How steps are put into kernels where that cannot be proven best: one line for each kind of device and number, "kind name value".
+# Written by the measuring mode of canopy/tests/Canopy.Timing, never by a build. A line of # before a value says on which machine, at
+# which commit and from which times it was chosen.
+
+# Not yet measured by the tool: the values that the rules had as constants. columns-per-loop 10 is from a Ryzen 9 9950X, 68 columns
+# of a million rows: 180 ms in one loop on one core, 48 to 57 ms in loops of 6 to 10 columns, 42 against 14 ms on all cores.
+cpu columns-per-loop 10
+webgpu columns-per-loop 10
+cuda columns-per-loop 10
+cpu shared-part-lines 20
+webgpu shared-part-lines 20
+cuda shared-part-lines 20
