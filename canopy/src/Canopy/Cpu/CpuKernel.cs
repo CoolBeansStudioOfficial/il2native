@@ -209,6 +209,84 @@ public sealed class CpuRows
         places = null;
     }
 
+    /// <summary>
+    /// Where several cores have folded rows, a key may be among those of each. So the rows of each core are put apart by their keys into as
+    /// many ranges as there are such cores, and one core folds each range: no key is left more than once, and what groups them afterwards
+    /// gets as many rows as there are keys. Few rows are not worth it, and rows that a core has stopped folding stay as they are.
+    /// </summary>
+    internal static CpuRows[] Together(CpuRows[] parts, Workers workers)
+    {
+        var full = parts.Where(p => p.Count > 0).ToArray();
+        var all = full.Sum(p => (long)p.Count);
+        if (full.Length < 2 || all <= FoldingRoom || all > Array.MaxLength || full.Any(p => p.Folds == 0)) return parts;
+        var ranges = full.Length;
+        var arrays = full[0].arrays;
+        // For each core, where the rows of each range begin in its columns once they are put apart.
+        var starts = new int[ranges][];
+        workers.Each(ranges, i => starts[i] = full[i].PutApart(ranges));
+        var merged = new CpuRows[ranges];
+        workers.Each(ranges, range =>
+        {
+            var total = 0;
+            for (var i = 0; i < ranges; i++) total += starts[i][range + 1] - starts[i][range];
+            var into = merged[range] = new(full[0].kinds, arrays, total) { Folds = full[0].Folds };
+            for (var i = 0; i < ranges; i++)
+            {
+                var (from, count) = (starts[i][range], starts[i][range + 1] - starts[i][range]);
+                for (var c = 0; c < into.Columns.Length; c++) Array.Copy(full[i].Columns[c], from, into.Columns[c], into.Count, count);
+                into.Count += count;
+            }
+
+            into.FoldRest();
+        });
+        foreach (var part in parts)
+        {
+            merged[0].Folded += part.Folded;
+            foreach (var column in part.Columns) arrays?.Return(column);
+        }
+
+        return merged;
+    }
+
+    /// <summary>Orders the rows by the range of their keys, and returns where those of each range begin, and after the last where they end.</summary>
+    int[] PutApart(int ranges)
+    {
+        var range = arrays?.Rent<int>(Count) ?? new int[Count];
+        var keys = Folds == Parallel.Produce.Once ? Columns.Length : Columns.Length - 1;
+        if (keys == 1 && Columns[0] is int[] key) Ranges(new OneNarrowKey(key), range, ranges);
+        else if (keys == 1) Ranges(new OneWideKey((long[])Columns[0]), range, ranges);
+        else if (keys == 2 && Columns[0] is int[] first && Columns[1] is int[] second) Ranges(new TwoNarrowKeys(first, second), range, ranges);
+        else Ranges(new AnyKeys(Columns, keys), range, ranges);
+
+        var starts = new int[ranges + 1];
+        for (var i = 0; i < Count; i++) starts[range[i] + 1]++;
+        for (var r = 0; r < ranges; r++) starts[r + 1] += starts[r];
+        var next = starts[..ranges];
+        for (var i = 0; i < Count; i++) range[i] = next[range[i]]++;
+        for (var c = 0; c < Columns.Length; c++)
+        {
+            if (Columns[c] is int[] narrow) Columns[c] = Scattered(narrow, range);
+            else Columns[c] = Scattered((long[])Columns[c], range);
+        }
+
+        arrays?.Return(range);
+        return starts;
+    }
+
+    // Another product than the one that finds the place in a table, so that the keys of one range do not crowd there.
+    void Ranges<TKey>(TKey key, int[] range, int ranges) where TKey : struct, IFoldedKey
+    {
+        for (var i = 0; i < Count; i++) range[i] = (int)((ulong)(key.Hash(i) * 0x85EBCA6Bu) * (ulong)ranges >> 32);
+    }
+
+    T[] Scattered<T>(T[] column, int[] to) where T : unmanaged
+    {
+        var into = arrays?.Rent<T>(Count) ?? new T[Count];
+        for (var i = 0; i < Count; i++) into[to[i]] = column[i];
+        arrays?.Return(column);
+        return into;
+    }
+
     /// <summary>The columns whose words say which rows go together.</summary>
     interface IFoldedKey
     {

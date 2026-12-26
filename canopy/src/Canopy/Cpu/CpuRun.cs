@@ -634,11 +634,12 @@ partial class CpuRun
             if (made.Folds != 0) made.FoldRest();
         });
         var total = 0L;
+        foreach (var part in parts) total += part.Count;
+        arrays.Learn(kernel, 0, rows, total);
+        if (produce.Folds != 0) parts = CpuRows.Together(parts, workers);
         var together = 0L;
         foreach (var part in parts) together += part.Folded;
         folded[produce.Made] = together;
-        foreach (var part in parts) total += part.Count;
-        arrays.Learn(kernel, 0, rows, total);
         Collect(parts, produce.Made, produce.Writes);
     }
 
@@ -1007,8 +1008,14 @@ partial class CpuRun
             if (result.Bytes < 0)
             {
                 arrays.Learn(kernel, i, rows, made.Sum(m => (long)m.Results[at].Count));
-                if (result.Folds != 0) folded[result.Rows] = made.Sum(m => m.Results[at].Folded);
-                Collect([.. made.Select(m => m.Results[at])], result.Rows, result.Columns);
+                CpuRows[] given = [.. made.Select(m => m.Results[at])];
+                if (result.Folds != 0)
+                {
+                    given = CpuRows.Together(given, workers);
+                    folded[result.Rows] = given.Sum(r => r.Folded);
+                }
+
+                Collect(given, result.Rows, result.Columns);
                 continue;
             }
 
