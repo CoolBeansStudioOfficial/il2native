@@ -55,21 +55,20 @@ namespace Canopy.Compiler.Rules;
 /// <summary>The columns that others change while a kernel runs. A thread must not remember what it has read of them.</summary>
 [Fact(Combine.Union)] public readonly partial record struct LiveIn(Ref<Filler> Kernel, int Column);
 
-[Stage(Reads = [typeof(Filler), typeof(StoredColumn), typeof(Divided), typeof(Instruction), typeof(Operand)], Rules = [typeof(Choosing)])]
+[Stage(Reads = [typeof(Filler), typeof(StoredColumn), typeof(Divided), typeof(Instruction), typeof(Operand), typeof(Chosen)], Rules = [typeof(Choosing)])]
 public static class PartSharing
 {
     [Rule] static Facts<LiveIn> Changing(Table<Filler> fillers) => from one in fillers.Rows where one.Role == Role.Live from kernel in one.Whole select new LiveIn(kernel, one.A);
-
-    /// <summary>From how many lines on it is worth it that parts are there only once.</summary>
-    const int WorthSharing = 20;
 
     /// <summary>What is so of a part but for whether it is the first.</summary>
     static int FormOf(Ref<Filler> part) => (int)part.Traits & ~(int)Traits.First;
 
     [Rule]
-    static Facts<Resembles> Pairs(Table<Filler> parts, Table<Filler> others) =>
+    static Facts<Resembles> Pairs(Table<Filler> parts, Table<Filler> others, Table<Chosen> measured) =>
         from one in parts.Rows
-        where one.Role == Role.Step && one.Lines.Count >= WorthSharing
+        where one.Role == Role.Step
+        join chosen in measured.Rows on one.In.Target equals chosen.Target
+        where one.Lines.Count >= chosen.SharedPartLines
         join other in others.Rows on new { one.Whole, one.Role, one.Lines.Count, one.D, Form = FormOf(one) } equals new { other.Whole, other.Role, other.Lines.Count, other.D, Form = FormOf(other) }
         where other.Place > one.Place
         select new Resembles(one, other);
