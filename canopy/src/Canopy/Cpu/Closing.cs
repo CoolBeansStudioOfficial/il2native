@@ -33,11 +33,21 @@ static class Closing
         var total = columns.Sum(c => c.Rows);
         var (least, most) = (uint.MaxValue, 0u);
         foreach (var (values, rows) in columns)
-            for (var i = 0; i < rows; i++)
+        {
+            var (lows, highs) = (new uint[workers.PartsOf(rows)], new uint[workers.PartsOf(rows)]);
+            workers.For(rows, (part, from, to) =>
             {
-                var key = (uint)values[i] ^ sign;
-                (least, most) = (Math.Min(least, key), Math.Max(most, key));
-            }
+                var (low, high) = (uint.MaxValue, 0u);
+                for (var i = from; i < to; i++)
+                {
+                    var key = (uint)values[i] ^ sign;
+                    (low, high) = (Math.Min(low, key), Math.Max(high, key));
+                }
+
+                (lows[part], highs[part]) = (low, high);
+            });
+            if (rows > 0) (least, most) = (Math.Min(least, lows.Min()), Math.Max(most, highs.Max()));
+        }
 
         var numbers = columns.Select(c => new int[c.Rows]).ToArray();
         if (total == 0) return ([], numbers);
@@ -45,8 +55,10 @@ static class Closing
         {
             var places = new int[most - least + 1];
             foreach (var (values, rows) in columns)
-                for (var i = 0; i < rows; i++)
-                    places[((uint)values[i] ^ sign) - least] = 1;
+                workers.For(rows, (_, from, to) =>
+                {
+                    for (var i = from; i < to; i++) places[((uint)values[i] ^ sign) - least] = 1;
+                });
             var found = new List<int>();
             for (var i = 0; i < places.Length; i++)
                 if (places[i] != 0)
@@ -172,9 +184,11 @@ static class Closing
         var (fromPlaces, toPlaces, movedPlaces) = (numbers[0], numbers[1], numbers[2]);
         var (part, facts) = Parts(fromPlaces, toPlaces, links, startNumbers[0], movedPlaces, before, placeCount, startCount, workers);
 
-        // Setting up rows of bits costs each link some, whatever the rows are.
+        // Setting up rows of bits costs each link some, whatever the rows are, and much of it is one core's work. The rounds are divided among all, so a
+        // fact costs them the less the more cores there are.
         var setup = (double)workers.Bounds.CloseSetup * links;
-        if (setup >= (double)workers.Bounds.ClosePrice * facts) return null;
+        var price = workers.Bounds.ClosePrice / (1 + (workers.Count - 1) / 3.0);
+        if (setup >= price * facts) return null;
 
         // A row has a bit for each place, or each start, of its own part only. Those of a part are numbered among themselves, in the order of
         // their values, and listed one part after another, each at the number of its part.
@@ -208,7 +222,7 @@ static class Closing
         for (var i = 0; i < links; i++) cost += wide[part[fromPlaces[i]]];
         if (isKeptFirst)
             for (var i = 0; i < before; i++) cost += wide[part[movedPlaces[i]]];
-        if (setup + cost >= (double)workers.Bounds.ClosePrice * facts) return null;
+        if (setup + cost >= price * facts) return null;
 
         // Places that lead to each other are one node.
         var group = new int[placeCount];
@@ -254,8 +268,9 @@ static class Closing
         if (isKeptFirst)
             for (var i = 0; i < before; i++)
                 (node[links + i], needed[links + i]) = (groups + startNumbers[0][i], groupOf[movedPlaces[i]]);
-        var (needs, members) = Lists(node, needed, edges, nodes);
-        var (users, usedBy) = Lists(needed, node, edges, nodes);
+        var both = new (int[] Starts, int[] Members)[2];
+        workers.Each(2, way => both[way] = way == 0 ? Lists(node, needed, edges, nodes) : Lists(needed, node, edges, nodes));
+        var ((needs, members), (users, usedBy)) = (both[0], both[1]);
 
         // Each node comes after those that it needs.
         var order = new int[nodes];
