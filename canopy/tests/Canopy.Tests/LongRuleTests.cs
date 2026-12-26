@@ -48,8 +48,8 @@ public class LongRuleTests
         Assert.True(wrong.Count == 0, string.Join("\n", wrong));
     }
 
-    /// <summary>Each condition is asked only if those before it did not hold, and they are of no kind that a table could answer.</summary>
-    [Theory, InlineData(16), InlineData(64), InlineData(130), InlineData(500)]
+    /// <summary>Each condition is asked only if those before it did not hold, and they are of no kind that a table could answer. C# itself takes no 500 (CS8078).</summary>
+    [Theory, InlineData(16), InlineData(64), InlineData(130), InlineData(200)]
     public void Chains_of_conditions_agree(int length) =>
         Agrees(string.Concat(Enumerable.Range(1, length).Select(i => $"(n.A ^ {i * 37}) * {2 * i + 1} + n.B < {-900_000 - i * 1000 + (i % 7 * 5000)} ? n.B * {i + 2} + {i} : ")) + "n.A - n.B", $"{length} choices");
 
