@@ -93,9 +93,12 @@ static class Components
     /// Union Algorithms", 1984). No core waits for another. Where links are many for each row, some of them spread over all go first. After them most
     /// rows know the first of their group, so for most of the other links both ends know the same one, which one look at each end says (Sutton,
     /// Ben-Nun and Barak, "Optimizing Parallel Graph Connectivity Computation via Subgraph Sampling", 2018, who take some of each row's links).
+    /// Where half of the rows or more are in one group by then, a bit for each row says so. The bits of a million rows are in a core's own cache, what
+    /// each row knows is not, and a link between two such rows is done with that.
     /// </summary>
-    public static void Unite(int[] from, int[] to, int links, int[] group, int rows, Workers workers)
+    public static void Unite(int[] from, int[] to, int links, int[] group, int rows, Workers workers, Arrays? arrays = null)
     {
+        long[]? large = null;
         workers.For(rows, (_, start, end) =>
         {
             for (var i = start; i < end; i++) group[i] = i;
@@ -107,11 +110,22 @@ static class Components
         {
             for (var i = 0; apart > 1 && i < links; i += apart) JoinAlone(i);
             if (apart > 1)
+            {
                 for (var i = 0; i < rows; i++) group[i] = group[group[i]];
-            for (var i = 0; i < links; i++) JoinAlone(i);
+                large = Largest();
+            }
+
+            if (large is { } known)
+                for (var i = 0; i < links; i++)
+                {
+                    if (!AreBoth(known, from[i], to[i])) JoinAlone(i);
+                }
+            else
+                for (var i = 0; i < links; i++) JoinAlone(i);
 
             // Whatever a row knows comes before it, so in their order one look is enough.
             for (var i = 0; i < rows; i++) group[i] = group[group[i]];
+            if (large is not null) arrays?.Return(large);
             return;
 
             void JoinAlone(int i)
@@ -132,13 +146,54 @@ static class Components
                 for (var i = start; i < end; i++) Join(i * apart);
             });
             Settle();
+            large = Largest();
         }
 
         workers.For(links, (_, start, end) =>
         {
-            for (var i = start; i < end; i++) Join(i);
+            if (large is { } known)
+                for (var i = start; i < end; i++)
+                {
+                    if (!AreBoth(known, from[i], to[i])) Join(i);
+                }
+            else
+                for (var i = start; i < end; i++) Join(i);
         });
         Settle();
+        if (large is not null) arrays?.Return(large);
+
+        // A row that is missing is in no group.
+        bool AreBoth(long[] known, int a, int b) => (uint)a < (uint)rows && (uint)b < (uint)rows && (known[a >> 6] >> a & known[b >> 6] >> b & 1) != 0;
+
+        // A bit for each row of the group that most rows of a sample are in, or nothing if that is less than half of them. All rows know their first.
+        long[]? Largest()
+        {
+            const int Sampled = 1024;
+            Span<int> firsts = stackalloc int[Sampled];
+            for (var i = 0; i < Sampled; i++)
+            {
+                var mixed = (uint)i * 0x85EBCA6Bu;
+                mixed = (mixed ^ (mixed >> 13)) * 0xC2B2AE35u;
+                firsts[i] = group[(int)((ulong)(mixed ^ (mixed >> 16)) * (ulong)rows >> 32)];
+            }
+
+            // In their order, one that at least half of them are is in the middle.
+            firsts.Sort();
+            var middle = firsts[Sampled / 2];
+            if (2 * firsts.Count(middle) < Sampled) return null;
+            var words = (rows + 63) / 64;
+            var bits = arrays?.Rent<long>(words) ?? new long[words];
+            workers.For(words, (_, start, end) =>
+            {
+                for (var w = start; w < end; w++)
+                {
+                    var word = 0L;
+                    for (var i = w * 64; i < Math.Min(w * 64 + 64, rows); i++) word |= (group[i] == middle ? 1L : 0L) << i;
+                    bits[w] = word;
+                }
+            });
+            return bits;
+        }
 
         void Join(int i)
         {
