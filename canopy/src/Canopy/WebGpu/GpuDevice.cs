@@ -52,6 +52,12 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
         set => Bounds = Bounds with { WindowBits = value };
     }
 
+    /// <summary>For tests: the most dispatches that a submission of the last run had.</summary>
+    internal int MostDispatches => session!.MostDispatches;
+
+    /// <summary>For tests: is told how long each submission took, with the card's name.</summary>
+    internal Action<string, double>? SubmissionEnded { get; set; }
+
     /// <summary>For tests: what the heap holds when a run begins.</summary>
     internal HeapLeft Left { get; set; }
 
@@ -63,6 +69,9 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
 
     /// <summary>What the last run gave to the queue, for tests.</summary>
     internal int Submissions { get; private set; }
+
+    /// <summary>For tests: how long each column of the last run's outputs says it is, in words.</summary>
+    internal IReadOnlyDictionary<int, long> OutputSizes => session!.OutputSizes;
 
     internal int Waits { get; private set; }
 
@@ -192,6 +201,7 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
 
             (session.Preparing, session.MostBytes, session.FailsProbe, session.SecondsPerSubmission) = (default, MostBytes, FailsProbe, SecondsPerSubmission);
             session.Left = Left;
+            session.SubmissionEnded = SubmissionEnded is { } told ? seconds => told(Name, seconds) : null;
             var result = await session.RunAsync(program, input, options, Bounds, AfterSubmit);
             (Submissions, Waits) = (session.Submissions, session.Waits);
             ready[program] = true;
@@ -335,7 +345,6 @@ sealed partial class GpuSession : IDisposable
     {
         api.ClearError();
         var recording = prepared.Recording;
-        lastStep = null;
         Asked = (ulong)room * 4;
         if (Asked > MostBytes) throw new DeviceLostException(DeviceLostException.NoMemory);
         // A kernel may see the heap as entries of four words.
@@ -360,7 +369,7 @@ sealed partial class GpuSession : IDisposable
 
         WriteInputs(schedule, recording, input, initial);
         Write<uint>(state.Handle, 0, initial);
-        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        unended.Clear();
         try
         {
             var passes = await Submit(prepared, initial.Length, stateBytes, results, isTimedByRule);
@@ -368,14 +377,15 @@ sealed partial class GpuSession : IDisposable
             Waits++;
             return await api.Read(answer.Handle, answerSize, answers =>
             {
-                taken = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
+                // Reading waits for all that was given to the queue. What was still out ended no later than now.
+                if (unended.Count > 0) Ended(unended.Peek().Since, unended.Sum(s => s.Dispatches));
+                unended.Clear();
                 return finish(answers, passes);
             });
         }
         catch (DeviceLostException lost)
         {
-            var seconds = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
-            throw new DeviceLostException($"{lost.Message} {LastSubmitted(recording)} was the last kernel submitted, and {seconds:F1} s have passed since the run began to submit.");
+            throw new DeviceLostException($"{lost.Message} {Witness()}");
         }
     }
 
@@ -454,19 +464,18 @@ sealed partial class GpuSession : IDisposable
         foreach (var value in needs) recorded.Add(value);
     }
 
-    /// <summary>The last kernel of what was recorded to be submitted, for the message of a device that is lost.</summary>
-    GpuStep? lastStep;
+    /// <summary>The submissions that nothing has said have ended, oldest first: how many dispatches each has, where it begins and when it was given.</summary>
+    readonly Queue<(int Dispatches, GpuStep? Begins, long Since)> unended = [];
 
-    string LastSubmitted(GpuRecording recording)
-    {
-        if (lastStep is not { } step) return "Nothing";
-        var name = step.Command is not { } text
-            ? $"Kernel {step.Kernel}"
-            : GpuCommands.All.ToList().IndexOf(text) is >= 0 and var at
-                ? $"Command kernel {at} of GpuCommands.All"
-                : $"Command kernel {GpuCommands.WithSubgroups.ToList().IndexOf(text)} of GpuCommands.WithSubgroups";
-        return $"{name}, of rule {step.Rule} and {recording.Steps.Count} dispatches in all,";
-    }
+    /// <summary>When a submission of the run that is going on was last seen to have ended, and the longest that one of them took.</summary>
+    long lastEnded;
+    double longestSeconds, slowestDispatch;
+
+    /// <summary>For tests: the most dispatches that a submission of the last run had.</summary>
+    public int MostDispatches { get; private set; }
+
+    /// <summary>For tests: is told how long each submission took.</summary>
+    public Action<double>? SubmissionEnded { get; set; }
 
     /// <summary>Submits everything at once, and returns which rule each timed pass belongs to.</summary>
     async ValueTask<List<int>> Submit(Prepared prepared, int stateWords, ulong stateBytes, long results, bool isWanted)
@@ -491,8 +500,9 @@ sealed partial class GpuSession : IDisposable
         var isTimed = isWanted && times != 0;
         var isDivided = isTimed && Passes(recording.Steps) + (uint)(recording.Steps.Count / dispatchesEach) <= MostPasses;
         var (size, dispatched) = (dispatchesEach, 0);
-        var ahead = new Queue<(Func<ValueTask> Done, long Since)>();
-        var done = 0L;
+        var ahead = new Queue<Func<ValueTask>>();
+        GpuStep? begins = null;
+        lastEnded = 0;
         foreach (var step in recording.Steps)
         {
             // What has been recorded goes to the card before it takes longer than the driver allows. The next pass goes on from
@@ -500,26 +510,23 @@ sealed partial class GpuSession : IDisposable
             if (dispatched == size)
             {
                 Record(GpuOp.EndPass);
-                SubmitRecorded();
+                SubmitRecorded(dispatched, begins);
                 recorded.Clear();
                 (isOpen, dispatched) = (false, 0);
 
-                // One piece stays ahead on the card. What the one before it took says how long the next may be.
-                ahead.Enqueue((api.Mark(), System.Diagnostics.Stopwatch.GetTimestamp()));
+                // One piece stays ahead on the card. What the one before it took says whether the next is shorter than it may be.
+                ahead.Enqueue(api.Mark());
                 if (ahead.Count > 1)
                 {
-                    var (reached, since) = ahead.Dequeue();
-                    await reached();
-                    var now = System.Diagnostics.Stopwatch.GetTimestamp();
-                    var took = System.Diagnostics.Stopwatch.GetElapsedTime(Math.Max(since, done), now).TotalSeconds;
-                    done = now;
-                    if (took < SecondsPerSubmission / 4) size = Math.Min(size, 1 << 29) * 2;
-                    else if (took > SecondsPerSubmission / 2) size = Math.Max(size / 2, 1);
+                    await ahead.Dequeue()();
+                    var ended = unended.Dequeue();
+                    var took = Ended(ended.Since, ended.Dispatches);
+                    if (took < allowed / 4) size = (int)Math.Min((long)size * 2, dispatchesEach);
+                    else if (took > allowed / 2) size = Math.Max(size / 2, 1);
                 }
             }
 
-            dispatched++;
-            lastStep = step;
+            if (dispatched++ == 0) begins = step;
             if (!isOpen || (isDivided && passes[^1] != step.Rule && passes.Count < MostPasses))
             {
                 if (isOpen) Record(GpuOp.EndPass);
@@ -550,7 +557,7 @@ sealed partial class GpuSession : IDisposable
         }
 
         Record(GpuOp.Copy, result.Handle, 0, answer.Handle, (nint)((stateBytes + MostPasses * 16) / 4), (nint)results);
-        SubmitRecorded();
+        SubmitRecorded(dispatched, begins);
         api.ReleaseGroup(first);
         api.ReleaseGroup(toArguments);
         api.ReleaseGroup(toResult);
@@ -567,10 +574,39 @@ sealed partial class GpuSession : IDisposable
         return passes;
     }
 
-    void SubmitRecorded()
+    void SubmitRecorded(int dispatches, GpuStep? begins)
     {
         api.Submit(CollectionsMarshal.AsSpan(recorded));
+        unended.Enqueue((dispatches, begins, System.Diagnostics.Stopwatch.GetTimestamp()));
+        MostDispatches = Math.Max(MostDispatches, dispatches);
         Submissions++;
+    }
+
+    /// <summary>
+    /// Notes that the oldest submission still out has ended, and gives the time it took: since it was submitted, or since the one
+    /// before it was seen to have ended, if that was later.
+    /// </summary>
+    double Ended(long since, int dispatches)
+    {
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        var seconds = System.Diagnostics.Stopwatch.GetElapsedTime(Math.Max(since, lastEnded), now).TotalSeconds;
+        lastEnded = now;
+        longestSeconds = Math.Max(longestSeconds, seconds);
+        slowestDispatch = Math.Max(slowestDispatch, (seconds - SubmissionItself) / Math.Max(1, dispatches));
+        SubmissionEnded?.Invoke(seconds);
+        return seconds;
+    }
+
+    /// <summary>What is known of the submissions of a run whose device is lost.</summary>
+    string Witness()
+    {
+        if (unended.Count == 0) return "No submission of the run was out.";
+        var (_, begins, _) = unended.Peek();
+        var name = begins is not { } step ? "nothing"
+            : step.Command is not { } text ? $"kernel {step.Kernel} of rule {step.Rule}"
+            : GpuCommands.All.ToList().IndexOf(text) is >= 0 and var at ? $"command kernel {at} of GpuCommands.All"
+            : $"command kernel {GpuCommands.WithSubgroups.ToList().IndexOf(text)} of GpuCommands.WithSubgroups";
+        return $"{unended.Count} submissions were out, of {string.Join(" and ", unended.Select(s => s.Dispatches))} dispatches. The longest of this run that ended took {longestSeconds:F2} s. The first that did not end begins with {name}.";
     }
 
     public void Dispose()

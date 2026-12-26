@@ -94,78 +94,372 @@ public sealed class CpuRows
     /// </summary>
     internal int Folds { get; set; }
 
+    /// <summary>How many rows were put together with others, which a rule made all the same.</summary>
+    internal long Folded { get; private set; }
+
     /// <summary>The room for rows that are folded: what the second cache holds with room to spare.</summary>
     internal const int FoldingRoom = 4096;
 
     /// <summary>For rows that were to be folded and are not: how many there may be.</summary>
     internal int Expected { private get; init; }
 
-    /// <summary>Puts rows with the same words together, at the place of the first of them.</summary>
-    internal void Fold()
+    // Rows that are folded are kept at the start of the columns, one for each key that has been met, and are found by a table of their
+    // places that stays from one fold to the next. So each row is looked at once. Rows from kept on are new.
+    int[]? places;
+    int mask, kept;
+    long fed, decidedAt;
+    int decidedKept;
+
+    /// <summary>For rows that are folded: how many the core may give it in all.</summary>
+    internal int All { private get; init; }
+
+    /// <summary>Puts the new rows together with those that have the same words.</summary>
+    void Fold()
     {
-        if (Count < 2) return;
-        if (IsAllOne())
+        if (Count != kept) Choose(new Folding());
+    }
+
+    /// <summary>Something that is done with the columns whose words say which rows go together, and with the number that is folded.</summary>
+    interface IOverColumns
+    {
+        void Run<TKey, TValue>(CpuRows rows, TKey key, TValue value) where TKey : struct, IFoldedKey where TValue : struct, IFoldedValue;
+    }
+
+    /// <summary>Does it with the types of these columns.</summary>
+    /// <remarks>
+    /// Which columns are keys and what is done with the last is chosen once, not for each row: a look at the type of a column for each row took
+    /// about 18 ns a row, some four times what all else takes where the groups are few.
+    /// </remarks>
+    void Choose<TWork>(TWork work) where TWork : struct, IOverColumns
+    {
+        if (Folds == Parallel.Produce.Once) Choose(work, new NoValue(), Columns.Length);
+        else if (Columns[^1] is long[] wide)
         {
-            for (var i = 1; i < Count; i++) Fold(0, i);
-            Count = 1;
-            return;
+            if (Folds == Parallel.Produce.Summed) Choose(work, new SumOfWide(wide), Columns.Length - 1);
+            else if (Folds == Parallel.Produce.Smallest) Choose(work, new LeastOfWide(wide), Columns.Length - 1);
+            else Choose(work, new MostOfWide(wide), Columns.Length - 1);
+        }
+        else
+        {
+            var narrow = (int[])Columns[^1];
+            if (Folds == Parallel.Produce.Smallest) Choose(work, new LeastOfNarrow(narrow), Columns.Length - 1);
+            else Choose(work, new MostOfNarrow(narrow), Columns.Length - 1);
+        }
+    }
+
+    void Choose<TWork, TValue>(TWork work, TValue value, int keys) where TWork : struct, IOverColumns where TValue : struct, IFoldedValue
+    {
+        if (keys == 1 && Columns[0] is int[] key) work.Run(this, new OneNarrowKey(key), value);
+        else if (keys == 1) work.Run(this, new OneWideKey((long[])Columns[0]), value);
+        else if (keys == 2 && Columns[0] is int[] first && Columns[1] is int[] second) work.Run(this, new TwoNarrowKeys(first, second), value);
+        else work.Run(this, new AnyKeys(Columns, keys), value);
+    }
+
+    readonly struct Folding : IOverColumns
+    {
+        public void Run<TKey, TValue>(CpuRows rows, TKey key, TValue value) where TKey : struct, IFoldedKey where TValue : struct, IFoldedValue => rows.FoldWith(key, value);
+    }
+
+    void FoldWith<TKey, TValue>(TKey key, TValue value) where TKey : struct, IFoldedKey where TValue : struct, IFoldedValue
+    {
+        // At most half of the places are taken, as many rows as the columns have room for.
+        var wanted = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)(2 * Math.Max(Size, Count)));
+        if (places is null || mask + 1 < wanted)
+        {
+            if (places is not null) arrays?.Return(places);
+            (places, mask) = (arrays?.Rent<int>(wanted) ?? new int[wanted], wanted - 1);
+            Array.Fill(places, -1, 0, wanted);
+            for (var i = 0; i < kept; i++)
+            {
+                var at = Place(key.Hash(i));
+                while (places[at] >= 0) at = (at + 1) & mask;
+                places[at] = i;
+            }
         }
 
-        var mask = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)(2 * Count)) - 1;
-        var slots = arrays?.Rent<int>(mask + 1) ?? new int[mask + 1];
-        Array.Fill(slots, -1, 0, mask + 1);
-        var kept = 0;
-        for (var i = 0; i < Count; i++)
+        var (table, last, end) = (places, mask, kept);
+        for (var i = kept; i < Count; i++)
         {
-            var hash = 0u;
-            for (var c = 0; c < Columns.Length - 1; c++) hash = Columns[c] is int[] narrow ? CpuColumns.Hash(hash, narrow[i]) : CpuColumns.Hash(CpuColumns.Hash(hash, (int)((long[])Columns[c])[i]), (int)(((long[])Columns[c])[i] >> 32));
-            var at = (int)(hash ^ hash >> 15) & mask;
-            while (slots[at] >= 0 && !IsSameKey(slots[at], i)) at = (at + 1) & mask;
-            if (slots[at] >= 0)
+            var at = Place(key.Hash(i));
+            int found;
+            while ((found = table[at]) >= 0 && !key.Same(found, i)) at = (at + 1) & last;
+            if (found >= 0)
             {
-                Fold(slots[at], i);
+                value.Add(found, i);
                 continue;
             }
 
-            slots[at] = kept;
-            if (kept != i)
-                foreach (var column in Columns) Array.Copy(column, i, column, kept, 1);
-            kept++;
-        }
-
-        arrays?.Return(slots);
-        Count = kept;
-    }
-
-    /// <summary>Takes the number of one row into that of another.</summary>
-    void Fold(int into, int row)
-    {
-        if (Columns[^1] is int[] narrow) narrow[into] = Folds == Parallel.Produce.Smallest ? Math.Min(narrow[into], narrow[row]) : Math.Max(narrow[into], narrow[row]);
-        else
-        {
-            var wide = (long[])Columns[^1];
-            wide[into] = Folds switch
+            table[at] = end;
+            if (end != i)
             {
-                Parallel.Produce.Summed => unchecked(wide[into] + wide[row]),
-                Parallel.Produce.Smallest => Math.Min(wide[into], wide[row]),
-                _ => Math.Max(wide[into], wide[row]),
-            };
+                key.Move(end, i);
+                value.Move(end, i);
+            }
+
+            end++;
+        }
+
+        (fed, Folded) = (fed + Count - kept, Folded + Count - end);
+        kept = Count = end;
+
+        int Place(uint hash) => (int)(hash ^ hash >> 15) & mask;
+    }
+
+    /// <summary>Folds the rows that are left, after which no more come.</summary>
+    internal void FoldRest()
+    {
+        Fold();
+        ReturnPlaces();
+    }
+
+    /// <summary>Stops folding, and leaves the rows as they are.</summary>
+    void EndFolding()
+    {
+        Folds = 0;
+        ReturnPlaces();
+    }
+
+    void ReturnPlaces()
+    {
+        if (places is not null) arrays?.Return(places);
+        places = null;
+    }
+
+    /// <summary>
+    /// Where several cores have folded rows, a key may be among those of each. So one core folds all rows of each range of keys into the first
+    /// row of each key, and then the others are left out: no key is left more than once, the rows stay in the order in which their keys came,
+    /// which what comes after may rely on, and it gets as many rows as there are keys. Few rows are not worth it, and rows that a core has
+    /// stopped folding stay as they are.
+    /// </summary>
+    internal static CpuRows[] Together(CpuRows[] parts, Workers workers)
+    {
+        var full = parts.Where(p => p.Count > 0).ToArray();
+        var all = full.Sum(p => (long)p.Count);
+        if (full.Length < 2 || all <= FoldingRoom || all > Array.MaxLength || full.Any(p => p.Folds == 0)) return parts;
+        var cores = full.Length;
+        var arrays = full[0].arrays;
+        var one = new CpuRows(full[0].kinds, arrays, (int)all) { Folds = full[0].Folds };
+        var begins = new int[cores + 1];
+        for (var i = 0; i < cores; i++) begins[i + 1] = begins[i] + full[i].Count;
+        workers.Each(cores, i =>
+        {
+            for (var c = 0; c < one.Columns.Length; c++) Array.Copy(full[i].Columns[c], 0, one.Columns[c], begins[i], full[i].Count);
+        });
+        one.Count = (int)all;
+        foreach (var part in parts)
+        {
+            one.Folded += part.Folded;
+            foreach (var column in part.Columns) arrays?.Return(column);
+        }
+
+        one.FoldApart(cores, workers);
+        return [one];
+    }
+
+    /// <summary>Folds all rows with the same words into the first of them, on several cores, and leaves out the others.</summary>
+    void FoldApart(int cores, Workers workers)
+    {
+        var rows = Count;
+        // The range of each row, then the rows of each range in their order, and whether a row has gone into another.
+        var range = arrays?.Rent<int>(rows) ?? new int[rows];
+        var listed = arrays?.Rent<int>(rows) ?? new int[rows];
+        var gone = new bool[rows];
+        var places = new int[cores, cores];
+        workers.Each(cores, chunk =>
+        {
+            var (from, to) = (Workers.FirstOf(chunk, cores, rows), Workers.FirstOf(chunk + 1, cores, rows));
+            Choose(new Ranging(range, from, to, cores));
+            for (var i = from; i < to; i++) places[chunk, range[i]]++;
+        });
+        var begins = new int[cores + 1];
+        var next = 0;
+        for (var r = 0; r < cores; r++)
+        {
+            begins[r] = next;
+            for (var chunk = 0; chunk < cores; chunk++) (places[chunk, r], next) = (next, next + places[chunk, r]);
+        }
+
+        begins[cores] = next;
+        workers.Each(cores, chunk =>
+        {
+            for (var i = Workers.FirstOf(chunk, cores, rows); i < Workers.FirstOf(chunk + 1, cores, rows); i++) listed[places[chunk, range[i]]++] = i;
+        });
+        workers.Each(cores, r => Choose(new Merging(listed, begins[r], begins[r + 1], gone)));
+
+        // What is left, in its order.
+        var left = new long[cores];
+        workers.Each(cores, chunk =>
+        {
+            for (var i = Workers.FirstOf(chunk, cores, rows); i < Workers.FirstOf(chunk + 1, cores, rows); i++) left[chunk] += gone[i] ? 0 : 1;
+        });
+        var kept = (int)Workers.Accumulate(left);
+        for (var c = 0; c < Columns.Length; c++)
+        {
+            if (Columns[c] is int[] narrow) Columns[c] = Left(narrow);
+            else Columns[c] = Left((long[])Columns[c]);
+        }
+
+        arrays?.Return(range);
+        arrays?.Return(listed);
+        (Folded, Count) = (Folded + rows - kept, kept);
+
+        T[] Left<T>(T[] column) where T : unmanaged
+        {
+            var into = arrays?.Rent<T>(Math.Max(kept, First)) ?? new T[Math.Max(kept, First)];
+            workers.Each(cores, chunk =>
+            {
+                var at = (int)left[chunk];
+                for (var i = Workers.FirstOf(chunk, cores, rows); i < Workers.FirstOf(chunk + 1, cores, rows); i++)
+                    if (!gone[i]) into[at++] = column[i];
+            });
+            arrays?.Return(column);
+            return into;
         }
     }
 
-    bool IsAllOne()
+    // Another product than the one that finds the place in a table, so that the keys of one range do not crowd there.
+    readonly struct Ranging(int[] range, int from, int to, int ranges) : IOverColumns
     {
-        for (var c = 0; c < Columns.Length - 1; c++)
-            if (Columns[c] is int[] narrow ? narrow.AsSpan(1, Count - 1).IndexOfAnyExcept(narrow[0]) >= 0 : ((long[])Columns[c]).AsSpan(1, Count - 1).IndexOfAnyExcept(((long[])Columns[c])[0]) >= 0)
-                return false;
-        return true;
+        public void Run<TKey, TValue>(CpuRows rows, TKey key, TValue value) where TKey : struct, IFoldedKey where TValue : struct, IFoldedValue
+        {
+            for (var i = from; i < to; i++) range[i] = (int)((ulong)(key.Hash(i) * 0x85EBCA6Bu) * (ulong)ranges >> 32);
+        }
     }
 
-    bool IsSameKey(int one, int other)
+    readonly struct Merging(int[] listed, int from, int to, bool[] gone) : IOverColumns
     {
-        for (var c = 0; c < Columns.Length - 1; c++)
-            if (Columns[c] is int[] narrow ? narrow[one] != narrow[other] : ((long[])Columns[c])[one] != ((long[])Columns[c])[other]) return false;
-        return true;
+        public void Run<TKey, TValue>(CpuRows rows, TKey key, TValue value) where TKey : struct, IFoldedKey where TValue : struct, IFoldedValue
+        {
+            var length = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Max(2 * (to - from), 2));
+            var table = rows.arrays?.Rent<int>(length) ?? new int[length];
+            Array.Fill(table, -1, 0, length);
+            var last = length - 1;
+            for (var n = from; n < to; n++)
+            {
+                var i = listed[n];
+                var hash = key.Hash(i);
+                var at = (int)(hash ^ hash >> 15) & last;
+                int found;
+                while ((found = table[at]) >= 0 && !key.Same(found, i)) at = (at + 1) & last;
+                if (found >= 0)
+                {
+                    value.Add(found, i);
+                    gone[i] = true;
+                }
+                else table[at] = i;
+            }
+
+            rows.arrays?.Return(table);
+        }
+    }
+
+    /// <summary>The columns whose words say which rows go together.</summary>
+    interface IFoldedKey
+    {
+        uint Hash(int row);
+
+        bool Same(int one, int other);
+
+        void Move(int to, int from);
+    }
+
+    /// <summary>The number that is added to, or the smallest or largest of which is kept, if there is one.</summary>
+    interface IFoldedValue
+    {
+        void Add(int into, int row);
+
+        void Move(int to, int from);
+    }
+
+    readonly struct OneNarrowKey(int[] column) : IFoldedKey
+    {
+        public uint Hash(int row) => CpuColumns.Hash(0, column[row]);
+
+        public bool Same(int one, int other) => column[one] == column[other];
+
+        public void Move(int to, int from) => column[to] = column[from];
+    }
+
+    readonly struct OneWideKey(long[] column) : IFoldedKey
+    {
+        public uint Hash(int row) => CpuColumns.Hash(CpuColumns.Hash(0, (int)column[row]), (int)(column[row] >> 32));
+
+        public bool Same(int one, int other) => column[one] == column[other];
+
+        public void Move(int to, int from) => column[to] = column[from];
+    }
+
+    readonly struct TwoNarrowKeys(int[] first, int[] second) : IFoldedKey
+    {
+        public uint Hash(int row) => CpuColumns.Hash(CpuColumns.Hash(0, first[row]), second[row]);
+
+        public bool Same(int one, int other) => first[one] == first[other] && second[one] == second[other];
+
+        public void Move(int to, int from) => (first[to], second[to]) = (first[from], second[from]);
+    }
+
+    readonly struct AnyKeys(Array[] columns, int keys) : IFoldedKey
+    {
+        public uint Hash(int row)
+        {
+            var hash = 0u;
+            for (var c = 0; c < keys; c++) hash = columns[c] is int[] narrow ? CpuColumns.Hash(hash, narrow[row]) : CpuColumns.Hash(CpuColumns.Hash(hash, (int)((long[])columns[c])[row]), (int)(((long[])columns[c])[row] >> 32));
+            return hash;
+        }
+
+        public bool Same(int one, int other)
+        {
+            for (var c = 0; c < keys; c++)
+                if (columns[c] is int[] narrow ? narrow[one] != narrow[other] : ((long[])columns[c])[one] != ((long[])columns[c])[other]) return false;
+            return true;
+        }
+
+        public void Move(int to, int from)
+        {
+            for (var c = 0; c < keys; c++) Array.Copy(columns[c], from, columns[c], to, 1);
+        }
+    }
+
+    readonly struct NoValue : IFoldedValue
+    {
+        public void Add(int into, int row) { }
+
+        public void Move(int to, int from) { }
+    }
+
+    readonly struct SumOfWide(long[] column) : IFoldedValue
+    {
+        public void Add(int into, int row) => column[into] = unchecked(column[into] + column[row]);
+
+        public void Move(int to, int from) => column[to] = column[from];
+    }
+
+    readonly struct LeastOfWide(long[] column) : IFoldedValue
+    {
+        public void Add(int into, int row) => column[into] = Math.Min(column[into], column[row]);
+
+        public void Move(int to, int from) => column[to] = column[from];
+    }
+
+    readonly struct MostOfWide(long[] column) : IFoldedValue
+    {
+        public void Add(int into, int row) => column[into] = Math.Max(column[into], column[row]);
+
+        public void Move(int to, int from) => column[to] = column[from];
+    }
+
+    readonly struct LeastOfNarrow(int[] column) : IFoldedValue
+    {
+        public void Add(int into, int row) => column[into] = Math.Min(column[into], column[row]);
+
+        public void Move(int to, int from) => column[to] = column[from];
+    }
+
+    readonly struct MostOfNarrow(int[] column) : IFoldedValue
+    {
+        public void Add(int into, int row) => column[into] = Math.Max(column[into], column[row]);
+
+        public void Move(int to, int from) => column[to] = column[from];
     }
 
     /// <summary>From how many rows on it is worth looking for some that are there twice, and how many there may be until the next look.</summary>
@@ -228,12 +522,24 @@ public sealed class CpuRows
             return;
         }
 
-        if (IsSet && Size >= nextLook) LeaveOut();
+        if (IsSet && Folds == 0 && Size >= nextLook) LeaveOut();
         if (Folds != 0)
         {
-            // Rows of few keys stay in the room that there is. Where more than half of it stays full, adding up is not worth it.
+            // Rows of few keys stay in the room that there is, and where more than half of it stays full there is more. Whether to go on is
+            // decided on the first stretch, and again each time the room is to grow, on the rows since the last time: of s rows of one of g
+            // keys alike about s * s / 2g meet a key that was there, so as many as s * s / All or fewer say that there are about half as many
+            // keys as the core has rows, or more. Then a table puts little together. So rows whose keys stop repeating, as those in the
+            // order of time may, cost one more growth at most. Rows whose keys begin to repeat later are not folded after all, which is what
+            // every row was before there was folding.
+            var isFirst = fed == 0;
             Fold();
-            if (Count > Size / 2) Folds = 0;
+            if (isFirst || Count > Size / 2)
+            {
+                var since = fed - decidedAt;
+                // Where a row gives many, a core is given more than it was said to be: at least as many as it has had are still to come.
+                if ((since - (Count - decidedKept)) * Math.Max(All, 2 * fed) <= since * since) EndFolding();
+                (decidedAt, decidedKept) = (fed, Count);
+            }
         }
 
         if (Count <= Size / 2 && Count <= Size - more) return;

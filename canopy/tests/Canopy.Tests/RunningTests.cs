@@ -73,6 +73,36 @@ public class RunningTests
         }
     });
 
+    /// <summary>
+    /// Rounds are recorded ahead, and those with nothing to do are quick. That must not make room in a submission for more of
+    /// the ones that have, which together would take longer than a driver allows.
+    /// </summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void Empty_rounds_make_no_submission_longer() => OnCards(devices =>
+    {
+        foreach (var device in devices.OfType<GpuDevice>())
+        {
+            var random = new Random(1);
+            const int Nodes = 5_000;
+            var input = Inputs.Graph(Nodes, Enumerable.Range(0, Nodes * 2).Select(_ => random.Next(Nodes)).Select(a => (a, Math.Min(a + random.Next(40), Nodes - 1))), 1);
+            var expected = Agreement.Run(typeof(Canopy.Examples.Coverage.Collapsed), input, Device.Scalar);
+
+            // So many rounds that most are empty, and a submission so short that the run is cut.
+            (device.FirstRounds, device.SecondsPerSubmission) = (2000, 1e-3);
+            for (var run = 0; run < 2; run++)
+            {
+                var result = Agreement.Run(typeof(Canopy.Examples.Coverage.Collapsed), input, device);
+                Agreement.Same(typeof(Canopy.Examples.Coverage.Collapsed), expected, result, device.Name);
+
+                // Of a program that nothing is known of no dispatch is taken to need less than 30 us, and later none less than 10 us,
+                // and then, when a submission may take twice as long, none less than 10 us: at most 33 and then at most 200.
+                Assert.InRange(device.MostDispatches, 1, run == 0 ? 33 : 200);
+                Assert.True(Asked(device).Submissions > 1, $"{device.Name}: {Asked(device).Submissions} submissions");
+            }
+        }
+    });
+
     /// <summary>Every row of one table with every row of another takes far more than a new program is guessed to take.</summary>
     const string Pairs = """
         [Table] public readonly partial record struct N(int X, int Same);

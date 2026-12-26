@@ -903,14 +903,14 @@ sealed class GpuRecording
         Flush();
         // A closure's facts are made in lists until there are more than so many. Then they are found as rows of bits, which begin anew from what was there before the
         // rounds. Where those do not fit, the rounds go on.
-        if (advance.Closure.Length == 0)
+        if (advance.Closure.Length == 0 || bounds.CloseAfter == int.MaxValue)
         {
             Rounds(null);
         }
         else
         {
             var (after, pending, stopped, over, resume) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
-            Add(Step.Scale, after, one, 0, bounds.CloseAfter);
+            Add(Step.Scale, after, Rows(advance.Closure[4]), Math.Min(bounds.CloseAfter, ushort.MaxValue));
             Flush();
             Rounds(items =>
             {
