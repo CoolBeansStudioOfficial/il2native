@@ -41,7 +41,7 @@ public sealed class WebGpuLibrary : IDisposable
 
         if (instance == 0) throw new InvalidOperationException($"{path} could not start WebGPU.");
 
-        const int LowPower = 1, HighPerformance = 2, Vulkan = 6, Software = 3;
+        const int LowPower = 1, HighPerformance = 2, Vulkan = 6, Discrete = 1, Software = 3;
         var known = new HashSet<(uint, uint)>();
         foreach (var preference in (int[])[HighPerformance, LowPower])
         {
@@ -51,7 +51,7 @@ public sealed class WebGpuLibrary : IDisposable
             var info = new Native.AdapterInfo();
             native.AdapterGetInfo(adapter, &info);
             if (info.AdapterType != Software && known.Add((info.VendorId, info.DeviceId)))
-                devices.Add(new(info.Device.ToString(), info.VendorId, () => new(new NativeGpu(this, native, choice)), blocks: true));
+                devices.Add(new(info.Device.ToString(), info.VendorId, info.AdapterType == Discrete, () => new(new NativeGpu(this, native, choice)), blocks: true));
             native.AdapterInfoFreeMembers(info);
             native.AdapterRelease(adapter);
         }

@@ -6,8 +6,12 @@ namespace Canopy.WebGpu;
 /// </summary>
 sealed record GpuBounds
 {
-    /// <summary>The bounds of a card. NVIDIA's PCI number is 0x10DE.</summary>
-    public static GpuBounds Usual(uint vendor) => new() { AtOnceFrom = vendor == 0x10DE ? 17 : 0 };
+    /// <summary>The bounds of a card.</summary>
+    /// <param name="isDedicated">
+    /// The adapter says that it is a card of its own, with memory of its own. Passes that move every row are cheap there, and dear where
+    /// the card shares the processor's memory. A browser does not say, so it is false there.
+    /// </param>
+    public static GpuBounds Usual(bool isDedicated) => new() { AtOnceFrom = isDedicated ? 17 : 0, SortsBucketsFrom = isDedicated ? 0 : 64 };
 
     /// <summary>How many rounds of a repeat are recorded until a run needed more.</summary>
     public int FirstRounds
@@ -21,6 +25,14 @@ sealed record GpuBounds
 
     /// <summary>From how many rows of the longest input on, as a power of two, totals are found in one pass, see <see cref="GpuRecording"/>.</summary>
     public int AtOnceFrom { get; init; }
+
+    /// <summary>
+    /// From how many rows of the longest input on, as a power of two, the rows of a join's buckets are put in order by sorting all rows, where
+    /// sorting goes by digits in one pass. On a card of its own (RTX 4070 SUPER) that is faster than putting each row in its bucket and then
+    /// each bucket in order: 10 million rows with 10 million take 16.9 ms and not 23.9. On a chip in the processor (AMD) it is slower, 39.6 ms
+    /// and not 34.3 for 1 million rows that each have one match, 62.9 and not 57.8 for four.
+    /// </summary>
+    public int SortsBucketsFrom { get; init; }
 
     /// <summary>The most words of the heap that a kernel may see through one binding, as a power of two.</summary>
     public int WindowBits
@@ -54,14 +66,14 @@ sealed record GpuBounds
 
     /// <summary>Bounds that are each the usual one, the lowest that is right, or any between it and more than the usual one.</summary>
     /// <param name="isLowest">All are the lowest.</param>
-    public static GpuBounds Chosen(Random random, bool isLowest, uint vendor)
+    public static GpuBounds Chosen(Random random, bool isLowest, bool isDedicated)
     {
-        var usual = Usual(vendor);
+        var usual = Usual(isDedicated);
         int One(int value, int lowest) =>
             isLowest ? lowest : random.Next(3) switch { 0 => value, 1 => lowest, _ => random.Next(lowest, 2 * value + 2) };
         return new()
         {
-            FirstRounds = One(usual.FirstRounds, 1), DigitsFrom = One(usual.DigitsFrom, 0), AtOnceFrom = One(17, 0),
+            FirstRounds = One(usual.FirstRounds, 1), DigitsFrom = One(usual.DigitsFrom, 0), AtOnceFrom = One(17, 0), SortsBucketsFrom = isLowest || random.Next(2) == 0 ? 0 : 64,
             WindowBits = !isLowest && random.Next(2) == 0 ? usual.WindowBits : NarrowWindow, HashRows = 1u << Math.Min(30, One(GpuHashing.LeastRows, 0)),
             RoundsBeforePeeling = One(usual.RoundsBeforePeeling, 1), RoundsBeforeShortcuts = One(usual.RoundsBeforeShortcuts, 1),
             SlotsFrom = isLowest || random.Next(3) == 0 ? 70_000 : 0,
