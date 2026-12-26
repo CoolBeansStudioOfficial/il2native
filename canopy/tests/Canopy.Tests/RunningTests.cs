@@ -133,6 +133,14 @@ public class RunningTests
             Agreement.Same(typeof(Canopy.Examples.Calls.OwnedByTree), expected, Agreement.Run(typeof(Canopy.Examples.Calls.OwnedByTree), input, device), device.Name);
     });
 
+    [Fact]
+    public void A_chip_that_shares_memory_may_cut_every_rules_kernel_and_a_card_of_its_own_only_those_of_long_inputs()
+    {
+        Assert.Equal((1, 1_395_089), GpuSession.Cutting(24, isIntegrated: false));
+        Assert.Equal((8, 108_506), GpuSession.Cutting(10, isIntegrated: true));
+        Assert.True(GpuSession.Cutting(28, isIntegrated: true).Parts > 8);
+    }
+
     /// <summary>
     /// A join of four matches a row of 10 million rows took an AMD integrated chip 1.45 s in its longest dispatch, so two such in one
     /// submission are more than Windows allows. A card of its own is taken to be some ten times as fast.
