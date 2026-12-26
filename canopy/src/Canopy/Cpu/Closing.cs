@@ -6,7 +6,8 @@ namespace Canopy.Cpu;
 /// <summary>
 /// Closures as rows of bits (Fan and others, "Scaling-Up In-Memory Datalog Processing", arXiv 1812.03975). Places that lead to each other are one node,
 /// and nodes are gone through after those that they need, so each row of bits is computed once and a link costs one operation for 64 facts at a time.
-/// Cores do not wait for each other: each has a share of the bits, and goes through all nodes by itself.
+/// A row has a bit for each place or start of the part of the links that its node is in, see the parts. Cores do not wait for each other: each has a
+/// share of the bits, or of the parts where rows are short, and goes through the nodes by itself.
 /// </summary>
 static class Closing
 {
@@ -21,6 +22,9 @@ static class Closing
 
     /// <summary>The most words of bits.</summary>
     const long MostWords = 1L << 25;
+
+    /// <summary>How many words a line of memory has. A row no longer is not divided among cores.</summary>
+    const int Line = 8;
 
     /// <summary>Which of the values of some columns there are, numbered in their order, and the number of each row's.</summary>
     static (int[] Values, int[][] Numbers) Number((int[] Values, int Rows)[] columns, int turned, Workers workers)
@@ -179,15 +183,42 @@ static class Closing
         var (startCount, placeCount) = (starts.Length, places.Length);
         if (links < (long)LinksForPlace * placeCount) return null;
         var (fromPlaces, toPlaces, movedPlaces) = (numbers[0], numbers[1], numbers[2]);
-        var (_, facts) = Parts(fromPlaces, toPlaces, links, startNumbers[0], movedPlaces, before, placeCount, startCount);
+        var (part, facts) = Parts(fromPlaces, toPlaces, links, startNumbers[0], movedPlaces, before, placeCount, startCount);
         if (facts < workers.Bounds.CloseFacts) return null;
 
-        // Rows of bits cost a word for every 64 bits of a row and every link. The rounds cost each fact.
-        var each = ((long)(isKeptFirst ? placeCount : startCount) + 63) / 64;
-        if ((double)each * (links + (isKeptFirst ? before : 0)) >= (double)workers.Bounds.ClosePrice * facts) return null;
+        // A row has a bit for each place, or each start, of its own part only. Those of a part are numbered among themselves, in the order of
+        // their values, and listed one part after another, each at the number of its part.
+        var bitCount = isKeptFirst ? placeCount : startCount;
+        var firstOfBits = isKeptFirst ? 0 : placeCount;
+        var begins = new int[part.Length + 1];
+        for (var i = 0; i < bitCount; i++) begins[part[firstOfBits + i] + 1]++;
+        for (var p = 0; p < part.Length; p++) begins[p + 1] += begins[p];
+        var (local, listed, taken) = (new int[bitCount], new int[bitCount], begins.AsSpan(0, part.Length).ToArray());
+        for (var i = 0; i < bitCount; i++)
+        {
+            var of = part[firstOfBits + i];
+            local[i] = taken[of] - begins[of];
+            listed[taken[of]++] = i;
+        }
 
-        // Each start has a row of bits at least, if not one of its own then in the node of a place, so this is told before nodes are found.
-        if (((long)(isKeptFirst ? placeCount : startCount) + 63) / 64 * (isKeptFirst ? startCount : 1) > Math.Min(MostWords, memory / 64)) return null;
+        // Where the bits are places, those of a part without starts are never read.
+        var wide = new int[part.Length];
+        for (var p = 0; p < part.Length; p++) wide[p] = (begins[p + 1] - begins[p] + 63) / 64;
+        if (isKeptFirst)
+        {
+            var started = new bool[part.Length];
+            for (var s = 0; s < startCount; s++) started[part[placeCount + s]] = true;
+            for (var p = 0; p < part.Length; p++)
+                if (!started[p])
+                    wide[p] = 0;
+        }
+
+        // Rows of bits cost their words for every link. The rounds cost each fact.
+        var cost = 0L;
+        for (var i = 0; i < links; i++) cost += wide[part[fromPlaces[i]]];
+        if (isKeptFirst)
+            for (var i = 0; i < before; i++) cost += wide[part[movedPlaces[i]]];
+        if (cost >= (double)workers.Bounds.ClosePrice * facts) return null;
 
         // Places that lead to each other are one node.
         var group = new int[placeCount];
@@ -202,11 +233,25 @@ static class Closing
         // Whoever begins with a value of the first column needs others. If that is a place, it reaches what those after it do, and itself. If it is a
         // start, that is a node of its own, which leads where its places do. Otherwise a place is reached by the starts of all before it.
         var nodes = groups + (isKeptFirst ? startCount : 0);
-        var bitCount = isKeptFirst ? placeCount : startCount;
         var items = isKeptFirst ? startCount : placeCount;
-        var words = (bitCount + 63) / 64;
         var edges = links + (isKeptFirst ? before : 0);
-        if ((long)words * nodes > Math.Min(MostWords, memory / 64) || (long)words * (nodes + edges + items) > MostWork) return null;
+        var partOf = new int[nodes];
+        for (var p = 0; p < placeCount; p++) partOf[groupOf[p]] = part[p];
+        for (var s = 0; s < nodes - groups; s++) partOf[groups + s] = part[placeCount + s];
+
+        // The rows of a part lie together.
+        var offsets = new long[part.Length + 1];
+        for (var n = 0; n < nodes; n++) offsets[partOf[n] + 1] += wide[partOf[n]];
+        for (var p = 0; p < part.Length; p++) offsets[p + 1] += offsets[p];
+        var all = offsets[part.Length];
+        if (all > Math.Min(MostWords, memory / 64) || all + cost > MostWork) return null;
+        var at = new int[nodes];
+        for (var n = 0; n < nodes; n++)
+        {
+            at[n] = (int)offsets[partOf[n]];
+            offsets[partOf[n]] += wide[partOf[n]];
+        }
+
         var (node, needed) = (new int[edges], new int[edges]);
         workers.For(links, (_, begin, end) =>
         {
@@ -232,31 +277,46 @@ static class Closing
             if (left[n] == 0) order[ready++] = n;
         }
 
-        for (var at = 0; at < ready; at++)
-            for (var u = users[order[at]]; u < users[order[at] + 1]; u++)
+        for (var next = 0; next < ready; next++)
+            for (var u = users[order[next]]; u < users[order[next] + 1]; u++)
                 if (--left[usedBy[u]] == 0)
                     order[ready++] = usedBy[u];
 
-        var bits = new ulong[(long)words * nodes];
+        var bits = new ulong[all];
         if (isKeptFirst)
-            for (var p = 0; p < placeCount; p++) bits[(long)groupOf[p] * words + p / 64] |= 1UL << p;
+            for (var p = 0; p < placeCount; p++)
+            {
+                if (wide[part[p]] != 0) bits[at[groupOf[p]] + local[p] / 64] |= 1UL << local[p];
+            }
         else
-            for (var i = 0; i < before; i++) bits[(long)groupOf[movedPlaces[i]] * words + startNumbers[0][i] / 64] |= 1UL << startNumbers[0][i];
+            for (var i = 0; i < before; i++) bits[at[groupOf[movedPlaces[i]]] + local[startNumbers[0][i]] / 64] |= 1UL << local[startNumbers[0][i]];
 
-        // A share of the words for each core. A line of memory belongs to one.
-        var shares = (int)Math.Min(workers.Count, Math.Max(1, (long)words * (nodes + edges) / workers.Bounds.CloseShare));
-        shares = Math.Min(shares, (words + 7) / 8);
+        // Rows of a line of memory or less are not divided: each part with such rows is one core's. Longer ones have a share of the words for each.
+        var shares = (int)Math.Min(workers.Count, Math.Max(1, (all + cost) / workers.Bounds.CloseShare));
+        var owner = new int[part.Length];
+        var narrow = 0;
+        for (var p = 0; p < part.Length; p++)
+            if (wide[p] is > 0 and <= Line)
+                owner[p] = narrow++ % shares;
         workers.Each(shares, share =>
         {
-            var lines = (words + 7) / 8;
-            var low = Math.Min(words, (int)((long)lines * share / shares) * 8);
-            var high = Math.Min(words, (int)((long)lines * (share + 1) / shares) * 8);
-            var length = high - low;
-            if (length == 0) return;
             foreach (var n in order)
             {
-                var own = bits.AsSpan((int)((long)n * words) + low, length);
-                for (var m = needs[n]; m < needs[n + 1]; m++) Or(own, bits.AsSpan((int)((long)members[m] * words) + low, length));
+                var of = partOf[n];
+                var (low, high) = (0, wide[of]);
+                if (high <= Line)
+                {
+                    if (owner[of] != share) continue;
+                }
+                else
+                {
+                    var lines = (high + Line - 1) / Line;
+                    (low, high) = (Math.Min(high, (int)((long)lines * share / shares) * Line), Math.Min(high, (int)((long)lines * (share + 1) / shares) * Line));
+                }
+
+                if (high == low) continue;
+                var own = bits.AsSpan(at[n] + low, high - low);
+                for (var m = needs[n]; m < needs[n + 1]; m++) Or(own, bits.AsSpan(at[members[m]] + low, high - low));
             }
         });
 
@@ -269,8 +329,9 @@ static class Closing
         {
             for (var i = begin; i < end; i++)
             {
+                var n = itemNode(i);
                 var count = 0L;
-                foreach (var word in bits.AsSpan((int)((long)itemNode(i) * words), words)) count += BitOperations.PopCount(word);
+                foreach (var word in bits.AsSpan(at[n], wide[partOf[n]])) count += BitOperations.PopCount(word);
                 counts[i] = count;
             }
         });
@@ -281,14 +342,16 @@ static class Closing
         {
             for (var i = begin; i < end; i++)
             {
-                var at = (int)counts[i];
+                var n = itemNode(i);
+                var slot = (int)counts[i];
                 var value = itemValues[i];
-                var row = bits.AsSpan((int)((long)itemNode(i) * words), words);
+                var own = begins[partOf[n]];
+                var row = bits.AsSpan(at[n], wide[partOf[n]]);
                 for (var w = 0; w < row.Length; w++)
                     for (var word = row[w]; word != 0; word &= word - 1)
                     {
-                        first[at] = value;
-                        second[at++] = bitValues[w * 64 + BitOperations.TrailingZeroCount(word)];
+                        first[slot] = value;
+                        second[slot++] = bitValues[listed[own + w * 64 + BitOperations.TrailingZeroCount(word)]];
                     }
             }
         });
