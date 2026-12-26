@@ -116,10 +116,22 @@ public class RunningTests
         {
             public static (RunStatus, long, int) Run(Device device) => With(device, null);
 
-            public static (RunStatus, long, int) With(Device device, long? memory)
+            public static (RunStatus, long, int) With(Device device, long? memory) => Of(1500, device, memory);
+
+            public static (RunStatus, long, int) Many(Device device, long memory) => Of(6000, device, memory);
+
+            public static (RunStatus, bool) Beyond(Device device, long memory)
             {
                 var input = new P.Input();
-                for (var i = 0; i < 1500; i++) input.N.Add(new(i, 0));
+                for (var i = 0; i < 6000; i++) input.N.Add(new(i, 0));
+                var result = P.Run(input, device, new RunOptions { Memory = memory });
+                return (result.Status, result.IsBeyondDevice);
+            }
+
+            static (RunStatus, long, int) Of(int rows, Device device, long? memory)
+            {
+                var input = new P.Input();
+                for (var i = 0; i < rows; i++) input.N.Add(new(i, 0));
                 var result = P.Run(input, device, new RunOptions { Memory = memory });
                 return (result.Status, result.MemoryNeeded, result.Output?.F.Count ?? 0);
             }
@@ -147,6 +159,41 @@ public class RunningTests
                 Assert.Equal(RunStatus.Done, status);
             }
         });
+    }
+
+    /// <summary>
+    /// A card that refuses memory is asked for less the next time, though its device was given up with the refusal, and what it learned
+    /// of the program stays. So a run that the card can hold is found in a few runs, and one it cannot hold is said to be beyond it.
+    /// </summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void What_a_card_refuses_is_remembered_until_the_run_fits_or_cannot()
+    {
+        var host = Build.Load(Pairs).GetType("Host")!;
+        var (run, beyond) = (host.GetMethod("Many")!, host.GetMethod("Beyond")!);
+        using var library = WebGpuLibrary.Open(Devices.LibraryPath);
+        using var cuda = CudaDriver.Open();
+        foreach (var device in (Device[])[.. library.Devices, .. cuda.Devices])
+        {
+            // What it takes where nothing is refused.
+            var (status, needed, _) = (RunStatus.NeedsMoreRoom, 0L, 0);
+            for (var runs = 0; runs < 8 && status == RunStatus.NeedsMoreRoom; runs++) (status, needed, _) = ((RunStatus, long, int))run.Invoke(null, [device, 1L << 31])!;
+            Assert.True(status == RunStatus.Done, $"{device.Name}: {status}");
+
+            foreach (var (holds, fits) in ((ulong, bool)[])[((ulong)needed * 3 / 2, true), ((ulong)needed / 2, false)])
+            {
+                using var again = WebGpuLibrary.Open(Devices.LibraryPath);
+                using var other = CudaDriver.Open();
+                var card = ((Device[])[.. again.Devices, .. other.Devices]).Single(d => d.Name == device.Name);
+                if (card is GpuDevice gpu) gpu.MostBytes = holds;
+                else ((CudaDevice)card).MostBytes = holds;
+                var isBeyond = false;
+                var count = 0;
+                for (status = RunStatus.NeedsMoreRoom; count < 10 && status == RunStatus.NeedsMoreRoom && !isBeyond; count++)
+                    (status, isBeyond) = ((RunStatus, bool))beyond.Invoke(null, [card, 1L << 31])!;
+                Assert.True(fits ? status == RunStatus.Done : isBeyond, $"{card.Name}, {holds} of {needed} bytes: {status}, beyond {isBeyond}, after {count} runs");
+            }
+        }
     }
 
     [Fact]

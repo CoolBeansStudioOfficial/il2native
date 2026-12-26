@@ -88,6 +88,17 @@ sealed unsafe class CudaSession : IDisposable
     /// <summary>The bytes that the last attempt asked the card for, and how many attempts were given to it.</summary>
     public ulong Asked { get; private set; }
 
+    /// <summary>The fewest bytes that the card has refused, as far as its device remembers.</summary>
+    public ulong Refused { get; set; } = ulong.MaxValue;
+
+    /// <summary>Takes over what a session that was given up had learned: that is about programs, not about its memory.</summary>
+    public void Take(CudaSession from)
+    {
+        foreach (var (program, value) in from.learned) learned.TryAdd(program, value);
+        foreach (var (program, value) in from.lacked) lacked.TryAdd(program, value);
+        foreach (var (program, value) in from.answered) answered.TryAdd(program, value);
+    }
+
     /// <summary>How often the last run gave work to the card, and how often it waited for the card.</summary>
     public int Submissions { get; private set; }
 
@@ -250,10 +261,11 @@ sealed unsafe class CudaSession : IDisposable
     }
 
     /// <summary>A run without room. If it needs more than the card has, it says so, and that another run would end the same way.</summary>
-    DeviceResult NoRoom(string what, ulong needed, IReadOnlyList<RuleCost> costs)
+    DeviceResult NoRoom(string what, ulong needed, IReadOnlyList<RuleCost> costs, bool isBeyond = false)
     {
-        var advice = needed > mostRoom ? " This device cannot hold the run, and another run on it would not either." : "";
-        return new(RunStatus.NeedsMoreRoom, what + advice, (long)needed, costs) { IsBeyondDevice = needed > mostRoom };
+        isBeyond |= needed > mostRoom;
+        var advice = isBeyond ? " This device cannot hold the run, and another run on it would not either." : "";
+        return new(RunStatus.NeedsMoreRoom, what + advice, (long)needed, costs) { IsBeyondDevice = isBeyond };
     }
 
     /// <summary>Memory of the host that kernels can write, and that the host reads at once.</summary>
@@ -472,6 +484,14 @@ sealed unsafe class CudaSession : IDisposable
         var room = Math.Min(allowed, lacked.TryGetValue(program, out var lack)
             ? Math.Max(AfterLack, 2 * Math.Max(lack.Had, lack.Needed))
             : Math.Max((ulong)LeastRoom, (ulong)(used * learned.GetValueOrDefault(program, FirstGuess))));
+        if (Refused != ulong.MaxValue)
+        {
+            var before = lacked.GetValueOrDefault(program);
+            if (Refusals.MostToAsk((long)Refused, (long)before.Had, (long)Math.Max(before.Needed, used)) is not { } most)
+                return NoRoom($"The card refused {Refused} bytes, and a run of {before.Had} had too few.", Math.Max(before.Needed, used), [], isBeyond: true);
+            room = Math.Min(room, (ulong)most);
+        }
+
         if (used > room) return NoRoom($"The input alone needs {used} bytes.", used, []);
         var prepared = Prepare(program, options.Capture, (uint)rows.DefaultIfEmpty(0).Max() >= bounds.HashRows, bounds);
         var recording = prepared.Recording;
