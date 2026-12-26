@@ -27,20 +27,19 @@ sealed partial class Divider
     {
         // Rules say which repeats are closures.
         if (!divided!.Closures.TryGetValue((step.Partition, now), out var closure)) return [];
-        var rule = step.Rules.First(r => r.Owner == closure.Rule.Index).Rule;
         var route = RouteOf(step.Partition, divided.Sides[(closure.Join.Index, closure.Side)]);
         var (from, to) = (Column(), Column());
         var rows = route.From;
-        Apply(rows, [from, to], w =>
-        {
-            // What the names stand for that the rule gives after the join.
-            for (var above = rule.Rows; above is Let let; above = let.Input) w.DefineLater(let.Variable.Id, let.Value);
-            foreach (var define in route.Defines) define(w);
-            w.Store([from], w.Evaluate((Expr)divided.Parts[closure.From.Index]));
-            w.Store([to], w.Evaluate((Expr)divided.Parts[closure.To.Index]));
-        });
+
+        // Rules say the body, which stores into these two.
+        named[closure.Body with { As = Parameter.ApplyWrites, Part = 1 }] = from;
+        named[closure.Body with { As = Parameter.ApplyWrites, Part = 2 }] = to;
+        Apply(rows, [from, to], w => Tell(w, step.Partition, divided.Tells[(step.Partition, closure.Body)]));
         var (found, columns) = (Count(), new[] { Column(), Column() });
         closed[table.Name] = (found, columns);
+
+        // What rules say of it to the kernel of a flow is called by these.
+        foreach (var (number, i) in ((int[])[found, .. columns]).Index()) named[closure.Body with { As = Parameter.CloseClosure, Part = i + 1 }] = number;
         return [closure.Kept, 1 - closure.Kept, candidates[closure.Kept], candidates[1 - closure.Kept], rows.Rows, from, to, closure.IsKeptSigned ? 1 : 0, closure.IsMovedSigned ? 1 : 0, found, .. columns];
     }
 

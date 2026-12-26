@@ -45,7 +45,7 @@ namespace Canopy.Compiler.Rules;
 /// <param name="To">Where it leads: what the rule gives for the other column.</param>
 /// <param name="IsKeptSigned">Whether a column's number has a sign, which is turned so that its order is that of the number without one.</param>
 [Fact(Combine.Only)] public readonly partial record struct Closure(
-    Ref<Partition> In, int Step, int Kept, int Side, Ref<Owner> Rule, Ref<Node> Join, Ref<Node> From, Ref<Node> To, bool IsKeptSigned, bool IsMovedSigned, ClosureAt At);
+    Ref<Partition> In, int Step, int Kept, int Side, Ref<Owner> Rule, Ref<Node> Join, Ref<Node> From, Ref<Node> To, bool IsKeptSigned, bool IsMovedSigned, ClosureAt At, Label Body);
 
 /// <summary>Where a closure is found: before the loop of its repeat, or inside the kernel that does its parts.</summary>
 public enum ClosureAt { BeforeLoop, InFlow }
@@ -194,5 +194,5 @@ public static class Closing
         from keptField in one.Fact.Columns.At(kept.Place)
         from movedField in one.Fact.Columns.At(moved.Place)
         select new Closure(one.In, one.Step, kept.Place, s, one.Rule, one.Join, linkKey.Part, moved.Part, IsSigned(keptField.Type), IsSigned(movedField.Type),
-            one.In.Target == Target.Cpu ? ClosureAt.BeforeLoop : ClosureAt.InFlow);
+            one.In.Target == Target.Cpu ? ClosureAt.BeforeLoop : ClosureAt.InFlow, new Label(Parameter.ApplyKernel, -(1 << 29) + one.Step, 0));
 }
