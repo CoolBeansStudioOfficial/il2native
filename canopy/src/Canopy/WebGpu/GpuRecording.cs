@@ -1992,6 +1992,7 @@ sealed class GpuRecording
                 Run(GpuCommands.ClearSaid, said.Words, [said.Words]);
                 Run(null, rows, [said.Total], emplace.Kernel + 1, group: GpuCommands.RowsAtOnce, isSaying: true);
                 yield return default;
+                finished.Add(said.Total);
                 Add(Step.Read, Rows(emplace.Made), said.Total, Rows(Schedule.One));
                 break;
             }
