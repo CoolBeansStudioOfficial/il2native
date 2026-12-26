@@ -96,7 +96,16 @@ sealed class SymbolTables
 
     public int InsideOf(int number) => numbers[About(found[number])!];
 
+    /// <summary>The same, or nothing if the type is about no other.</summary>
+    public int? InsideOrNone(int number) => About(found[number]) is { } inside ? numbers[inside] : null;
+
     public IEnumerable<IPropertySymbol> ColumnsOf(int number) => columns[number];
+
+    /// <summary>The number of the type of a column.</summary>
+    public int TypeOf(IPropertySymbol column) => numbers[column.Type];
+
+    /// <summary>The type that has a column.</summary>
+    public int OwnerOf(int column) => numbered[column].Of;
 
     public Location? PlaceOfColumn(int number) => numbered[number].Property.Place() ?? found[numbered[number].Of].Place();
 

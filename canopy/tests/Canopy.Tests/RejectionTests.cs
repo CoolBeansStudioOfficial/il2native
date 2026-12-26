@@ -121,6 +121,20 @@ public class RejectionTests
         Assert.Single(errors, e => e.Id == "CANOPY014");
     }
 
+    /// <summary>What a library declares has no source here, so that a column cannot have such a type is said at the column.</summary>
+    [Theory]
+    [InlineData("[Table] public readonly partial record struct T(int X, Write Said);")]
+    [InlineData("[Table] public readonly partial record struct T(int X, Write? Said);")]
+    [InlineData("public readonly record struct Pair(int A, Write Said); [Table] public readonly partial record struct T(Pair X);")]
+    public void Types_of_libraries_are_refused_where_they_are_used(string source)
+    {
+        var errors = Build.Compile(Tables + source).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToList();
+        var all = string.Join(" | ", errors);
+        Assert.True(errors.Count > 0, "Nothing is refused.");
+        Assert.All(errors, e => Assert.True(e.Location.IsInSource, all));
+        Assert.True(errors.Any(e => e.Location.SourceTree!.GetText().ToString(e.Location.SourceSpan).Contains("Said")), all);
+    }
+
     /// <summary>A rule that uses a table that is declared wrong has that declaration as its cause.</summary>
     [Fact]
     public void A_wrong_table_is_the_cause_of_a_rule_that_uses_it()

@@ -116,7 +116,8 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         var found = symbolTables.Found;
 
-        var said = new Dictionary<int, (DiagnosticDescriptor, string)>();
+        var said = new Dictionary<int, (DiagnosticDescriptor Problem, string Message)>();
+        var elsewhere = new HashSet<int>();
         foreach (var (fault, problem, message) in Messages(output.FirstFault, output.FaultNumber, output.FaultSize, output.Messages))
         {
             if (fault.Site == FaultSite.Type)
@@ -131,12 +132,42 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
                 FaultSite.Mark => found[fault.At].Attribute("FactAttribute")!.Location(),
                 _ => found[fault.At].Place(),
             };
-            Report(Diagnostic.Create(problem, place ?? Location.None, message));
+
+            // What a compiled library declares has no place that a reader could look at. It is said where the type is used.
+            if (place is not { IsInSource: true })
+            {
+                var of = fault.Site == FaultSite.Column ? symbolTables.OwnerOf(fault.At) : fault.At;
+                said.TryAdd(of, (problem, message));
+                elsewhere.Add(of);
+                continue;
+            }
+
+            Report(Diagnostic.Create(problem, place, message));
         }
 
         var standings = output.SymbolUse.ToDictionary(m => m.Symbol.Index, m => m.Use);
         var unfit = output.IsUnusable.Select(u => u.Symbol.Index).ToHashSet();
         var used = output.IsUsedSymbol.Select(u => u.Symbol.Index).Order().ToList();
+        for (var more = elsewhere.Count > 0; more;)
+        {
+            more = false;
+            foreach (var at in used.Where(u => !elsewhere.Contains(u)))
+            {
+                if (symbolTables.InsideOrNone(at) is { } inside && elsewhere.Contains(inside))
+                {
+                    if (said.TryGetValue(inside, out var its)) said.TryAdd(at, its);
+                    more |= elsewhere.Add(at);
+                }
+
+                foreach (var column in symbolTables.ColumnsOf(at).Where(c => elsewhere.Contains(symbolTables.TypeOf(c))).ToList())
+                {
+                    if (said.TryGetValue(symbolTables.TypeOf(column), out var its) && column.Place() is { IsInSource: true } where) Report(Diagnostic.Create(its.Problem, where, its.Message));
+                    more |= elsewhere.Add(at);
+                }
+            }
+        }
+
+        unfit.UnionWith(elsewhere);
         foreach (var at in used)
             if (!judged.TryGetValue(found[at], out var known) || (!known.IsAsked && symbolTables.IsAsked(at)))
                 judged[found[at]] = new(unfit.Contains(at) ? null : PlanOf(at), said.TryGetValue(at, out var fault) ? fault : null, symbolTables.IsAsked(at));
