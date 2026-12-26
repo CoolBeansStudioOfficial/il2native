@@ -189,13 +189,16 @@ static class Closing
         var bitCount = isKeptFirst ? placeCount : startCount;
         var firstOfBits = isKeptFirst ? 0 : placeCount;
         var (begins, spotOfBit) = isKeptFirst ? (placeBegins, placeSpot) : (startBegins, startSpot);
-        var (local, listed) = (new int[bitCount], new int[bitCount]);
+
+        // What each bit stands for lies in the order of the bits, so that a fact is written with one look.
+        var bitValues = isKeptFirst ? places : starts;
+        var (local, laid) = (new int[bitCount], new int[bitCount]);
         workers.For(bitCount, (_, begin, end) =>
         {
             for (var i = begin; i < end; i++)
             {
                 local[i] = spotOfBit[i] - begins[part[firstOfBits + i]];
-                listed[spotOfBit[i]] = i;
+                laid[spotOfBit[i]] = bitValues[i];
             }
         });
 
@@ -312,7 +315,6 @@ static class Closing
 
         // The facts of each item, and where they go.
         var itemValues = isKeptFirst ? starts : places;
-        var bitValues = isKeptFirst ? places : starts;
         var total = Workers.Accumulate(counts);
         if (total > Array.MaxLength || total * 8 > memory) return null;
         var (first, second) = (new int[total], new int[total]);
@@ -324,15 +326,11 @@ static class Closing
                 var to_ = (int)counts[i];
                 var until = i + 1 < items ? (int)counts[i + 1] : (int)total;
                 if (to_ == until) continue;
-                var value = itemValues[i];
-                var own = begins[of];
+                first.AsSpan(to_, until - to_).Fill(itemValues[i]);
+                var values = laid.AsSpan(begins[of], begins[of + 1] - begins[of]);
                 var row = bits.AsSpan(itemRows[i], wide[of]);
                 for (var w = 0; w < row.Length; w++)
-                    for (var word = row[w]; word != 0; word &= word - 1)
-                    {
-                        first[to_] = value;
-                        second[to_++] = bitValues[listed[own + w * 64 + BitOperations.TrailingZeroCount(word)]];
-                    }
+                    for (var word = row[w]; word != 0; word &= word - 1) second[to_++] = values[w * 64 + BitOperations.TrailingZeroCount(word)];
             }
         });
         return (first, second);
