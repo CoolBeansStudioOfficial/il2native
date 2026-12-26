@@ -14,6 +14,11 @@ static class CudaCode
     // Columns. The state says where each begins, and how many bytes it has.
 
     /// <summary>Of how many columns a thread keeps the places in registers. There are not enough for very many, and reading again where one is takes less than putting that aside.</summary>
+    /// <remarks>
+    /// Measured at 7e72006d5: of the examples, the front end and the compiler's own rules only one kernel of Numbers.Calculate, of 79
+    /// columns, changes with 4 times as many. On a GeForce RTX 5070 Laptop GPU its run of a million rows takes 62 to 73 ms either way
+    /// (three turns of 40 runs each), so no difference is seen.
+    /// </remarks>
     const int MostKept = 40;
 
     static bool AreKept(Ref<Filled> place) => place.Kernel.Whole.NameCount <= MostKept;

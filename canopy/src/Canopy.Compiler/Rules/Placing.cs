@@ -365,6 +365,11 @@ public static class Placing
 static class Weighting
 {
     /// <summary>The most operations that are done in vain rather than to choose. A wrong guess of a processor costs as much as about fifteen.</summary>
+    /// <remarks>
+    /// Measured at 7e72006d5: 4 or 8 turn more branches of the CPU code of the compiler's own rules into choices, and 2 fewer. Three
+    /// such pieces of C#, timed by themselves, take 1 to 2 times as long as choices as they do as branches, so more than 3 is not
+    /// better. Whether less than 3 is better for a whole kernel is not measured.
+    /// </remarks>
     const int Most = 3;
 
     static bool IsAtHand(QuantityKind kind) => kind is QuantityKind.Const or QuantityKind.Named or QuantityKind.Result or QuantityKind.Row or QuantityKind.Member or QuantityKind.Walked or QuantityKind.None;
