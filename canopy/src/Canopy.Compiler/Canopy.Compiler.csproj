@@ -9,8 +9,8 @@
     <!-- Its own rules run inside the C# compiler, on one core. -->
     <CanopyCards>false</CanopyCards>
     <!-- Dividing rules has more to write than a pipeline is given unless a project says more. -->
-    <CanopyMostKernels>5000</CanopyMostKernels>
-    <CanopyMostKernelSize>24000000</CanopyMostKernelSize>
+    <CanopyMostKernels>5400</CanopyMostKernels>
+    <CanopyMostKernelSize>26000000</CanopyMostKernelSize>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Canopy/Canopy.csproj" />
