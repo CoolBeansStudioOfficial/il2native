@@ -391,7 +391,7 @@ sealed class GpuRecording
         for (var part = 0; part < words.Count; part++)
         {
             var (differs, isMore, next) = (NewCount(), NewCount(), NewCount());
-            var (spineWords, four) = (NewCount(), NewCount());
+            var spineWords = NewCount();
             if (!isColumn)
             {
                 Run(GpuCommands.SortKey, active, [active, order, keys, difference, part, ranges, .. list], group: GpuCommands.RowsInRun);
@@ -406,11 +406,10 @@ sealed class GpuRecording
                 // How many keys have each digit is the same however they are ordered, so it is counted once for all four passes.
                 var all = NewCount();
                 Add(Step.Scale, all, Rows(Schedule.One), 1024);
-                Add(Step.Scale, four, Rows(Schedule.One), 4);
-                Run(GpuCommands.Fill, all, [all, counts_, 0]);
+                Run(GpuCommands.ClearSaid, all, [all]);
                 // Of keys made before, only the digits that differ are counted, since there is no pass over the others.
-                Run(GpuCommands.SweepCount, active, [active, isColumn ? words[0] : keys, counts_, differs, isColumn ? 1 : 0, ranges], group: digits.Rows);
-                Run(GpuCommands.SweepStarts, four, [four, counts_, difference, isColumn ? 1 : 0, active], group: 1);
+                Run(GpuCommands.SweepCount, active, [active, isColumn ? words[0] : keys, differs, isColumn ? 1 : 0, ranges], group: digits.Rows);
+                Run(GpuCommands.SweepStarts, Rows(Schedule.One), [Rows(Schedule.One), counts_, difference, isColumn ? 1 : 0, active], group: 4);
             }
 
             if (isColumn)
