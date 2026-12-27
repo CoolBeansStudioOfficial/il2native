@@ -48,6 +48,7 @@ static class Roles
         Role.Library => ("", "text, shared", ""),
         Role.Counted => ("number script, number by", "", ""),
         Role.Bounded => ("sized column", "", ""),
+        Role.Delayed => ("sized column, number by", "", ""),
         Role.Grown => ("sized slots_of, column index, sized ready, column first, column count_of, column follower", "one, two, depth, deepest", "keyed, hashed, placed, paired, listed, nested, awaited"),
         Role.Index => ("column next, sized heads", "hash", ""),
         Role.Word or Role.Other => ("column column, number register", "", ""),
@@ -94,7 +95,7 @@ static class Roles
     public static int ColumnsOf(Role role) => columns[(int)role];
 
     /// <summary>Whether fillers of a role have a kind.</summary>
-    public static bool HasKind(Role role) => role is Role.State or Role.Given or Role.Parameter or Role.Result or Role.Cleared or Role.Kept or Role.Total or Role.Register or Role.Held;
+    public static bool HasKind(Role role) => role is Role.State or Role.Given or Role.Parameter or Role.Result or Role.Cleared or Role.Kept or Role.Delayed or Role.Total or Role.Register or Role.Held;
 
     /// <summary>Whether something of a role can have a trait. What is so of its kind, and whether it is the first, can be so of all that kernels have, and any kernel can be atomic.</summary>
     public static bool MayBe(Role role, string trait) => trait == "first" ? role >= Role.Body : trait == "atomic" ? role is > Role.None and < Role.Body : trait is "truth" or "wide" ? HasKind(role) : Split(Of(role).Traits).Contains(trait);

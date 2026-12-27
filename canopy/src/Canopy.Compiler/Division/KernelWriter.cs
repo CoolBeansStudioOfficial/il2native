@@ -698,9 +698,23 @@ sealed class KernelWriter
     /// </summary>
     public ISet<int>? Bounded { get; set; }
 
+    /// <summary>If there is such, what would be stored waits in registers instead. It gets the columns, in their order, and the places.</summary>
+    public IList<(int Column, Leaf Place)>? Delayed { get; set; }
+
     /// <summary>Stores a row of columns at a place.</summary>
     public void StoreAt(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values, Leaf place)
     {
+        if (Delayed is { } delayed)
+        {
+            foreach (var (column, value) in columns.Zip(values))
+            {
+                Do(Act.KeepMade, value.Kind, x: delayed.Count, y: recorder.IsWide(column) ? 1 : 0, operands: Of(value));
+                delayed.Add((column, place));
+            }
+
+            return;
+        }
+
         if (Bounded is null || columns.Count == 0)
         {
             StoreAll();
