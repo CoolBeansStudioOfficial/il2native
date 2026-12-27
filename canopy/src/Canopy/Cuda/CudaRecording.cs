@@ -201,6 +201,9 @@ sealed class CudaRecording
     /// <summary>What is added to the preparation once everything else is in it, and to the one after it before anything else.</summary>
     readonly List<Action> lastSteps = [], nextSteps = [];
 
+    /// <summary>Whether what these steps leave in use counts as needed without a step that says so.</summary>
+    bool isCounted;
+
     /// <summary>
     /// Gives columns that have at most one entry for each row, or a few, as much of what is free as they could need, and says for how many rows that
     /// is. As soon as a kernel has found how many each has, the next preparation takes back the rest before anyone else gets a place. Only then what
@@ -209,10 +212,8 @@ sealed class CudaRecording
     void PlaceForNow(IReadOnlyList<FoldResult> results, int rows, int room)
     {
         // One result gets all that is free, so that there is nothing to do again if that is too little: the run lacks room.
-        var (free, bytes, isOnly) = (NewCount(), Math.Max(1, results.Sum(r => r.Scale * r.Columns.Sum(SizeOf))), results.Count == 1);
-        if (isOnly) Add(Step.GapFor, free, rows, bytes);
-        else Add(Step.Gap, free);
-        Add(Step.RoomFor, room, free, bytes, rows);
+        var (bytes, isOnly) = (Math.Max(1, results.Sum(r => r.Scale * r.Columns.Sum(SizeOf))), results.Count == 1);
+        Add(Step.RoomFor, room, rows, bytes, isOnly ? 1 : 0);
         foreach (var result in results)
         {
             var entries = result.Scale == 1 ? room : Scaled(room, result.Scale);
@@ -221,9 +222,16 @@ sealed class CudaRecording
             // If they had room, a little more than they need stays, so that no column is without any. Otherwise nothing does, so that they all find room again.
             nextSteps.Add(() =>
             {
+                if (isOnly && result.Columns.Length > 0)
+                {
+                    var found = result.Scale == 1 ? Rows(result.Rows) : Scaled(Rows(result.Rows), result.Scale);
+                    foreach (var (i, column) in result.Columns.Index()) Add(Step.TrimToFit, Slot(column), found, SizeOf(column), bytes / result.Scale, isCounted && i == result.Columns.Length - 1 ? 1 : 0);
+                    return;
+                }
+
+                isCounted = false;
                 var kept = NewCount();
-                if (isOnly) Add(Step.MustFit, Rows(result.Rows), room, bytes);
-                Add(Step.Kept, kept, Rows(result.Rows), room, isOnly ? 0 : 16);
+                Add(Step.Kept, kept, Rows(result.Rows), room, 16);
                 var made = result.Scale == 1 ? kept : Scaled(kept, result.Scale);
                 foreach (var column in result.Columns) TrimColumn(column, made);
             });
@@ -303,9 +311,11 @@ sealed class CudaRecording
         waiting.Clear();
         if (nextSteps.Count > 0)
         {
+            // If there is only one, its last step makes what is in use then count as needed.
+            isCounted = nextSteps.Count == 1;
             foreach (var add in nextSteps) add();
             nextSteps.Clear();
-            Add(Step.Count, 0);
+            if (!isCounted) Add(Step.Count, 0);
         }
 
         ReleaseFinished();
