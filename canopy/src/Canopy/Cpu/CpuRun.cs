@@ -1060,6 +1060,13 @@ partial class CpuRun
             foreach (var column in result.Columns) New(column, counts[result.Every]);
         }
 
+        // Where nothing is carried and every row has every result, there is nothing to put together.
+        if (along.Measure < 0 && along.Class < 0 && along.Totals == 0 && along.States is [[]] && along.Results.All(r => r.Every >= 0 && r.Bytes < 0))
+        {
+            dividing.For(rows, (_, from, to) => Run(kernel, from, to, null!));
+            return;
+        }
+
         // What a part makes before the state is known whatever came before it, and what it makes from there on. Without totals nothing of
         // the second depends on the parts before, so it is made as soon as the state is known, and no row is gone over twice from there on. Where nothing
         // is carried there is only the first.
@@ -1067,12 +1074,13 @@ partial class CpuRun
         var made = new CpuRows[halves * parts];
         var known = new int[parts];
         for (var part = 0; part < parts; part++) known[part] = Workers.FirstOf(part + 1, parts, rows);
+        var writes = along.Results.Any(r => r.Bytes >= 0);
         CpuRows Some(long[] carried, bool isEmpty = false) => new("")
         {
             Carried = carried,
             IsShared = parts > 1,
             Results = [.. along.Results.Select((r, i) => r.Bytes < 0 && r.Every < 0 ? Room(r, i, isEmpty) : null!)],
-            Written = [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())],
+            Written = writes ? [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())] : [],
         };
         // Rows that are only added up keep a few of each key in a small table, as those of Produce do.
         var seen = new SeenTogether?[along.Results.Length];
