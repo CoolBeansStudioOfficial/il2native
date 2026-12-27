@@ -965,6 +965,21 @@ public sealed class CpuColumns
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool HasBit(int[] bits, int row) => (uint)(row >> 5) < (uint)bits.Length && (Volatile.Read(ref bits[row >> 5]) >> row & 1) != 0;
 
+    /// <summary>How a row is marked as solved: with its state and two if that fits into a byte, and else with one.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte MarkOf(bool state) => state ? (byte)3 : (byte)2;
+
+    /// <inheritdoc cref="MarkOf(bool)"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte MarkOf(long state) => (ulong)state < 254 ? (byte)(state + 2) : (byte)1;
+
+    /// <inheritdoc cref="MarkOf(bool)"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte MarkOf(ulong state) => state < 254 ? (byte)(state + 2) : (byte)1;
+
+    /// <inheritdoc cref="MarkOf(bool)"/>
+    public static byte MarkOf(double state) => 1;
+
     /// <summary>
     /// A value of a row that may not exist, because rules may compute what they later drop. Such a value is zero.
     /// </summary>

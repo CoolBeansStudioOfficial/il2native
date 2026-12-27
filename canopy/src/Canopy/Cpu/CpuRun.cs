@@ -981,7 +981,9 @@ partial class CpuRun
         var kernel = program.Cpu[rise.Kernel];
         workers.For(rows, (_, from, to) => Array.Fill(words, rise.Start, from, to - from));
         counts[rise.Loops] = 0;
-        if (workers.PartsOf(rows) == 1 && DirectionOf(rise.Link, rows) is var direction and not 0)
+
+        // One core that goes over the rows in order needs one look for each. Several that climb need more of them, and have to agree on every parent.
+        if (DirectionOf(rise.Link, rows) is var direction and not 0)
         {
             kernel(columns, 0, rows, new("") { Direction = direction });
             return;

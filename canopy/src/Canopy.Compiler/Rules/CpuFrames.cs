@@ -312,7 +312,8 @@ static class CpuFrames
                     {
                         var above = start;
                         var length = 0;
-                        while (above >= 0 && global::System.Threading.Volatile.Read(ref §done§[above]) == 0)
+                        byte mark = 0;
+                        while (above >= 0 && (mark = global::System.Threading.Volatile.Read(ref §done§[above])) == 0)
                         {
                             if (length == path.Length)
                             {
@@ -329,8 +330,10 @@ static class CpuFrames
                         }
 
                         if (length == 0) continue;
+
+                        // A small state is in the mark, so that the row above is not looked up in another column as well.
                         §for state§
-                        var s§state§ = above < 0 ? §first§ : §unless truth§(§kind§)§end§§known§[above]§if truth§ != 0§end§;
+                        var s§state§ = above < 0 ? §first§ : §if first§mark > 1 ? §unless truth§(§kind§)§end§(mark - 2)§if truth§ != 0§end§ : §end§§unless truth§(§kind§)§end§§known§[above]§if truth§ != 0§end§;
                         §end§
                         while (length > 0)
                         {
@@ -339,7 +342,7 @@ static class CpuFrames
                             §for state§
                             s§state§ = §next§;
                             §end§
-                            global::System.Threading.Volatile.Write(ref §done§[i], 1);
+                            global::System.Threading.Volatile.Write(ref §done§[i], §for state§§if first§global::Canopy.Cpu.CpuColumns.MarkOf(s§state§)§end§§end§);
                         }
                     }
         """ + End;
