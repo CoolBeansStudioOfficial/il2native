@@ -97,6 +97,7 @@ sealed class BestTogether
         uint now;
         long added;
         int samples, taken;
+        bool isSampled;
 
         /// <summary>How many links it has looked at.</summary>
         public int Looked { get; set; }
@@ -119,11 +120,20 @@ sealed class BestTogether
             Add((ulong)key << 32 | (all.firsts[fact] + (uint)row));
         }
 
-        /// <summary>Counts what one link added to a key, and after enough of them makes the levels as wide as that.</summary>
+        /// <summary>Counts what one link added to a key.</summary>
         void Sample(uint step)
         {
             added += step;
-            if (++samples < Samples) return;
+            samples++;
+        }
+
+        /// <summary>
+        /// Makes the levels as wide as the sample says. That is once all links of a place have been gone along, or a place with very many, which are most of
+        /// what is found first, would count as one with none.
+        /// </summary>
+        void Widen()
+        {
+            isSampled = true;
             var degree = Math.Max(1, (double)Looked / Math.Max(1, taken));
             var width = (int)Math.Round(Math.Log2(Math.Max(1, 2.0 * added / Samples / degree)));
             while (shift < width) Coarsen();
@@ -230,6 +240,7 @@ sealed class BestTogether
         /// <summary>Takes the next place to go on with, and waits for others as long as one of them may still find something.</summary>
         public bool Take(out int fact, out int row)
         {
+            if (!isSampled && samples == Samples) Widen();
             while (true)
             {
                 if (lowest < first && (active.Count > 0 || Volatile.Read(ref advertised) != long.MaxValue)) Better();
