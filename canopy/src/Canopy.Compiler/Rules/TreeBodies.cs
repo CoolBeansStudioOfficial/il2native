@@ -627,9 +627,7 @@ static class TreeLines
     static SaidLine FreeDeep(Ref<TreeBody> t, int i) => i switch
     {
         0 => Say.Rows(Climbing.CountOf(Climbing.TableOf(t.Tree))),
-        1 => Say.Op(BinaryKind.Divide, 0, Say.Number(Tree.Walkers)),
-        2 => Say.Op(BinaryKind.Multiply, Here, 1),
-        3 => Say.Less(Here, Say.Number(Tree.Walkers)),
+        2 => Say.Op(BinaryKind.Multiply, Here, Say.Number(Tree.Apart)),
         4 => Say.Vary(2),
         5 => Say.Vary(Zero),
         6 => Say.Loop(),
@@ -638,8 +636,7 @@ static class TreeLines
         9 => Say.IsRow(7),
         10 => Say.Less(8, Say.Number(Tree.Walk)),
         11 => Say.And(9, 10),
-        12 => Say.And(11, 3),
-        13 => Say.While(12),
+        13 => Say.While(11),
         14 => Say.GetOrNothing(Link(t), 7),
         15 => Say.Set(4, 14),
         16 => Say.Add(8, One),
@@ -647,11 +644,10 @@ static class TreeLines
         18 => Say.End(),
         19 => Say.Look(4),
         20 => Say.IsRow(19),
-        21 => Say.And(3, 20),
         // Or whether a parent may have more children than can be counted.
         22 => Say.Op(BinaryKind.ShiftRightUnsigned, 0, Say.Number(31 - BitsBefore(t))),
         23 => Say.Differ(22, Zero),
-        24 => Say.Op(BinaryKind.Or, 21, 23),
+        24 => Say.Op(BinaryKind.Or, 20, 23),
         25 => Say.Give(24),
         _ => Say.Nothing(),
     };
@@ -666,9 +662,9 @@ static class TreeLines
         5 => Say.When(4),
         6 => ToComeAt(t, 3),
         7 => Say.Gain(CellsOf(t), 6, Say.Number(2 * HasAny(t)), false),
-        8 => Say.See(CellsOf(t), 6),
-        9 => Say.And(8, Say.Number(HasAny(t))),
-        10 => Say.AreSame(9, Zero),
+        // What the addition gives says who came first.
+        8 => ToCome(t, 7),
+        10 => Say.AreSame(8, Zero),
         11 => Say.When(10),
         12 => Say.Unite(CellsOf(t), 6, Say.Number(HasAny(t))),
         13 => Say.End(),
