@@ -18,6 +18,9 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
 {
     const int Line = 8;
 
+    /// <summary>Up to so many are put in order by hand, which takes less than a call that does it.</summary>
+    const int Inserted = 8;
+
     /// <summary>How many words of 64 bits a row of bits has. They are whole lines.</summary>
     readonly int words = (int)((lasts + 511) / 512 * Line);
 
@@ -138,8 +141,16 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
                 var n = 0;
                 for (var i = firstStarts[f]; i < firstStarts[f + 1]; i++)
                     for (var j = lastStarts[middles[i]]; j < lastStarts[middles[i] + 1]; j++) found[n++] = ends[j];
-                MemoryMarshal.Cast<int, uint>(found.AsSpan(0, n)).Sort();
-                Room(n);
+                if (n > Inserted) MemoryMarshal.Cast<int, uint>(found.AsSpan(0, n)).Sort();
+                else
+                    for (var i = 1; i < n; i++)
+                    {
+                        var (one, at) = (found[i], i);
+                        for (; at > 0 && (uint)found[at - 1] > (uint)one; at--) found[at] = found[at - 1];
+                        found[at] = one;
+                    }
+
+                if (count > made.Size - n) Room(n);
                 for (var i = 0; i < n; i++)
                 {
                     (firstColumn[count], lastColumn[count]) = (first, (int)((uint)found[i] + leastLast));
