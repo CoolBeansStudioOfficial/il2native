@@ -1069,8 +1069,8 @@ static class GpuCommands
             let own = 4u + 256u * tile + member;
             atomicMax(&spine[own], select(one_tile, all_before, tile == 0u) | total);
 
-            // Each key's place in the tile's new order, and the keys there. That comes before looking at what the tiles before this one say, so that
-            // they have the time to say it.
+            // Each key's place in the tile's new order, the keys there, and what goes with them. All that comes before looking at what the tiles before
+            // this one say, so that they have the time to say it: 10 million keys take 1.49 ms on an RTX 4070 SUPER, and 1.65 the other way around.
             workgroupBarrier();
             var places: array<u32, 16>;
             for (var i = 0u; i < 16u; i++) {
@@ -1080,6 +1080,13 @@ static class GpuCommands
             workgroupBarrier();
             for (var i = 0u; i < 16u; i++) {
                 if (first + i * lanes < rows) { atomicStore(&shared_[places[i]], keys[i]); }
+            }
+            let orderAt = at(select(2u, 5u, is_odd));
+            var values: array<u32, 16>;
+            for (var i = 0u; i < 16u; i++) {
+                let row = first + i * lanes;
+                values[i] = row;
+                if (!isFirst && row < rows) { values[i] = heap[orderAt + row]; }
             }
 
             var before = 0u;
@@ -1119,7 +1126,6 @@ static class GpuCommands
             workgroupBarrier();
 
             // The keys go from there to where they go in all.
-            let orderAt = at(select(2u, 5u, is_odd));
             let newKeysAt = at(select(4u, 1u, is_odd));
             let newOrderAt = at(select(5u, 2u, is_odd));
             let present = min(4096u, rows - tile * 4096u);
@@ -1133,12 +1139,7 @@ static class GpuCommands
             }
             workgroupBarrier();
             for (var i = 0u; i < 16u; i++) {
-                let row = first + i * lanes;
-                if (row < rows) {
-                    var value = row;
-                    if (!isFirst) { value = heap[orderAt + row]; }
-                    atomicStore(&shared_[places[i]], value);
-                }
+                if (first + i * lanes < rows) { atomicStore(&shared_[places[i]], values[i]); }
             }
             workgroupBarrier();
             for (var i = 0u; i < 16u; i++) {
