@@ -474,18 +474,27 @@ sealed class CudaRecording
             return;
         }
 
-        Repeat(loop.Limit, () =>
+        // Going round costs the card about as much as a few small kernels. So each time it does several rounds, and those after the last one have
+        // nothing to do, which one preparation finds out for all of them. Beside many commands that is little, and all of them would be there several times.
+        const int Few = 8;
+        var times = Math.Max(1, bounds.RoundsAtOnce * Few / Math.Max(Few, loop.Body.Length));
+        if (loop.Limit > 0) times = Math.Min(times, loop.Limit);
+        Repeat((loop.Limit + times - 1) / times, () =>
         {
-            var levels = Levels.Of(loop.Body);
-            var ends = new Liveness(loop, [.. levels.SelectMany(l => l)]);
-            var position = 0;
-            foreach (var level in levels)
+            for (var i = 0; i < times; i++)
             {
-                Record(level, Enumerable.Range(position, level.Count).SelectMany(ends.LastUsedBy));
-                position += level.Count;
-            }
+                if (i > 0) Flush();
+                var levels = Levels.Of(loop.Body);
+                var ends = new Liveness(loop, [.. levels.SelectMany(l => l)]);
+                var position = 0;
+                foreach (var level in levels)
+                {
+                    Record(level, Enumerable.Range(position, level.Count).SelectMany(ends.LastUsedBy));
+                    position += level.Count;
+                }
 
-            rule = -1;
+                rule = -1;
+            }
         });
         foreach (var column in loop.Own) Add(Step.Release, Slot(column));
     }
