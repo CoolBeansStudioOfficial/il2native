@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.InteropServices;
 
@@ -267,7 +268,8 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
         var hasPlaces = lasts <= Math.Min(int.MaxValue / 2, Math.Max(Always, before is null ? meeting : before[to] - before[from]));
         var (own, filled, totals) = (Array.Empty<ulong>(), Array.Empty<ulong>(), Array.Empty<long>());
         var (found, adds) = (new uint[256], new long[256]);
-        var count = 0;
+        var (firstColumn, lastColumn, count) = (made.Narrow(0), made.Narrow(1), 0);
+        var (narrow, wide) = sums.IsWide ? ((int[]?)null, made.Wide(2)) : (made.Narrow(2), null);
         for (var f = from; f < to; f++)
         {
             var work = 0L;
@@ -295,11 +297,14 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
                         (found[at], adds[at]) = (one, add);
                     }
 
-                for (var i = 0; i < n;)
+                Room(n);
+                for (var i = 0; i < n; count++)
                 {
                     var (last, total) = (found[i], 0L);
                     for (; i < n && found[i] == last; i++) total += adds[i];
-                    Give(first, last, total);
+                    (firstColumn[count], lastColumn[count]) = (first, (int)(last + leastLast));
+                    if (wide is not null) wide[count] = total;
+                    else narrow![count] = (int)total;
                 }
 
                 continue;
@@ -308,13 +313,17 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
             if (own.Length == 0) (own, filled, totals) = (new ulong[words], new ulong[words / 64 + 1], new long[lasts]);
             for (var i = firstStarts[f]; i < firstStarts[f + 1]; i++)
             {
+                // Every last number is below how many there are, so nothing is looked up outside of these.
                 var amount = sums.Each * fromAmounts.At(i);
+                ref var total = ref MemoryMarshal.GetArrayDataReference(totals);
+                ref var bit = ref MemoryMarshal.GetArrayDataReference(own);
+                ref var some = ref MemoryMarshal.GetArrayDataReference(filled);
                 for (var j = lastStarts[middles[i]]; j < lastStarts[middles[i] + 1]; j++)
                 {
-                    var end = ends[j];
-                    totals[end] += amount * toAmounts.At(j);
-                    own[end >> 6] |= 1ul << end;
-                    filled[end >> 12] |= 1ul << (end >> 6);
+                    var end = (nuint)(uint)ends[j];
+                    Unsafe.Add(ref total, end) += amount * toAmounts.At(j);
+                    Unsafe.Add(ref bit, end >> 6) |= 1ul << (int)end;
+                    Unsafe.Add(ref some, end >> 12) |= 1ul << (int)(end >> 6);
                 }
             }
 
@@ -323,11 +332,15 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
                 for (var some = filled[at]; some != 0; some &= some - 1)
                 {
                     var w = 64 * at + BitOperations.TrailingZeroCount(some);
+                    Room(64);
                     for (var word = own[w]; word != 0; word &= word - 1)
                     {
                         var end = 64 * w + BitOperations.TrailingZeroCount(word);
-                        Give(first, (uint)end, totals[end]);
+                        (firstColumn[count], lastColumn[count]) = (first, (int)((uint)end + leastLast));
+                        if (wide is not null) wide[count] = totals[end];
+                        else narrow![count] = (int)totals[end];
                         totals[end] = 0;
+                        count++;
                     }
 
                     own[w] = 0;
@@ -339,13 +352,13 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
 
         made.Count = count;
 
-        void Give(int first, uint last, long total)
+        void Room(int more)
         {
-            if (count == made.Size) made.Grow(count, 1);
-            (made.Narrow(0)[count], made.Narrow(1)[count]) = (first, (int)(last + leastLast));
-            if (sums.IsWide) made.Wide(2)[count] = total;
-            else made.Narrow(2)[count] = (int)total;
-            count++;
+            if (count <= made.Size - more) return;
+            made.Grow(count, more);
+            (firstColumn, lastColumn) = (made.Narrow(0), made.Narrow(1));
+            if (sums.IsWide) wide = made.Wide(2);
+            else narrow = made.Narrow(2);
         }
     }
 
