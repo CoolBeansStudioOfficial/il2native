@@ -582,7 +582,17 @@ static class TreeLines
 
     static SaidLine Fallen(Ref<TreeBody> t, int i) => t.Number switch
     {
-        Tree.FreeBegin => i == 0 ? Say.Put(CellsOf(t), None, Here) : Say.Nothing(),
+        // Only the roots are solved from the start.
+        Tree.FreeBegin => i switch
+        {
+            < BeginLines => Begin(i, 0),
+            < BeginLines + NextLines => Next(i - BeginLines, BeginLines, Here, 1),
+            5 => Say.Get(Link(t), Here),
+            6 => Say.IsRow(5),
+            7 => Say.If(6, None, 4),
+            8 => Say.Put(CellsOf(t), 7, Here),
+            _ => Say.Nothing(),
+        },
         Tree.FreeDeep => FreeDeep(t, i),
         Tree.FreeClimb => i switch
         {
