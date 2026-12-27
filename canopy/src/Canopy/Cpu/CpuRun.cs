@@ -1434,16 +1434,17 @@ partial class CpuRun
         var (meeting, longest) = (new long[workers.PartsOf(fromRows)], new int[workers.PartsOf(fromRows)]);
         workers.For(fromRows, (part, begin, end) =>
         {
-            var (sum, most) = (0L, 0);
+            var (sum, most, at) = (0L, 0, begin);
             for (var i = begin; i < end; i++)
             {
-                // What meets nothing is out of the way from here on.
+                // What meets nothing is out of the way from here on. Where one core has all rows, the others come one after another.
                 var count = fromKeys[i] < 0 ? 0 : lastStarts[fromKeys[i] + 1] - lastStarts[fromKeys[i]];
                 (sum, most) = (sum + count, Math.Max(most, count));
-                if (count == 0) fromKeys[i] = -1;
-                numbers[i] = count == 0 ? -1 : (int)((uint)from[i] - first.Least);
+                if (count != 0) (fromKeys[at], numbers[at++]) = (fromKeys[i], (int)((uint)from[i] - first.Least));
+                else if (meeting.Length > 1) (fromKeys[at], numbers[at++]) = (-1, -1);
             }
 
+            if (meeting.Length == 1) fromRows = at;
             (meeting[part], longest[part]) = (sum, most);
         });
         var firsts = (long)first.Most - first.Least + 1;
