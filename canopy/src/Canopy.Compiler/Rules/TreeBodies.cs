@@ -538,8 +538,8 @@ static class TreeLines
     {
         const int Lines = 9, Rest = 6 + Lines;
 
-        // A sequence has no climb, and only the rounds.
-        if (t.Tree.Kind != NodeKind.SolveDown)
+        // A sequence has no climb, and neither has the CPU, but only the rounds.
+        if (t.Tree.Kind != NodeKind.SolveDown || IsCpu(t))
             return i switch
             {
                 < BeginLines => Begin(i, 0),
