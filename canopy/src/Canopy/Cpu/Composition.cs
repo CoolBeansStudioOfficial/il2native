@@ -14,7 +14,8 @@ namespace Canopy.Cpu;
 /// <param name="lastStarts">Where the last ones of each middle one begin.</param>
 /// <param name="lasts">How many last numbers there could be.</param>
 /// <param name="names">What each first number stands for, if that is not the number itself.</param>
-sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStarts, int[] ends, int firsts, int middleCount, long lasts, int[]? names, Workers workers)
+/// <param name="meeting">How many pairs there are if each counts as often as it is found.</param>
+sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStarts, int[] ends, int firsts, int middleCount, long lasts, int[]? names, long meeting, Workers workers)
 {
     const int Line = 8;
 
@@ -78,6 +79,14 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
     /// <param name="make">Makes room for so many pairs.</param>
     public CpuRows[] All(Func<int, CpuRows> make, uint leastFirst, uint leastLast)
     {
+        MakeRows(lastStarts[middleCount]);
+        if (workers.PartsOf((int)Math.Min(meeting, int.MaxValue)) == 1 || firsts < 2)
+        {
+            var only = make((int)Math.Min(Math.Min(meeting, firsts * (double)lasts) + Line * 64 + Vector512<int>.Count, Array.MaxLength / 2));
+            Some(0, firsts, only, null, leastFirst, leastLast);
+            return [only];
+        }
+
         // Each part has about as much to look at as every other one.
         var before = new long[firsts + 1];
         var sums = new long[workers.PartsOf(firsts)];
@@ -98,7 +107,6 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
             for (var f = from; f < to; f++) before[f + 1] += sums[part];
         });
 
-        MakeRows(lastStarts[middleCount]);
         var parts = (int)Math.Min(workers.PartsOf((int)Math.Min(before[firsts], int.MaxValue)), Math.Max(firsts, 1));
         var made = new CpuRows[parts];
         workers.Each(parts, part =>
@@ -116,7 +124,7 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
         }
     }
 
-    void Some(int from, int to, CpuRows made, long[] before, uint leastFirst, uint leastLast)
+    void Some(int from, int to, CpuRows made, long[]? before, uint leastFirst, uint leastLast)
     {
         var Few = workers.Bounds.CompositionFew;
         var (own, filled, found) = (Array.Empty<ulong>(), Array.Empty<ulong>(), new int[256]);
@@ -130,7 +138,10 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
 
         for (var f = from; f < to; f++)
         {
-            var work = before[f + 1] - before[f];
+            var work = 0L;
+            if (before is not null) work = before[f + 1] - before[f];
+            else
+                for (var i = firstStarts[f]; i < firstStarts[f + 1]; i++) work += CountOf(middles[i]);
             if (work == 0) continue;
             var first = (int)((uint)(names is null ? f : names[f]) + leastFirst);
 

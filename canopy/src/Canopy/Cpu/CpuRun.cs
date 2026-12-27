@@ -1431,14 +1431,20 @@ partial class CpuRun
         const int Spread = 16, Always = 1 << 20;
         var numbers = Narrow(fromRows);
         lists.Add(numbers);
-        workers.For(fromRows, (_, begin, end) =>
+        var meeting = new long[workers.PartsOf(fromRows)];
+        workers.For(fromRows, (part, begin, end) =>
         {
+            var sum = 0L;
             for (var i = begin; i < end; i++)
             {
                 // What meets nothing is out of the way from here on.
-                if (fromKeys[i] >= 0 && lastStarts[fromKeys[i]] == lastStarts[fromKeys[i] + 1]) fromKeys[i] = -1;
-                numbers[i] = fromKeys[i] < 0 ? -1 : (int)((uint)from[i] - first.Least);
+                var count = fromKeys[i] < 0 ? 0 : lastStarts[fromKeys[i] + 1] - lastStarts[fromKeys[i]];
+                sum += count;
+                if (count == 0) fromKeys[i] = -1;
+                numbers[i] = count == 0 ? -1 : (int)((uint)from[i] - first.Least);
             }
+
+            meeting[part] = sum;
         });
         var firsts = (long)first.Most - first.Least + 1;
         var names = firsts > Math.Max(Always, (long)Spread * fromRows) ? Named(numbers, fromRows, firsts) : null;
@@ -1446,7 +1452,7 @@ partial class CpuRun
         var firstStarts = Narrow((int)firsts + 1);
         lists.Add(firstStarts);
         var middles = Lists.Make(new ByColumn(numbers, fromKeys), fromRows, (int)firsts, firstStarts, Listed, workers, arrays);
-        var all = new Composition(firstStarts, middles, lastStarts, ends, (int)firsts, keys, (long)last.Most - last.Least + 1, names, workers);
+        var all = new Composition(firstStarts, middles, lastStarts, ends, (int)firsts, keys, (long)last.Most - last.Least + 1, names, meeting.Sum(), workers);
         Collect(all.All(room => new("nn", arrays, room), first.Least, last.Least), compose.Made, compose.Writes);
         foreach (var list in lists) Return(list);
 
