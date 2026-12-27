@@ -553,7 +553,7 @@ static class TreeLines
     static bool IsPacked(Ref<TreeBody> t) => Tree.CellsOf(t.Tree) == 1;
 
     /// <summary>How many bits the word with the children that are still to come has before the one that says whether there are any.</summary>
-    static int BitsBefore(Ref<TreeBody> t) => IsPacked(t) && t.Tree.CanRise is { } rise ? rise.Bits : 0;
+    static int BitsBefore(Ref<TreeBody> t) => IsPacked(t) ? t.Tree.CodeBits ?? 0 : 0;
 
     static int HasAny(Ref<TreeBody> t) => 1 << BitsBefore(t);
 
@@ -568,9 +568,9 @@ static class TreeLines
     static SaidLine OnlyState(Ref<TreeBody> t, int word) => Say.And(word, Say.Number(IsPacked(t) ? HasAny(t) - 1 : 255));
 
     /// <summary>The bits of a state.</summary>
-    static int Code(Ref<TreeBody> t, int state) => t.Tree.CanRise is { } rise ? (int)(rise.Codes >> (8 * state)) & 255 : 0;
+    static int Code(Ref<TreeBody> t, int state) => (int)((t.Tree.StateCodes ?? 0L) >> (8 * state)) & 255;
 
-    static int StatesOf(Ref<TreeBody> t) => t.Tree.CanRise is { } rise ? rise.States : 1;
+    static int StatesOf(Ref<TreeBody> t) => t.Tree.CanRise ?? 1;
 
     /// <summary>How many lines it takes to find the number of a state by its bits, or its bits by its number.</summary>
     const int CodeLines = 2 * (Tree.Few - 1);
@@ -1479,7 +1479,7 @@ public static class TreeReading
 /// <summary>Writes the lines.</summary>
 [Stage(Reads = [
     typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(TreeBody), typeof(GoesOverRange), typeof(NeedsValue),
-    typeof(RowIs), typeof(IsFree), typeof(CanRise)])]
+    typeof(RowIs), typeof(IsFree), typeof(CanRise), typeof(CodeBits), typeof(StateCodes)])]
 public static class TreeWriting
 {
     /// <summary>How many slots there are.</summary>

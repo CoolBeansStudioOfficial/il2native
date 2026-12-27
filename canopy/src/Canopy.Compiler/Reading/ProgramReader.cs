@@ -215,6 +215,25 @@ sealed class ProgramReader
             _ => pipelines[at].Attribute.Location(),
         };
 
+        /// <summary>
+        /// The first thing that C# finds wrong in the functions that a rule calls, or that these call. C# itself says nothing of it as long as a
+        /// declaration is missing, and it is missing because of this.
+        /// </summary>
+        Diagnostic? WrongInWhatItCalls(SyntaxNode rule)
+        {
+            var (seen, next) = (new HashSet<SyntaxNode> { rule }, new Queue<SyntaxNode>([rule]));
+            while (next.TryDequeue(out var one))
+            {
+                var semantics = model.Semantics(one.SyntaxTree);
+                if (one != rule && semantics.GetDiagnostics(one.Span, model.Cancel).FirstOrDefault(p => p.Severity == DiagnosticSeverity.Error) is { } wrong) return wrong;
+                foreach (var call in one.DescendantNodes().OfType<InvocationExpressionSyntax>())
+                    if (semantics.GetSymbolInfo(call, model.Cancel).Symbol is IMethodSymbol { DeclaringSyntaxReferences: [var at, ..] } && at.GetSyntax(model.Cancel) is var function && seen.Add(function))
+                        next.Enqueue(function);
+            }
+
+            return null;
+        }
+
         /// <summary>That a pipeline is not generated, with the cause that the rules put first, and where it is.</summary>
         Diagnostic Why(int pipeline, long? cause)
         {
@@ -236,6 +255,8 @@ sealed class ProgramReader
                     if (spot?.SourceTree is { } tree
                         && model.Semantics(tree).GetDiagnostics(within?.Span ?? spot.SourceSpan, model.Cancel).FirstOrDefault(p => p.Severity == DiagnosticSeverity.Error) is { } csharp)
                         (place, said) = (csharp.Location, $"C# reports {csharp.Id} there: {csharp.GetMessage()}");
+                    else if (within is not null && WrongInWhatItCalls(within) is { } called)
+                        (place, said) = (called.Location, $"C# reports {called.Id} there: {called.GetMessage()}");
                     else if (rank == 0)
                     {
                         // What is wrong may be a declaration that the rule uses. Then that is the cause.

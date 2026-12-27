@@ -63,9 +63,13 @@ namespace Canopy.Compiler.Rules;
 /// with that. States are written as sets of bits, so that two together are the bits of both. Then a child puts its state there at once, however
 /// many others do, and not at all if its bits are there.
 /// </summary>
-/// <param name="Bits">How many bits that takes.</param>
-/// <param name="Codes">The bits of each state, a byte for each.</param>
-[Fact(Combine.Only)] public readonly partial record struct CanRise(Ref<Node> Tree, int States, int Bits, long Codes);
+[Fact(Combine.Only)] public readonly partial record struct CanRise(Ref<Node> Tree, int States);
+
+/// <summary>How many bits the states of such a tree take.</summary>
+[Fact(Combine.Only)] public readonly partial record struct CodeBits(Ref<Node> Tree, int Bits);
+
+/// <summary>The bits of each state of such a tree, a byte for each.</summary>
+[Fact(Combine.Only)] public readonly partial record struct StateCodes(Ref<Node> Tree, long Codes);
 
 /// <summary>That a solution uses a tree.</summary>
 /// <param name="Climbed">The part that says so.</param>
@@ -97,7 +101,7 @@ static class Tree
     /// How many words each row has for the climb. If one is enough it has the bits of the state of its children, then one that says whether there are
     /// any, and above that how many are still to come. If the state takes more bits, it has a word of its own before that.
     /// </summary>
-    public static int CellsOf(Ref<Node> tree) => tree.CanRise is { } rise && rise.Bits > 3 ? 2 : 1;
+    public static int CellsOf(Ref<Node> tree) => (tree.CodeBits ?? 0) > 3 ? 2 : 1;
 
     // Picks rows, and lets each climb to the next.
     public const int PickFlags = 32, Pick = 33, PickPlaces = 34, Climb = 35;
@@ -399,11 +403,11 @@ public static class Climbing
         return codes;
     }
 
-    [Rule]
-    static Facts<CanRise> Rising(Table<ChildrenOf> all) =>
-        from one in all.Rows
-        where IsAnyOrder(one) && OnlyRises(one)
-        select new CanRise(one.Tree, one.States, BitsOf(one), CodesOf(one));
+    [Rule] static Facts<CanRise> Rising(Table<ChildrenOf> all) => from one in all.Rows where IsAnyOrder(one) && OnlyRises(one) select new CanRise(one.Tree, one.States);
+
+    [Rule] static Facts<CodeBits> Bits(Table<ChildrenOf> all) => from one in all.Rows where IsAnyOrder(one) && OnlyRises(one) select new CodeBits(one.Tree, BitsOf(one));
+
+    [Rule] static Facts<StateCodes> Codes(Table<ChildrenOf> all) => from one in all.Rows where IsAnyOrder(one) && OnlyRises(one) select new StateCodes(one.Tree, CodesOf(one));
 
     internal static bool IsRisingCard(Ref<TreeAt> tree) => tree.In.Target == Target.Cuda && tree.Tree.Kind == NodeKind.SolveUp && tree.Tree.CanRise is not null;
 

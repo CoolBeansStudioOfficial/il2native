@@ -121,6 +121,24 @@ public class RejectionTests
         Assert.Single(errors, e => e.Id == "CANOPY014");
     }
 
+    /// <summary>Two values of a fact are no property of a row. What C# says of that is in a function that the rule calls, and is what the pipeline names.</summary>
+    [Fact]
+    public void What_is_wrong_in_a_function_is_the_cause()
+    {
+        var errors = Build.Compile(Tables + """
+            [Fact(Combine.Only)] public readonly partial record struct Two(Ref<N> Of, int A, int B);
+            [Stage(Reads = [typeof(N)])] static class First { [Rule] static Facts<Two> R(Table<N> ns) => from n in ns.Rows select new Two(n, n.X, 1); }
+            [Stage(Reads = [typeof(N), typeof(Two)])] static class S
+            {
+                static bool Has(Ref<N> n) => Really(n);
+                static bool Really(Ref<N> n) => n.Two is not null;
+                [Rule] static Facts<Low> R(Table<N> ns) => from n in ns.Rows where Has(n) select new Low(n, 1);
+            }
+            [Pipeline(Inputs = [typeof(N), typeof(M)], Stages = [typeof(First), typeof(S)], Outputs = [typeof(Low)])] static partial class P;
+            """).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToList();
+        Assert.Contains("CS1061", Assert.Single(errors, e => e.Id == "CANOPY014").ToString());
+    }
+
     /// <summary>What a library declares has no source here, so that a column cannot have such a type is said at the column.</summary>
     [Theory]
     [InlineData("[Table] public readonly partial record struct T(int X, Write Said);")]
