@@ -352,8 +352,8 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
         var unsolved = Encoded.Run(input, Device.SingleCore, new() { Unsolved = true });
         Assert.Equal(3, unsolved.Costs.Count(c => !c.Rule.Contains(' ')));
 
-        // Every command that looks at rows says how good it is.
-        string[] books = ["Carry", "Break", "Tally", "MustEqual", "Quotient", "Either", "Unsupported"];
+        // Every command that looks at rows says how good it is. One that decides whether others run looks at none, and these say it themselves.
+        string[] books = ["Carry", "Break", "Tally", "MustEqual", "Quotient", "Either", "Skip", "Unsupported"];
         foreach (var type in typeof(Canopy.Parallel.Command).Assembly.GetTypes().Where(t => t.IsSubclassOf(typeof(Canopy.Parallel.Command)) && !books.Contains(t.Name)))
         {
             var command = (Canopy.Parallel.Command)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);

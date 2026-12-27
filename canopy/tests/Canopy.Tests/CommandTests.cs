@@ -113,6 +113,56 @@ public partial class CommandTests
         }
     }
 
+    /// <summary>
+    /// Commands that have nothing to do if a condition does not hold are one branch on CUDA. Whether it is taken or not, those after it find what they
+    /// would have found without that: the row counts are zero, and columns that nobody made have no rows.
+    /// </summary>
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(1000, 0)]
+    [InlineData(1000, 3)]
+    [InlineData(70_000, 0)]
+    [InlineData(70_000, 1)]
+    public void Skipped(int rows, int condition)
+    {
+        var random = new Random(rows + condition);
+        var (keys, flags) = (Numbers(random, rows, 0, 1000), Numbers(random, rows, 0, 2));
+        var test = new Bench();
+        var (table, wide) = (test.Input(keys, flags), test.Input(Numbers(random, condition, 0, 9)));
+        var (some, kept, total, all) = (test.Count(), test.Count(), test.Count(), test.Count());
+        var columns = Enumerable.Range(0, 12).Select(_ => test.Column()).ToArray();
+        var either = new Either(table.Rows, wide.Rows, some);
+        Command[] body =
+        [
+            new Keep(table.Columns[1], some, kept, columns[0]),
+            new Take(columns[0], kept, [table.Columns[0]], [columns[1]]),
+            new Sort([columns[1]], kept, columns[2]),
+            new Take(columns[2], kept, [columns[1]], [columns[3]]),
+            new Scatter(columns[0], columns[3], kept, some, columns[4], -1),
+            new Concat([kept, some], [[columns[3]], [columns[4]]], total, [columns[5]]),
+            new Sort([columns[5]], total, columns[6]),
+            new Take(columns[6], total, [columns[5]], [columns[7]]),
+        ];
+
+        // One command between them has nothing to do with them, and one after them needs what they make.
+        Command[] commands =
+        [
+            either, .. body[..3], new Sort([table.Columns[0]], table.Rows, columns[8]), .. body[3..], new Take(columns[8], table.Rows, [table.Columns[0]], [columns[9]]),
+            new Concat([table.Rows, total], [[columns[9]], [columns[7]]], all, [columns[10]]),
+        ];
+        test.Output(all, columns[10]);
+        test.Output(kept, columns[3]);
+
+        var skip = Assert.Single(Skip.FoundIn(commands, [table.Rows, wide.Rows]).OfType<Skip>());
+        Assert.Equal(new Skip(some, body).Body, skip.Body);
+        Assert.Equal([kept, total], skip.Made.Order());
+
+        int[] sorted = condition == 0 ? [] : [.. keys.Where((_, i) => flags[i] != 0).Order()];
+        var next = 0;
+        int[] scattered = condition == 0 ? [] : [.. flags.Select(f => f != 0 ? sorted[next++] : -1)];
+        test.Check(commands, [[(int[])[.. keys.Order(), .. sorted.Concat(scattered).OrderBy(v => (uint)v)]], [sorted]]);
+    }
+
     static int[] Numbers(Random random, int size, int from, int to) => [.. Enumerable.Range(0, size).Select(_ => random.Next(from, to))];
 
     static int[] Sorted(int rows, params int[][] words) => [.. Enumerable.Range(0, rows).Order(Comparer<int>.Create((a, b) =>
