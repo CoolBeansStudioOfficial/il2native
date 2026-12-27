@@ -260,8 +260,9 @@ public class ProgramTests
                 {
                     var (input, random) = (new P.Input(), new System.Random(3));
                     var groups = rows / 4 + 1;
-                    for (var i = 0; i < groups; i++) input.Group.Add(new(random.Next(100)));
-                    for (var i = 0; i < rows; i++) input.Member.Add(new(new(random.Next(groups)), random.Next(1000)));
+                    var all = input.Group.Reserve(groups);
+                    for (var i = 0; i < groups; i++) input.Group[all[i]] = new(random.Next(100));
+                    for (var i = 0; i < rows; i++) input.Member.Add(new(all[random.Next(groups)], random.Next(1000)));
                     return input;
                 }
             }
