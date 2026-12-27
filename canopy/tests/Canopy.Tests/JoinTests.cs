@@ -183,6 +183,27 @@ public class JoinTests
     [InlineData(2)]
     public void Joins_of_patterns_agree(int part) => Agree(Pattern, 100 + 10 * part);
 
+    /// <summary>Rules that add something up for each pair of what two joined rows say: a number, something of either row, or something of both.</summary>
+    static string Totals(Random random, int rules)
+    {
+        var (facts, body) = (new StringBuilder(), new StringBuilder());
+        for (var i = 0; i < rules; i++)
+        {
+            var type = random.Next(2) == 0 ? "int" : "long";
+            var (first, last) = (random.Next(2) == 0 ? ("int", "p.A") : ("Ref<N>", "p.N"), random.Next(2) == 0 ? ("int", "q.B") : ("Ref<N>", "q.N"));
+            if (random.Next(3) == 0) (first, last) = (last, first);
+            var amount = random.Next(6) switch { 0 => "1", 1 => "-3", 2 => "p.A + 1", 3 => "q.B - 2", 4 => "p.A * q.B", _ => "q.N.X * 5" };
+            var some = random.Next(3) switch { 0 => " where p.A != 1", 1 => " where q.B <= 3", _ => "" };
+            facts.Append($"[Fact(Combine.Sum)] public readonly partial record struct F{i}({first.Item1} First, {last.Item1} Last, {type} Total);\n");
+            body.Append($"    [Rule] static Facts<F{i}> Rule{i}(Table<P> tp, Table<Q> tq, Table<R> tr) => from p in tp join q in tq on p.B equals q.A{some} select new F{i}({first.Item2}, {last.Item2}, {amount});\n");
+        }
+
+        return Wrap(facts, body, rules);
+    }
+
+    [Theory, InlineData(0), InlineData(1), InlineData(2)]
+    public void Totals_of_pairs_agree(int part) => Agree(Totals, 500 + 10 * part);
+
     static void Agree(Func<Random, int, string> program, int first)
     {
         for (var seed = first; seed < first + (Devices.Parallel.Count() > 2 ? 3 : 10); seed++)
@@ -375,18 +396,18 @@ public class JoinTests
     [Fact]
     public void Pairs_are_found_as_bits_only_where_keys_repeat_on_both_sides()
     {
-        static int Composed(Combine combine)
+        static int Composed(Combine combine, bool hasTotal = false)
         {
             var (compiled, errors) = Build.Compile($$"""
                 [Table] public readonly partial record struct N(int X);
                 [Table] public readonly partial record struct P(Ref<N> A);
                 [Table] public readonly partial record struct Q(Ref<P> P, Ref<N> Z);
                 [Fact(Combine.{{combine}})] public readonly partial record struct Of(Ref<P> P, Ref<N> Z);
-                [Fact(Combine.Any)] public readonly partial record struct Pairs(Ref<N> A, Ref<N> Z);
+                [Fact(Combine.{{(hasTotal ? "Sum" : "Any")}})] public readonly partial record struct Pairs(Ref<N> A, Ref<N> Z{{(hasTotal ? ", long Ways" : "")}});
                 static class Rules
                 {
                     [Rule] static Facts<Of> Each(Table<Q> qs) => from q in qs.Rows select new Of(q.P, q.Z);
-                    [Rule] static Facts<Pairs> Pair(Table<P> ps, Table<Of> ofs) => from p in ps.Rows join o in ofs.Rows on p equals o.P select new Pairs(p.A, o.Z);
+                    [Rule] static Facts<Pairs> Pair(Table<P> ps, Table<Of> ofs) => from p in ps.Rows join o in ofs.Rows on p equals o.P select new Pairs(p.A, o.Z{{(hasTotal ? ", 1" : "")}});
                 }
                 [Stage(Reads = [typeof(N), typeof(P), typeof(Q)], Rules = [typeof(Rules)])] public static class S;
                 [Pipeline(Inputs = [typeof(N), typeof(P), typeof(Q)], Stages = [typeof(S)], Outputs = [typeof(Pairs)])] public static partial class Joined;
@@ -398,6 +419,7 @@ public class JoinTests
         // A P has one Z at most if the fact is Only, and as many as rules give it if it is Any.
         Assert.NotEqual(0, Composed(Combine.Any));
         Assert.Equal(0, Composed(Combine.Only));
+        Assert.NotEqual(0, Composed(Combine.Any, hasTotal: true));
     }
 
     /// <summary>
