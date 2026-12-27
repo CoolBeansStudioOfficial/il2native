@@ -122,13 +122,20 @@ static class CpuFrames
                     §for fact§
                     var n§#known§ = §rows§;
                     §end§
-                    while (o.Spread.Left > 0 && o.Spread.Take(out var fact, out var row))
+                    while (o.Spread.Left > 0 && o.Spread.Take(out var fact, out var next))
                     {
+                        // One of its own, whose address nobody has, can stay in a register.
+                        var row = next;
                         switch (fact)
                         {
                             §for fact§
                             §if awaited§
                             case §fact§:
+                            {
+                            §if valued§
+                            // If it gets a better one meanwhile, it waits again with that.
+                            var held = §words§[row];
+                            §end§
                             §end§
                             §for use§
                             §if own§
@@ -151,6 +158,7 @@ static class CpuFrames
                             §end§
                             §if awaited§
                             break;
+                            }
                             §end§
                             §end§
                         }

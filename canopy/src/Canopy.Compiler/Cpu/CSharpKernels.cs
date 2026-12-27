@@ -65,9 +65,13 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth) : TargetKernels
     public override KernelReads AddPush(IReadOnlyList<Spreading> facts, int changed, int passing, int variant, bool inRounds)
     {
         var spreads = Numbered(facts);
-        var writers = facts.SelectMany(f => f.Uses).Where(u => u.Body is not null).ToDictionary(u => u, u => recorder.Record(u.Body!, spreads: spreads));
+        var writers = facts.SelectMany(f => f.Uses.Where(u => u.Body is not null).Select(u => (Fact: f, Use: u))).ToDictionary(p => p.Use, p => recorder.Record(w =>
+        {
+            w.Taken = (p.Fact.Known, p.Fact.Words);
+            p.Use.Body!(w);
+        }, spreads: spreads));
         var reads = kernels.Add(() => new(Role.Push) { Inner = [.. facts.Select(f => FactOf(f) with { Inner = [.. f.Uses.Select(UseOf)] })] }, writers.Values, facts.Select(f => f.Rows));
-        return reads with { Columns = reads.Columns.With([.. facts.SelectMany(f => f.Uses).SelectMany(u => new[] { u.Start, u.Members }).Where(c => c >= 0)]) };
+        return reads with { Columns = reads.Columns.With([.. facts.SelectMany(f => f.Uses).SelectMany(u => new[] { u.Start, u.Members }).Concat(facts.Where(f => f.IsAwaited).Select(f => f.Words)).Where(c => c >= 0)]) };
 
         Fill UseOf(Waiting use) => new(Role.Use, use.Start, use.Members, use.Target, use.Target >= 0 ? spreads[use.Target].Fact : 0)
         {
