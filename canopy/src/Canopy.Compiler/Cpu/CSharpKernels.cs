@@ -136,7 +136,14 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth) : TargetKernels
     {
         var starts = recorder.Record(begin);
         starts.Prefix = "b";
-        var writer = recorder.Record(w => step(w, State(w, "s", kinds)));
+        var writer = recorder.Record(w =>
+        {
+            w.BeginSeveral();
+            return step(w, State(w, "s", kinds));
+        });
+
+        // The kernel itself sees to where the first part of a state goes, and when.
+        writer.EndSeveral(column => column != known[0]);
         return kernels.Add(() => new(Role.Climb, link, done) { Inner = [Fill.Body(starts, Role.Start), Fill.Body(writer), .. StatesOf(known, kinds, starts, writer)] }, [writer, starts]);
     }
 

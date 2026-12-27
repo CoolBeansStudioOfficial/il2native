@@ -902,6 +902,7 @@ partial class CpuRun
             if (isLeft && Sweep()) return;
             if (climb.Left >= 0)
             {
+                Finish();
                 (counts[climb.Loops], counts[climb.Left]) = (0, isLeft ? 1 : 0);
                 return;
             }
@@ -911,6 +912,9 @@ partial class CpuRun
         if (isLeft) kernel(columns, 0, rows, last);
         counts[climb.Loops] = last.Count;
         if (climb.Left >= 0) counts[climb.Left] = 0;
+        Finish();
+
+        void Finish() => workers.For(rows, (_, from, to) => kernel(columns, from, to, new("") { IsLast = true }));
 
         // If every row comes after its parent, or every one before it, one core that goes over them in order is faster than
         // all of them on a long chain.

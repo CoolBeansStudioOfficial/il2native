@@ -289,9 +289,24 @@ static class CpuFrames
 
     /// <summary>
     /// Solves rows from their parents'. Where parents come before all their children, or after them, one core goes over the rows once.
-    /// Otherwise it finds the way from a row to the first above it that is done, and comes back along it.
+    /// Otherwise it finds the way from a row to the first above it that is done, and comes back along it. Rows are then met in any order, so a small state
+    /// is only in the mark of its row, which is near, and goes to its column once all rows are done, in their order.
     /// </summary>
     const string Climb = Kernel + """
+                    if (o.IsLast)
+                    {
+                        for (var i = from; i < to; i++)
+                        {
+                            §for state§
+                            §if first§
+                            if (§done§[i] > 1) global::Canopy.Cpu.CpuColumns.Keep(ref §known§[i], §unless truth§(§kind§)§end§(§done§[i] - 2)§if truth§ != 0§end§);
+                            §end§
+                            §end§
+                        }
+
+                        return;
+                    }
+
                     §lines start§
                     if (o.Direction != 0)
                     {
@@ -302,6 +317,11 @@ static class CpuFrames
                             var s§state§ = up < 0 ? §first§ : §unless truth§(§kind§)§end§§known§[up]§if truth§ != 0§end§;
                             §end§
                             §lines body§
+                            §for state§
+                            §if first§
+                            global::Canopy.Cpu.CpuColumns.Keep(ref §known§[i], §next§);
+                            §end§
+                            §end§
                         }
 
                         return;
@@ -342,7 +362,13 @@ static class CpuFrames
                             §for state§
                             s§state§ = §next§;
                             §end§
-                            global::System.Threading.Volatile.Write(ref §done§[i], §for state§§if first§global::Canopy.Cpu.CpuColumns.MarkOf(s§state§)§end§§end§);
+                            §for state§
+                            §if first§
+                            mark = global::Canopy.Cpu.CpuColumns.MarkOf(s§state§);
+                            if (mark == 1) global::Canopy.Cpu.CpuColumns.Keep(ref §known§[i], s§state§);
+                            §end§
+                            §end§
+                            global::System.Threading.Volatile.Write(ref §done§[i], mark);
                         }
                     }
         """ + End;

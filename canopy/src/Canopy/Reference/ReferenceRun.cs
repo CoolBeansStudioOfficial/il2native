@@ -224,6 +224,7 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 NewCleared(climb.Done, Counts[climb.Rows]);
                 var made = Made(climb.Kernel, Counts[climb.Rows], _ => new(""));
                 Counts[climb.Loops] = (int)all.Total(made.Length, i => made[i].Count);
+                Made(climb.Kernel, Counts[climb.Rows], _ => new("") { IsLast = true });
                 if (climb.Left >= 0) Counts[climb.Left] = 0;
                 break;
             }
