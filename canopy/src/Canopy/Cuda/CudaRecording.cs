@@ -1782,6 +1782,14 @@ sealed class CudaRecording
 
             case Fold fold:
             {
+                // Where rows are only counted, what they make waits in registers, and the more of that there is, the fewer rows a tile has. Each tile gets a block. The
+                // kernel says how many rows it takes, so if this is not that number, only time is lost.
+                int RowsOfTile()
+                {
+                    var words = fold.Results.Sum(r => r.Columns.Sum(c => (SizeOf(c) + 3) / 4));
+                    return fold.Results.Sum(r => r.Columns.Length) > 8 ? fold.GroupRows : 256 * (words <= 2 ? 8 : words <= 6 ? 4 : 2);
+                }
+
                 // What is known at once of every tile: its map, and what is carried to the row after it.
                 int Entries(FoldResult result, int rows) => result.Scale == 1 ? rows : Scaled(rows, result.Scale);
                 List<FoldResult> counted = [.. fold.Results.Where(r => r.Counted >= 0)];
@@ -1809,7 +1817,7 @@ sealed class CudaRecording
                 // Only the last tile says how many there are, and without rows there is none.
                 if (counted.Count > 1)
                     foreach (var result in counted) Add(Step.Subtract, Rows(result.Rows), one, one);
-                RunChain(null, numbers, fold.Kernel, total: counted.Count == 1 ? Rows(counted[0].Rows) : 0, rows: Rows(fold.Rows), each: fold.GroupRows);
+                RunChain(null, numbers, fold.Kernel, total: counted.Count == 1 ? Rows(counted[0].Rows) : 0, rows: Rows(fold.Rows), each: maps == 0 ? RowsOfTile() : fold.GroupRows);
                 if (counted.Count == 1 || (counted.Count > 1 && isAmple)) yield return default;
                 else if (counted.Count > 1)
                 {
