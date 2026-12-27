@@ -132,10 +132,10 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
             var (after, amounts) = finish(w, w.Named("s", Primitive.I32), [.. totals.Select((isWide, i) => w.Named($"sum{i}", isWide ? Primitive.I64 : Primitive.I32))]);
             return [after, .. amounts];
         });
-        return (kernels.Add(() => new(Role.Finishing, rows, states)
+        return (kernels.Add(() => new(Role.Finishing, rows, states, totals.Count)
         {
             // Totals of 32 bits count the rows that have a result, so each adds one or nothing.
-            Variant = (int)(states == 1 && totals.Count > 0 && !totals.Contains(true) ? (totals.Count == 1 ? StateForm.OneTotal : StateForm.One) : Fold.FormOf(states)),
+            Variant = (int)(states == 1 && totals.Count > 0 && !totals.Contains(true) ? StateForm.One : Fold.FormOf(states)),
             Texts = [begin.Lines.Given[0], moving.Lines.Given[0], making.Lines.Given[0]],
             Inner =
             [
