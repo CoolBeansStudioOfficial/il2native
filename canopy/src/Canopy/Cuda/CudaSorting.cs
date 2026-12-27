@@ -77,7 +77,7 @@ static class CudaSorting
             uint r{{j}} = 0u;
             {{(isThere is null ? "" : $"if ({isThere(j)}) {{")}}
                 var digit{{j}} = {{DigitOf(j)}};
-                var same{{j}} = match(digit{{j}});
+                var same{{j}} = same_digit(digit{{j}});
                 var last{{j}} = 31u - clz(same{{j}});
                 if (lane == last{{j}}) { r{{j}} = atomicAdd(&counts[digit{{j}}], popc(same{{j}})); }
                 r{{j}} = shuffle(r{{j}}, last{{j}}) + popc(same{{j}} & before);
@@ -135,6 +135,13 @@ static class CudaSorting
 
         // How often each digit of a part occurs. What the part before it needed is not touched until that is over.
         uint* digits_of(uint part) { return words(6u) + 1024u * (part / 32u & 1u); }
+
+        // Which lanes have the same digit. One vote for each of its bits takes less time than match(), which goes on as long as there are other digits.
+        uint same_digit(uint digit) {
+            var same = none;
+            {{string.Concat(Enumerable.Range(0, 8).Select(bit => $"same = same & (ballot((digit >> {bit} & 1u) != 0u) ^ ((digit >> {bit} & 1u) - 1u));\n"))}}
+            return same;
+        }
 
         // What a phase has to do is taken by blocks, and whoever is done waits until all of it is. A block sees what others wrote before that.
         uint take(uint phase, uint all_) {
