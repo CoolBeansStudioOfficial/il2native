@@ -55,6 +55,9 @@ static class CudaLibrary
         string rows, string value, string store, string done, bool isFlag = false, int each = RowsInLane, string helpers = "",
         string before = "", Func<int, string>? keep = null, Func<int, string>? give = null)
     {
+        // Behind the last row some lanes have none and find no number. Whoever asks the others for something there waits for them for ever.
+        if (value.Contains("shuffle(") || value.Contains("ballot(") || value.Contains("warp_sum")) throw new ArgumentException("Not every lane finds a number, so none may ask the others for something.", nameof(value));
+
         // The numbers of a lane's rows are bits of one register if they are flags, and otherwise are in memory of the thread's own.
         string Kept(string j) => isFlag ? $"(flags >> {j}) & 1u" : $"numbers[{j}]";
         string Finding(string j) => $"uint number = 0u; if (row + 32u * {j} < rows) {{ number = value_of(row + 32u * {j}); }}\n"
