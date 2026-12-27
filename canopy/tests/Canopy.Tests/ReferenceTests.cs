@@ -16,7 +16,7 @@ public class ReferenceTests
         "CpuColumns", "CpuRows", "CpuBytes", "CpuSpread", "CpuKernel", "KeyIndex", "GrownTable", "Workers", "Arrays", "RunStopped",
         "BestFirst.PlaceOf",
         "CpuRun..ctor", "CpuRun.get_Program", "CpuRun.get_Schedule", "CpuRun.get_Columns", "CpuRun.get_Counts", "CpuRun.Charge", "CpuRun.Release",
-        "CpuRun.Rows", "CpuRun.New", "CpuRun.NewNarrow", "CpuRun.NewWide", "CpuRun.Kinds", "CpuRun.SizeOf",
+        "CpuRun.Rows", "CpuRun.New", "CpuRun.NewNarrow", "CpuRun.NewWide", "CpuRun.NewCleared", "CpuRun.Kinds", "CpuRun.SizeOf",
 
         // The inputs, and commands one after another. A command by itself is not among them.
         "CpuRun.Execute(InputColumns)", "CpuRun.Execute(IReadOnlyList`1,Liveness,CpuRound)",

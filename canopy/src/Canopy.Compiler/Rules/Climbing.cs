@@ -617,7 +617,7 @@ public static class Climbing
             CommandKind.Count => place == 2 ? Hand.NewColumn(Stored.Narrow) : Hand.Nothing(),
             CommandKind.Climb => place switch
             {
-                2 => Hand.Column(Tree.Links(tree.Tree.Number)), 3 => Hand.NewColumn(Stored.Narrow), 5 => Hand.NewCount(), 6 => IsInParts(tree) ? Hand.NewCount() : Hand.Number(-1), _ => Hand.Nothing(),
+                2 => Hand.Column(Tree.Links(tree.Tree.Number)), 3 => Hand.NewColumn(Stored.Small), 5 => Hand.NewCount(), 6 => IsInParts(tree) ? Hand.NewCount() : Hand.Number(-1), _ => Hand.Nothing(),
             },
             CommandKind.Rise => place switch
             {

@@ -153,7 +153,7 @@ sealed partial class Divider
         var partition = step.Partition;
         foreach (var argument in step.Commands.SelectMany(c => step.Arguments[c.At]))
             if (argument.Value.Is is Giving.NewColumn or Giving.NewCount)
-                named.Add(NameOf(argument), argument.Value.Is == Giving.NewCount ? Count() : Column(argument.Value.Stored switch { Stored.Wide => 'w', Stored.Text => 'b', _ => 'n' }));
+                named.Add(NameOf(argument), argument.Value.Is == Giving.NewCount ? Count() : Column(argument.Value.Stored switch { Stored.Wide => 'w', Stored.Text => 'b', Stored.Small => 's', _ => 'n' }));
         PlaceSpreading(step);
 
         // The tables that this step is the first to look rows up in have where those begin from now on.

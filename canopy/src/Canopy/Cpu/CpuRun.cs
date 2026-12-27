@@ -265,6 +265,19 @@ partial class CpuRun
         else NewNarrow(column, rows);
     }
 
+    /// <summary>A new column of zeros. One of bytes is not used again by another run, and is zero when it is made.</summary>
+    protected void NewCleared(int column, int rows)
+    {
+        if (schedule.Columns[column] != 's')
+        {
+            Array.Clear(NewNarrow(column, rows));
+            return;
+        }
+
+        Charge(rows);
+        columns[column] = new byte[rows];
+    }
+
     /// <summary>
     /// A new array for a column that is about to get it in place of what it has, which must be given back after that.
     /// </summary>
@@ -871,7 +884,7 @@ partial class CpuRun
     {
         var rows = counts[climb.Rows];
         foreach (var column in climb.Writes) New(column, rows);
-        Array.Clear(NewNarrow(climb.Done, rows));
+        NewCleared(climb.Done, rows);
         var kernel = program.Cpu[climb.Kernel];
         if (workers.PartsOf(rows) == 1 && Sweep()) return;
 
