@@ -105,6 +105,9 @@ public enum Role
 
     /// <summary>What a row of a kernel of the CPU does where its first lookup is in a table of keys: the rows of a place are the place itself.</summary>
     Direct,
+
+    /// <summary>A column whose values wait in registers until a total says where they go.</summary>
+    Delayed,
 }
 
 /// <summary>

@@ -30,6 +30,9 @@ sealed record CudaBounds
     /// <summary>How many rounds of a loop with few commands the card does each time it goes round. With more commands these are fewer.</summary>
     public int RoundsAtOnce { get; init; } = 4;
 
+    /// <summary>How many times the most room that all counted results could need has to be free, so that they are recorded without a second pass.</summary>
+    public int AmpleTimes { get; init; } = 2;
+
     /// <summary>Whether the heap is pushed together after every preparation, not only when a column finds no stretch, so that tests find whatever keeps an address.</summary>
     public bool PushesAlways { get; init; }
 
@@ -53,7 +56,7 @@ sealed record CudaBounds
             HashRows = (uint)One(1 << 22, 0), CloseAfter = !isLowest && random.Next(4) == 0 ? int.MaxValue : One(CudaClosing.After, 0),
             ComponentsFew = One(CudaComponents.Few, 0), SortBlockRows = Math.Min(CudaSorting.RowsInBlock, One(CudaSorting.RowsInBlock, 0)),
             CarriesOutFew = !isLowest && random.Next(2) == 0, SlotsFrom = isLowest || random.Next(3) == 0 ? 70_000 : 0, LongestKernel = !isLowest && random.Next(3) == 0 ? 1_000_000UL : 200_000_000,
-            PushesAlways = !isLowest && random.Next(4) == 0, RoundsAtOnce = One(4, 1),
+            PushesAlways = !isLowest && random.Next(4) == 0, RoundsAtOnce = One(4, 1), AmpleTimes = random.Next(2) == 0 ? 2 : int.MaxValue,
         };
     }
 }

@@ -66,10 +66,13 @@ sealed class CudaRecording
     /// <summary>From how many rows on it goes which way.</summary>
     readonly CudaBounds bounds;
 
+    readonly bool isAmple;
+
     /// <param name="isLarge">Whether tables may be so large that rows are grouped by a hash table.</param>
-    public CudaRecording(Schedule schedule, bool capture, bool isLarge, CudaBounds bounds)
+    /// <param name="isAmple">Whether there is room for as many rows of each counted result as it could have, so that no pass needs another one for that.</param>
+    public CudaRecording(Schedule schedule, bool capture, bool isLarge, bool isAmple, CudaBounds bounds)
     {
-        (this.schedule, this.bounds) = (schedule, bounds);
+        (this.schedule, this.bounds, this.isAmple) = (schedule, bounds, isAmple);
         (Blocks, Longest, Allowed) = (NewCount(), NewCount(), NewCount());
         var levels = Levels.Of(Skip.FoundIn(isLarge ? Grouping.FoundIn(schedule.Commands) : schedule.Commands, schedule.Inputs.Select(t => t.Rows)));
         var liveness = new Liveness(schedule, capture, [.. levels.SelectMany(l => l)]);
@@ -211,30 +214,40 @@ sealed class CudaRecording
     /// </summary>
     void PlaceForNow(IReadOnlyList<FoldResult> results, int rows, int room)
     {
-        // One result gets all that is free, so that there is nothing to do again if that is too little: the run lacks room.
-        var (bytes, isOnly) = (Math.Max(1, results.Sum(r => r.Scale * r.Columns.Sum(SizeOf))), results.Count == 1);
-        Add(Step.RoomFor, room, rows, bytes, isOnly ? 1 : 0);
+        // One result gets all that is free, so that there is nothing to do again if that is too little: the run lacks room. So does one that has less
+        // than was expected where there is room for all.
+        var (bytes, isOnly) = (Math.Max(1, results.Sum(r => r.Scale * r.Columns.Sum(SizeOf))), results.Count == 1 || isAmple);
+        if (isAmple) room = rows;
+        else Add(Step.RoomFor, room, rows, bytes, isOnly ? 1 : 0, results.Sum(r => r.Columns.Length));
+        if (isOnly) nextSteps.Add(TrimAll);
         foreach (var result in results)
         {
             var entries = result.Scale == 1 ? room : Scaled(room, result.Scale);
             foreach (var column in result.Columns) Add(Step.PlaceForNow, Slot(column), entries, SizeOf(column));
 
             // If they had room, a little more than they need stays, so that no column is without any. Otherwise nothing does, so that they all find room again.
+            if (isOnly) continue;
             nextSteps.Add(() =>
             {
-                if (isOnly && result.Columns.Length > 0)
-                {
-                    var found = result.Scale == 1 ? Rows(result.Rows) : Scaled(Rows(result.Rows), result.Scale);
-                    foreach (var (i, column) in result.Columns.Index()) Add(Step.TrimToFit, Slot(column), found, SizeOf(column), bytes / result.Scale, isCounted && i == result.Columns.Length - 1 ? 1 : 0);
-                    return;
-                }
-
                 isCounted = false;
                 var kept = NewCount();
                 Add(Step.Kept, kept, Rows(result.Rows), room, 16);
                 var made = result.Scale == 1 ? kept : Scaled(kept, result.Scale);
                 foreach (var column in result.Columns) TrimColumn(column, made);
             });
+        }
+
+        void TrimAll()
+        {
+            var last = results.LastOrDefault(r => r.Columns.Length > 0);
+            foreach (var result in results)
+            {
+                var found = result.Scale == 1 ? Rows(result.Rows) : Scaled(Rows(result.Rows), result.Scale);
+                foreach (var (i, column) in result.Columns.Index())
+                    Add(Step.TrimToFit, Slot(column), found, SizeOf(column), bytes / result.Scale, isCounted && result == last && i == result.Columns.Length - 1 ? 1 : 0);
+            }
+
+            if (last is null) isCounted = false;
         }
     }
 
@@ -478,7 +491,9 @@ sealed class CudaRecording
         // nothing to do, which one preparation finds out for all of them. Beside many commands that is little, and all of them would be there several times.
         const int Few = 8;
         var times = Math.Max(1, bounds.RoundsAtOnce * Few / Math.Max(Few, loop.Body.Length));
-        if (loop.Limit > 0) times = Math.Min(times, loop.Limit);
+
+        // It does as many rounds as its limit says and no more, so that has to be a number of whole ones.
+        while (loop.Limit % times != 0) times--;
         Repeat((loop.Limit + times - 1) / times, () =>
         {
             for (var i = 0; i < times; i++)
@@ -1771,8 +1786,8 @@ sealed class CudaRecording
                 int Entries(FoldResult result, int rows) => result.Scale == 1 ? rows : Scaled(rows, result.Scale);
                 List<FoldResult> counted = [.. fold.Results.Where(r => r.Counted >= 0)];
 
-                // If there is one state, and the rows of one result are all that is counted, the status has that.
-                var (blocks, maps) = (NewCount(), counted.Count == 1 && fold is { MapWords: 2, StartWords: 2 } ? 0 : NewSlot());
+                // If there is one state, and rows are only counted, the status has that.
+                var (blocks, maps) = (NewCount(), counted.Count > 0 && fold.MapWords == fold.StartWords && fold.StartWords == 1 + counted.Count ? 0 : NewSlot());
                 if (maps > 0)
                 {
                     Add(Step.Divide, blocks, Rows(fold.Rows), fold.GroupRows);
@@ -1790,8 +1805,12 @@ sealed class CudaRecording
                 var (one, room) = (Rows(Schedule.One), NewCount());
                 if (counted.Count > 0) lastSteps.Add(() => PlaceForNow(counted, Rows(fold.Rows), room));
                 int[] numbers = [maps, .. fold.Results.Select(r => r.Counted < 0 ? 0 : Rows(r.Rows))];
-                RunChain(null, numbers, fold.Kernel);
-                if (counted.Count == 1) yield return default;
+
+                // Only the last tile says how many there are, and without rows there is none.
+                if (counted.Count > 1)
+                    foreach (var result in counted) Add(Step.Subtract, Rows(result.Rows), one, one);
+                RunChain(null, numbers, fold.Kernel, total: counted.Count == 1 ? Rows(counted[0].Rows) : 0, rows: Rows(fold.Rows), each: fold.GroupRows);
+                if (counted.Count == 1 || (counted.Count > 1 && isAmple)) yield return default;
                 else if (counted.Count > 1)
                 {
                     yield return default;

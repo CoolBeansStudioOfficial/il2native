@@ -53,7 +53,7 @@ sealed unsafe class CudaSession : IDisposable
     readonly bool leavesOut;
     readonly Dictionary<string, (nint Function, int Threads)> commands = [];
     readonly Dictionary<ParallelProgram, (IReadOnlyList<(nint, int)> Kernels, IReadOnlyList<nint> Modules)> kernels = [];
-    readonly Dictionary<(ParallelProgram Program, bool Capture, bool IsLarge, CudaBounds Bounds), Prepared> programs = [];
+    readonly Dictionary<(ParallelProgram Program, bool Capture, bool IsLarge, bool IsAmple, CudaBounds Bounds), Prepared> programs = [];
 
     readonly IReadOnlyList<nint> own;
     readonly CudaChecks? checks;
@@ -280,17 +280,18 @@ sealed unsafe class CudaSession : IDisposable
     }
 
     /// <param name="isLarge">Whether there are so many rows that its graph has more ways to group them. Few would wait for the kernels of those.</param>
-    Prepared Prepare(ParallelProgram program, bool capture, bool isLarge, CudaBounds bounds)
+    /// <param name="isAmple">Whether all counted results have room for as many rows as they could have.</param>
+    Prepared Prepare(ParallelProgram program, bool capture, bool isLarge, bool isAmple, CudaBounds bounds)
     {
         uses++;
-        if (programs.TryGetValue((program, capture, isLarge, bounds), out var known))
+        if (programs.TryGetValue((program, capture, isLarge, isAmple, bounds), out var known))
         {
             known.LastUse = uses;
             return known;
         }
 
         var started = Stopwatch.GetTimestamp();
-        var recording = new CudaRecording(program.CudaSchedule, capture, isLarge, bounds);
+        var recording = new CudaRecording(program.CudaSchedule, capture, isLarge, isAmple, bounds);
         var steps = CountOf(recording.Nodes);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Steps) + steps > MostSteps)
         {
@@ -312,7 +313,7 @@ sealed unsafe class CudaSession : IDisposable
         Write<uint>(script, recording.Script);
         Check(Driver.Allocate(&nodes, (nuint)(recording.NodesLeftOut + 1) * Prepared.NumbersOfNode * 8));
         Preparing += Stopwatch.GetElapsedTime(started);
-        return programs[(program, capture, isLarge, bounds)] = new(recording, steps, script, nodes) { LastUse = uses };
+        return programs[(program, capture, isLarge, isAmple, bounds)] = new(recording, steps, script, nodes) { LastUse = uses };
 
         static int CountOf(IReadOnlyList<CudaNode> nodes) => nodes.Sum(n => n is CudaLoop loop ? 1 + CountOf(loop.Body) : 1);
     }
@@ -472,7 +473,22 @@ sealed unsafe class CudaSession : IDisposable
         }
 
         if (used > room) return NoRoom($"The input alone needs {used} bytes.", used, []);
-        var prepared = Prepare(program, options.Capture, (options.InputSize ?? rows.DefaultIfEmpty(0).Max()) >= bounds.HashRows, bounds);
+
+        // Whether all that rows are counted for could have a result for each row, and as much is still free for everything else.
+        bool IsAmple()
+        {
+            var most = (ulong)rows.DefaultIfEmpty(0).Max();
+            var wanted = 0UL;
+            foreach (var fold in schedule.Commands.OfType<Fold>())
+            {
+                var over = Enumerable.Range(0, rows.Length).FirstOrDefault(t => schedule.Inputs[t].Rows == fold.Rows, -1);
+                wanted += (over < 0 ? most : (ulong)rows[over]) * (ulong)fold.Results.Where(r => r.Counted >= 0).Sum(r => r.Scale * r.Columns.Sum(c => CudaRecording.SizeOf(schedule.Columns[c])));
+            }
+
+            return wanted < room / (ulong)bounds.AmpleTimes && used + (ulong)bounds.AmpleTimes * wanted <= room;
+        }
+
+        var prepared = Prepare(program, options.Capture, (options.InputSize ?? rows.DefaultIfEmpty(0).Max()) >= bounds.HashRows, IsAmple(), bounds);
         var recording = prepared.Recording;
 
         var tiles = TilesFor(room);
