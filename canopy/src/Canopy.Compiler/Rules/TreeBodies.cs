@@ -735,7 +735,7 @@ static class TreeLines
             44 => Say.End(),
             45 => Say.Not(22),
             46 => Say.When(45),
-            47 => Say.Set(Going, Zero),
+            47 => Say.Set(Going, 22),
             48 => Say.End(),
             49 => Say.End(),
             >= ClimbNumbers and < ClimbNumbers + CodeLines => Find(t, i - ClimbNumbers, ClimbNumbers, Mine, false),
