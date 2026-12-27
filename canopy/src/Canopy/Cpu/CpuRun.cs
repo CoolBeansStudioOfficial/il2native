@@ -1030,78 +1030,49 @@ partial class CpuRun
         var rows = counts[walk.Rows];
         var (from, link, marks) = (columns.Narrow(walk.From), columns.Narrow(walk.Link), NewNarrow(walk.Marks, rows));
 
-        // A mark is all that a row needs if no way leads back to where it was. If two cores come to a row at once, both go on, until one sees a mark of the
-        // other. Whoever meets a mark looks on from there to a root, as long as that is not far for all together. If it is, every row may still link to one
-        // before it, or every one to one after it, and then there is no way back either.
-        var isFar = false;
-        var far = rows / (8 * workers.PartsOf(rows)) + 64;
+        // Every row gets the name of the walk that came to it, which is the row where that began, plus one. A walk that comes to its own name has gone in a
+        // circle. If two walks come to a row at once, both go on, until one sees a name of the other. A circle that several walks share has at least one that
+        // ended at the name of a walk still on its way, namely the first of them to end. So only from such ends it is looked where walks lead.
+        const int Root = -1, Passed = -2, Apart = 16;
+        var parts = workers.PartsOf(rows);
+        var ends = parts > 1 ? Narrow(rows) : [];
+        var now = new int[parts * Apart];
+        var hasLoop = false;
+        var open = new List<int>();
         workers.For(rows, (_, begin, end) => Array.Clear(marks, begin, end - begin));
-        workers.For(rows, (_, begin, end) =>
-        {
-            var left = far;
-            for (var i = begin; i < end; i++)
-            {
-                if (from[i] == 0) continue;
-                var row = i;
-                for (; row >= 0 && marks[row] == 0; row = link[row]) marks[row] = 1;
-                for (; row >= 0 && left > 0; left--) row = link[row];
-                if (row >= 0) Volatile.Write(ref isFar, true);
-            }
-        });
-        if (!isFar || DirectionOf(walk.Link, rows) != 0)
-        {
-            counts[walk.Loops] = 0;
-            return;
-        }
-
-        // The walk of each row, named after the row where it begins, plus one. And where each walk ends that is not known to
-        // end at a root: only those that met one of another core before that was at its own end.
-        const int IsSafe = -1;
-        var (walks, ends) = (Narrow(rows), Narrow(rows));
-        workers.For(rows, (_, begin, end) => Array.Clear(walks, begin, end - begin));
-        var isShared = workers.PartsOf(rows) > 1;
-        var (hasLoop, isOpen) = (false, false);
-        workers.For(rows, (_, begin, end) =>
+        workers.For(rows, (part, begin, end) =>
         {
             for (var i = begin; i < end; i++)
             {
-                if (from[i] == 0 || walks[i] != 0) continue;
-                Volatile.Write(ref ends[i], i);
+                if (from[i] == 0 || Volatile.Read(ref marks[i]) != 0) continue;
+                Volatile.Write(ref now[part * Apart], i + 1);
                 var (row, met) = (i, 0);
-                while (row >= 0)
-                {
-                    met = walks[row];
-                    if (met == 0 && isShared) met = Interlocked.CompareExchange(ref walks[row], i + 1, 0);
-                    else if (met == 0) walks[row] = i + 1;
-                    if (met != 0) break;
-                    row = link[row];
-                }
-
+                for (; row >= 0 && (met = Volatile.Read(ref marks[row])) == 0; row = link[row]) Volatile.Write(ref marks[row], i + 1);
                 if (row >= 0 && met == i + 1) Volatile.Write(ref hasLoop, true);
-                else if (row < 0 || Volatile.Read(ref ends[met - 1]) == IsSafe) Volatile.Write(ref ends[i], IsSafe);
-                else
-                {
-                    Volatile.Write(ref ends[i], met - 1);
-                    Volatile.Write(ref isOpen, true);
-                }
+                if (parts == 1) continue;
+                ends[i] = row < 0 ? Root : met - 1;
+                if (row >= 0 && (met <= begin || met > end) && Volatile.Read(ref now[(int)(((long)met * parts - 1) / rows) * Apart]) == met)
+                    lock (open) open.Add(i);
             }
+
+            Volatile.Write(ref now[part * Apart], 0);
         });
-        for (var i = 0; isOpen && !hasLoop && i < rows; i++)
+        foreach (var first in open)
         {
-            if (walks[i] != i + 1) continue;
-            var (at, steps) = (i, 0);
-            for (; ends[at] != IsSafe && steps <= rows; steps++) at = ends[at];
-            hasLoop = steps > rows;
-            for (at = i; !hasLoop && ends[at] != IsSafe;) (at, ends[at]) = (ends[at], IsSafe);
+            if (hasLoop) break;
+            var at = first;
+            while (at >= 0 && ends[at] >= 0) (at, ends[at]) = (ends[at], Passed - first);
+            hasLoop = at >= 0 && ends[at] == Passed - first;
         }
 
         counts[walk.Loops] = hasLoop ? 1 : 0;
         workers.For(rows, (_, begin, end) =>
         {
-            for (var i = begin; i < end; i++) marks[i] = walks[i] == 0 ? 0 : 1;
+            var i = begin;
+            for (; i <= end - Vector<int>.Count; i += Vector<int>.Count) Vector.Min(new Vector<int>(marks, i), Vector<int>.One).CopyTo(marks, i);
+            for (; i < end; i++) marks[i] = Math.Min(marks[i], 1);
         });
-        Return(walks);
-        Return(ends);
+        if (parts > 1) Return(ends);
     }
 
     void Execute(Along along)
