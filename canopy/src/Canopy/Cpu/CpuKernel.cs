@@ -49,7 +49,7 @@ public sealed class CpuRows
     /// </summary>
     public int Direction { get; internal init; }
 
-    /// <summary>For a climb: all rows are done, and what is only in their marks goes to its column.</summary>
+    /// <summary>For a climb: all rows are done, and what is only in their marks or words goes to its columns.</summary>
     public bool IsLast { get; internal init; }
 
     /// <summary>Whether other cores change the same places.</summary>

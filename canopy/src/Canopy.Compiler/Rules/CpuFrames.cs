@@ -425,9 +425,21 @@ static class CpuFrames
 
     /// <summary>
     /// Solves rows from their children, whose states may be combined in any order. If parents come before or after all their children, one
-    /// core goes over the rows once. Otherwise it climbs from those without children.
+    /// core goes over the rows once. Otherwise it climbs from those without children. Rows are then met in any order, so a climb only finds the state of
+    /// the children of each, and what the row has by it is stored once all rows are done, in their order.
     /// </summary>
     const string Rise = Kernel + """
+                    if (o.IsLast)
+                    {
+                        for (var i = from; i < to; i++)
+                        {
+                            var state = §words§[i] & 7;
+                            §lines body§
+                        }
+
+                        return;
+                    }
+
                     global::System.ReadOnlySpan<byte> combined = [§combined§];
                     if (o.Direction != 0)
                     {
@@ -456,9 +468,9 @@ static class CpuFrames
                         }
 
                         var state = §words§[i] & 7;
-                        §lines body§
+                        §lines start§
                         solved++;
-                        if (§link§[i] >= 0) rising.Give(§link§[i], §next§);
+                        if (§link§[i] >= 0) rising.Give(§link§[i], §going§);
                     }
 
                     o.Count = solved;

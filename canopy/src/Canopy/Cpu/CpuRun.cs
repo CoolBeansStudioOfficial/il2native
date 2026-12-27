@@ -979,6 +979,7 @@ partial class CpuRun
             Interlocked.Add(ref solved, result.Count);
         });
         counts[rise.Loops] = solved == rows ? 0 : 1;
+        workers.For(rows, (_, from, to) => kernel(columns, from, to, new("") { IsLast = true }));
     }
 
     void Execute(Ascend ascend)

@@ -19,7 +19,7 @@ static class Roles
         Role.Parts => ("column numbers", "", "counts"),
         Role.Climb => ("column link, column done", "", ""),
         Role.Ascend => ("column link, column waits, column start, column members", "", ""),
-        Role.Rise => ("column link, column words, number begin", "combined, next", ""),
+        Role.Rise => ("column link, column words, number begin", "combined, next, going", ""),
         Role.Function => ("", "", "writes, several"),
         Role.Sizes or Role.Emplace or Role.Compact => ("rows rows", "", ""),
         Role.Stage => ("rows rows, column made", "", "counts"),
