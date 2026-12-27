@@ -72,6 +72,19 @@ public class PrepareTests
         }
     });
 
+    /// <summary>A card's first program has all kernels of the commands translated too, which are many.</summary>
+    [Fact]
+    public void Kernels_are_translated_on_several_cores() => OnCards(devices =>
+    {
+        if (Environment.ProcessorCount == 1) return;
+        foreach (var device in devices)
+        {
+            Encoded.Prepare(device);
+            var most = device is GpuDevice gpu ? gpu.MostTranslatedAtOnce : ((CudaDevice)device).MostTranslatedAtOnce;
+            Assert.True(most > 1, $"{device.Name}: {most}");
+        }
+    });
+
     [Fact]
     public void Translated_kernels_of_CUDA_are_kept_in_a_folder()
     {

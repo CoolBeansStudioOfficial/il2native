@@ -174,11 +174,16 @@ sealed unsafe class CudaSession : IDisposable
         return (made, modules);
     }
 
+    readonly Simultaneous translating = new();
+
+    /// <summary>For tests: how many modules were translated at the same time, at the most.</summary>
+    public int MostTranslatedAtOnce => translating.Most;
+
     IReadOnlyList<byte[]> Linked(IReadOnlyList<string> modules)
     {
         try
         {
-            return [.. Partitioner.Create(modules, EnumerablePartitionerOptions.NoBuffering).AsParallel().AsOrdered().Select(Link)];
+            return [.. Partitioner.Create(modules, EnumerablePartitionerOptions.NoBuffering).AsParallel().AsOrdered().Select(m => translating.Do(() => Link(m)))];
         }
         catch (AggregateException several)
         {

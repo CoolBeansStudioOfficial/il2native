@@ -22,6 +22,7 @@ sealed unsafe class NativeGpu : GpuApi
     readonly nint device;
     readonly nint queue;
     readonly bool takesThreads;
+    readonly Canopy.Parallel.Simultaneous translating = new();
     readonly ulong maxBinding, maxBufferSize;
     readonly int maxStorageBuffers;
     readonly uint alignment;
@@ -140,6 +141,8 @@ sealed unsafe class NativeGpu : GpuApi
 
     public override bool HasTimestamps => hasTimes;
 
+    public override int MostTranslatedAtOnce => translating.Most;
+
     [UnmanagedCallersOnly]
     static void OnLost(nint* device, int reason, Native.StringView message, void* signals, void* _) =>
         ((Signals)GCHandle.FromIntPtr((nint)signals).Target!).Lost = $"The device was lost. {message}";
@@ -201,7 +204,7 @@ sealed unsafe class NativeGpu : GpuApi
         {
             // Some take a hundred times as long as others, so threads take one at a time.
             var each = Partitioner.Create(Enumerable.Range(0, texts.Count).Where(i => made[i] == 0), EnumerablePartitionerOptions.NoBuffering);
-            System.Threading.Tasks.Parallel.ForEach(each, i => made[i] = Now(texts[i], layout));
+            System.Threading.Tasks.Parallel.ForEach(each, i => made[i] = translating.Do(() => Now(texts[i], layout)));
             ThrowIfLost();
             if (signals.Error is null && !made.Contains(0)) return new(made);
         }

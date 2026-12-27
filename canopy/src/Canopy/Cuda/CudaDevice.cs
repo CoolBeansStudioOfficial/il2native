@@ -76,6 +76,9 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
     /// <summary>For tests: the sum of what the last run noted as times of rules.</summary>
     internal ulong Noted => session?.Noted ?? 0;
 
+    /// <summary>For tests: how many modules were translated at the same time, at the most.</summary>
+    internal int MostTranslatedAtOnce => session?.MostTranslatedAtOnce ?? 0;
+
     /// <summary>For tests: what the card has, as if it had no more.</summary>
     internal ulong MostBytes { get; set; } = ulong.MaxValue;
 

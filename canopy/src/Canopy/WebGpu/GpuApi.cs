@@ -37,6 +37,9 @@ abstract class GpuApi : IDisposable
 
     public abstract bool HasTimestamps { get; }
 
+    /// <summary>For tests: how many kernels were translated at the same time by threads of Canopy's own, at the most.</summary>
+    public virtual int MostTranslatedAtOnce => 0;
+
     /// <summary>What tells this card and its driver from others, if answers about them may be kept.</summary>
     public virtual string? Identity => null;
 

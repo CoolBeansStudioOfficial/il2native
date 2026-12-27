@@ -74,6 +74,9 @@ sealed class GpuDevice(string name, bool isDedicated, Func<ValueTask<GpuApi>> op
     /// <summary>For tests: whether the card computes that right, if it was asked.</summary>
     internal bool? SeesWindows => session?.Probed;
 
+    /// <summary>For tests: how many kernels were translated at the same time, at the most.</summary>
+    internal int MostTranslatedAtOnce => session?.MostTranslatedAtOnce ?? 0;
+
     /// <summary>What the last run gave to the queue, for tests.</summary>
     internal int Submissions { get; private set; }
 
@@ -264,6 +267,9 @@ sealed partial class GpuSession : IDisposable
     public sealed record Loaded(Buffer Script, Views Views, int Windows, IReadOnlyList<nint> Pipelines);
 
     readonly GpuApi api;
+
+    public int MostTranslatedAtOnce => api.MostTranslatedAtOnce;
+
     readonly nint secondLayout;
     readonly nint times;
     readonly long mostWords;
