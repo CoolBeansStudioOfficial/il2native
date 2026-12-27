@@ -28,7 +28,7 @@ sealed partial class Divider
             var down = tree as SolveDown;
             var type = down?.Start.Type;
             return cpu.AddClimb(
-                named[Tree.Links(n)], Of(Parameter.ClimbDone, Tree.Once), down is null ? writes : ValueColumns(tree, n, 1), writes, type is null ? [Primitive.I32, Primitive.I32] : layouts.Leaves(type),
+                NumberOf(partition, Tree.Links(n)), Of(Parameter.ClimbDone, Tree.Once), down is null ? writes : ValueColumns(tree, n, 1), writes, type is null ? [Primitive.I32, Primitive.I32] : layouts.Leaves(type),
                 w => [.. Tell(w, partition, told, 0).Select(w.Keep)],
                 (w, known) => type is null ? Tell(w, partition, told, 1, [.. known.Select(k => new Value(new PrimitiveType(Primitive.I32), [k]))]) : Tell(w, partition, told, 1, new Value(type, known)));
         }
@@ -37,14 +37,14 @@ sealed partial class Divider
         {
             var known = divided.Together[(SolveUp)tree];
             return cpu.AddRise(
-                named[Tree.Links(n)], Of(Parameter.RiseWords, Tree.Once), writes, known.States, known.All, known.Start, (w, state) => Tell(w, partition, told, 1, new Value(new PrimitiveType(Primitive.I32), [state]))[0]);
+                NumberOf(partition, Tree.Links(n)), Of(Parameter.RiseWords, Tree.Once), writes, known.States, known.All, known.Start, (w, state) => Tell(w, partition, told, 1, new Value(new PrimitiveType(Primitive.I32), [state]))[0]);
         }
 
         KernelReads AddAscend()
         {
             var type = ((SolveUp)tree).Start.Type;
             return cpu.AddAscend(
-                named[Tree.Links(n)], Of(Parameter.AscendWaits, Tree.Once), Of(Parameter.GatherStart, Tree.Second), Of(Parameter.GatherMembers, Tree.Second), ValueColumns(tree, n, 1), writes, layouts.Leaves(type),
+                NumberOf(partition, Tree.Links(n)), Of(Parameter.AscendWaits, Tree.Once), Of(Parameter.GatherStart, Tree.Second), Of(Parameter.GatherMembers, Tree.Second), ValueColumns(tree, n, 1), writes, layouts.Leaves(type),
                 w => [.. Tell(w, partition, told, 0).Select(w.Keep)], (w, soFar, child) => Tell(w, partition, told, 1, new(type, soFar), new(type, child)), (w, state) => Tell(w, partition, told, 2, new Value(type, state)));
         }
     }

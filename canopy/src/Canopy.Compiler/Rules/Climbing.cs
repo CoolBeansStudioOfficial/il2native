@@ -34,6 +34,9 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Value">Its place among those that it gives.</param>
 [Fact(Combine.Union)] public readonly partial record struct NeedsValue(Ref<Node> Tree, int Value);
 
+/// <summary>That what the rows of a tree link to is a column of theirs as it stands, by its part among those of the table. Then it is read there, and nothing copies it.</summary>
+[Fact(Combine.Only)] public readonly partial record struct LinkColumn(Ref<Node> Tree, int Part);
+
 /// <summary>The variable of the rows of a tree.</summary>
 [Fact(Combine.Only)] public readonly partial record struct RowIs(Ref<Node> Tree, Ref<Node> Variable);
 
@@ -304,6 +307,17 @@ public static class Climbing
 
     [Rule] static Facts<StatesOf> StatesTogether(Table<StatesIn> all) => from one in all select new StatesOf(one.Solution, one.Number);
 
+    [Rule]
+    static Facts<LinkColumn> LinksAsTheyStand(Table<Inside> parts, Table<Inside> rows) =>
+        from part in parts.Rows
+        where part.Of.Kind is NodeKind.SolveDown or NodeKind.SolveUp or NodeKind.Follow && part.Role == 1 && part.Part.Kind == NodeKind.ColumnOf
+        join row in rows.Rows on new { part.Of, Role = 0 } equals new { row.Of, row.Role }
+        where part.Part.First == row.Part
+        from table in part.Part.Declared
+        from field in table.Columns.Rows
+        where field.Name == part.Part.Name
+        select new LinkColumn(part.Of, Labels.PartOf(table.Columns.IndexOf(field) ?? 0, 0));
+
     static int Together(Ref<ChildrenOf> all, int one, int other) => all.All.At(one * all.States + other) is { } known ? known.Is : -1;
 
     /// <summary>
@@ -445,7 +459,7 @@ public static class Climbing
         return number switch
         {
             Tree.Ranges or Tree.Members or Tree.HandedOn => false,
-            Tree.Link => true,
+            Tree.Link => tree.Tree.LinkColumn is null,
             Tree.Second => kind is NodeKind.Visit or NodeKind.Collapse || (kind == NodeKind.SolveUp && IsCpu(tree) && tree.Tree.IsFree is null),
             Tree.Once => IsCpu(tree) || kind == NodeKind.Collapse,
             Tree.NoLoop => IsCpu(tree) && kind != NodeKind.Collapse,
@@ -877,6 +891,13 @@ public static class Climbing
     // Where all of it is.
 
     static Label NameOf(Ref<Node> tree, Ref<Node> variable, int leaf) => new(Parameter.RelationColumn, tree.Number, Labels.PartOf(variable.Operator, leaf));
+
+    [Rule]
+    static Facts<AlsoCalled> Links(Table<TreeAt> trees) =>
+        from tree in trees.Rows
+        from part in tree.Tree.LinkColumn
+        from table in TableOf(tree.Tree)
+        select new AlsoCalled(tree.In, Tree.Links(tree.Tree.Number), new Label(Parameter.TableColumn, table.Number, part));
 
     [Rule]
     static Facts<AlsoCalled> HandedVariables(Table<TreeAt> trees, Table<PassesOn> variables, Table<TypeColumn> columns) =>
