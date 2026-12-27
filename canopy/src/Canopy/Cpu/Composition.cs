@@ -15,7 +15,8 @@ namespace Canopy.Cpu;
 /// <param name="lasts">How many last numbers there could be.</param>
 /// <param name="names">What each first number stands for, if that is not the number itself.</param>
 /// <param name="meeting">How many pairs there are if each counts as often as it is found.</param>
-sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStarts, int[] ends, int firsts, int middleCount, long lasts, int[]? names, long meeting, Workers workers)
+/// <param name="longest">The most last ones that a middle one of a first number has.</param>
+sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStarts, int[] ends, int firsts, int middleCount, long lasts, int[]? names, long meeting, int longest, Workers workers)
 {
     const int Line = 8;
 
@@ -38,7 +39,7 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
     void MakeRows(int pairs)
     {
         // A row of bits is read about as quickly as one of 512 bits is set.
-        if (!hasBits) return;
+        if (!hasBits || longest <= Math.Max(lasts / 512, 16)) return;
         rows = new int[middleCount];
 
         // How many have more than so many, twice as many, four times as many and so on.
