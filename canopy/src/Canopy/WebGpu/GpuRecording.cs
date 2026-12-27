@@ -1791,22 +1791,22 @@ sealed class GpuRecording
             case Divide divide:
             {
                 var rows = Rows(divide.Rows);
-                var flags = NewSlot();
-                Place(flags, rows);
-                Run(GpuCommands.Begins, rows, [rows, SlotOrNone(divide.Order), flags, divide.Words.Length, .. divide.Words.Select(Slot)]);
-                yield return default;
                 if (IsAtOnce)
                 {
                     var said = Said(rows, 2);
                     yield return default;
                     PlaceColumn(divide.Start, rows, more: 1);
-                    RunAtOnce(said, GpuCommands.StartsAtOnce, rows, [rows, flags, said.Total, Slot(divide.Start)], least: 1);
+                    RunAtOnce(said, GpuCommands.GroupsAtOnce, rows, [rows, SlotOrNone(divide.Order), said.Total, Slot(divide.Start), divide.Words.Length, .. divide.Words.Select(Slot)], least: 1);
                     yield return default;
-                    finished.AddRange([flags, said.Total]);
+                    finished.Add(said.Total);
                     Add(Step.Read, Rows(divide.Groups), said.Total, Rows(Schedule.One));
                     break;
                 }
 
+                var flags = NewSlot();
+                Place(flags, rows);
+                Run(GpuCommands.Begins, rows, [rows, SlotOrNone(divide.Order), flags, divide.Words.Length, .. divide.Words.Select(Slot)]);
+                yield return default;
                 var places = PlacesOf(flags, rows, out var groups);
                 yield return default;
                 finished.AddRange([flags, places]);

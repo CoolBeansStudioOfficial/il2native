@@ -1414,6 +1414,13 @@ static class GpuCommands
     /// <summary>How many rows one workgroup of <see cref="AtOnce"/> has.</summary>
     public const int RowsAtOnce = 4096;
 
+    /// <summary>How amounts of one word are added up in <see cref="AtOnce"/>.</summary>
+    const string Adding = """
+        fn plus(a: u32, b: u32) -> u32 { return a + b; }
+        fn whole_of(a: u32) -> u32 { return a; }
+        fn halves_of(a: u32) -> vec4<u32> { return vec4<u32>(a & 0xffffu, a >> 16u, 0u, 0u); }
+        """;
+
     /// <summary>
     /// A kernel that finds the total of the amounts before each row and uses it in the same pass. Each workgroup says what its rows have together,
     /// and adds up what those before it said until one says what all before it have. No device promises that a workgroup goes on while another
@@ -1427,10 +1434,10 @@ static class GpuCommands
     /// <param name="isWide">Whether the amounts and the totals have two words.</param>
     /// <param name="empty">What the one workgroup of no rows does.</param>
     /// <param name="of">The amount of a narrow <c>row</c>.</param>
-    static string AtOnce(string body, bool isWide = false, string empty = "", string of = "v", string first = "", string together = "")
+    static string AtOnce(string body, bool isWide = false, string empty = "", string of = "v", string first = "", string together = "", string? amounts = null)
     {
         var (part, value, words) = isWide ? ("vec4<u32>", "vec2<u32>", 4) : ("u32", "u32", 2);
-        var helpers = isWide
+        var helpers = amounts is not null ? amounts + Adding : isWide
             ? """
               fn amount_of(row: u32, rows: u32) -> vec4<u32> {
                   if (row >= rows) { return vec4<u32>(); }
@@ -1464,10 +1471,7 @@ static class GpuCommands
                   return select(vec4<u32>(), amounts_of(heap[(at(1u) + row) >> 2u]), vec4<u32>(row, row + 1u, row + 2u, row + 3u) < vec4<u32>(rows));
               }
 
-              fn plus(a: u32, b: u32) -> u32 { return a + b; }
-              fn whole_of(a: u32) -> u32 { return a; }
-              fn halves_of(a: u32) -> vec4<u32> { return vec4<u32>(a & 0xffffu, a >> 16u, 0u, 0u); }
-              """.Replace("AMOUNTS", of);
+              """.Replace("AMOUNTS", of) + Adding;
 
         // Four rows that follow each other are read by one access where a row takes one word.
         var read = isWide
@@ -1633,8 +1637,9 @@ static class GpuCommands
     public static readonly string KeepAtOnce = AtOnce(
         "if (i == 0u) { " + SayTotal + " }\n                if (amount != 0u) { set_word(at(3u) + place, row); }");
 
-    // Rows, flags, total, starts, groups. There is one entry after the last group.
-    public static readonly string StartsAtOnce = AtOnce(
+    // Rows, order or 0, total, starts, how many words, words. A row begins a group if a word of it is another one than that of the row before it.
+    // There is one entry after the last group.
+    public static readonly string GroupsAtOnce = AtOnce(
         """
         if (i == 0u && isLast && member == 0u) {
                         set_word(at(2u) + 1u, through);
@@ -1642,7 +1647,53 @@ static class GpuCommands
                     }
                     if (amount != 0u) { set_word(at(3u) + place, row); }
         """,
-        empty: "set_word(at(3u), 0u);");
+        empty: "set_word(at(3u), 0u);",
+        amounts: """
+            fn amount_of(row: u32, rows: u32) -> u32 {
+                if (row >= rows) { return 0u; }
+                if (row == 0u) { return 1u; }
+                var a = row - 1u;
+                var b = row;
+                if (script[1] != 0u) {
+                    a = word_at(at(1u) + a);
+                    b = word_at(at(1u) + b);
+                }
+                for (var w = 0u; w < script[4]; w++) {
+                    let word = at(5u + w);
+                    if (word_at(word + a) != word_at(word + b)) { return 1u; }
+                }
+                return 0u;
+            }
+
+            // The same for four rows, the first of which is a multiple of four, as each column begins at a multiple of four words. Without an order four
+            // words that follow each other are compared with those that begin one before them.
+            fn four_of(row: u32, rows: u32) -> vec4<u32> {
+                if (row >= rows) { return vec4<u32>(); }
+                let is_there = vec4<u32>(row, row + 1u, row + 2u, row + 3u) < vec4<u32>(rows);
+                var begins = vec4<u32>(select(0u, 1u, row == 0u), 0u, 0u, 0u);
+                if (script[1] == 0u) {
+                    for (var w = 0u; w < script[4]; w++) {
+                        let word = at(5u + w);
+                        let own = heap[(word + row) >> 2u];
+                        var last = own.x;
+                        if (row != 0u) { last = word_at(word + row - 1u); }
+                        begins |= select(vec4<u32>(), vec4<u32>(1u), own != vec4<u32>(last, own.xyz));
+                    }
+                } else {
+                    let read = heap[(at(1u) + row) >> 2u];
+                    let own = select(vec4<u32>(read.x), read, is_there);
+                    var last = own.x;
+                    if (row != 0u) { last = word_at(at(1u) + row - 1u); }
+                    let before = vec4<u32>(last, own.xyz);
+                    for (var w = 0u; w < script[4]; w++) {
+                        let word = at(5u + w);
+                        for (var i = 0u; i < 4u; i++) { if (word_at(word + own[i]) != word_at(word + before[i])) { begins[i] = 1u; } }
+                    }
+                }
+                return select(vec4<u32>(), begins, is_there);
+            }
+
+            """);
 
     // One entry for each row, four at a time where four rows are left.
     const string StoreFour = """
@@ -2098,10 +2149,10 @@ static class GpuCommands
 
     /// <summary>What there is besides on a device with subgroups.</summary>
     /// <summary>The kernels whose second group is where workgroups say what they have found.</summary>
-    public static bool IsSaying(string? command) => command is not null && (command == ClearSaid || command == SweepCount || command == SweepStarts || command == SweepScatter || command == SweepScatterWide || command == KeepAtOnce || command == StartsAtOnce
+    public static bool IsSaying(string? command) => command is not null && (command == ClearSaid || command == SweepCount || command == SweepStarts || command == SweepScatter || command == SweepScatterWide || command == KeepAtOnce || command == GroupsAtOnce
         || command == TotalsAtOnce || command == RunningAtOnce || command == BitTotalsAtOnce);
 
-    public static readonly IReadOnlyList<string> WithSubgroups = [WideDigits.Count, WideDigits.Scatter, SweepScatter, SweepScatterWide, KeepAtOnce, StartsAtOnce, TotalsAtOnce, RunningAtOnce, BitTotalsAtOnce];
+    public static readonly IReadOnlyList<string> WithSubgroups = [WideDigits.Count, WideDigits.Scatter, SweepScatter, SweepScatterWide, KeepAtOnce, GroupsAtOnce, TotalsAtOnce, RunningAtOnce, BitTotalsAtOnce];
 
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static readonly IReadOnlyList<string> All =
