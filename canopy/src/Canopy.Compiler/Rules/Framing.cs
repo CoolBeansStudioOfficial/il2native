@@ -61,8 +61,8 @@ public enum Role
     /// <summary>A growing set in which something is looked for, and a column that holds words of what is in a table.</summary>
     Set, Held,
 
-    /// <summary>A column that is zero until a body stores something, one whose values wait in registers, and one where they do until a total says where they go.</summary>
-    Cleared, Kept, Delayed,
+    /// <summary>A column that is zero until a body stores something, and one whose values wait in registers.</summary>
+    Cleared, Kept,
 
     /// <summary>One of the states that a row may be in, a total, a result whose rows one of them counts, and a column that may have less room than there are rows.</summary>
     Case, Total, Counted, Bounded,
@@ -105,6 +105,9 @@ public enum Role
 
     /// <summary>What a row of a kernel of the CPU does where its first lookup is in a table of keys: the rows of a place are the place itself.</summary>
     Direct,
+
+    /// <summary>A column whose values wait in registers until a total says where they go.</summary>
+    Delayed,
 }
 
 /// <summary>
