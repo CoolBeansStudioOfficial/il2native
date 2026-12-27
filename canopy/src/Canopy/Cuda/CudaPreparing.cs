@@ -6,7 +6,7 @@ namespace Canopy.Cuda;
 /// <summary>A small step between commands. What <c>a</c> to <c>e</c> are is said at <see cref="CudaPreparing.Operands"/>.</summary>
 enum Step
 {
-    End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot, IfMore, Shift, GrowExactly, RenewExactly, Gap, IfAtMost, PlaceIfAllowed, Part, Above, PlaceForNow, Count, Lengthen, RoomFor, Kept,
+    End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot, IfMore, Shift, GrowExactly, RenewExactly, Gap, IfAtMost, PlaceIfAllowed, Part, Above, PlaceForNow, Count, Lengthen, RoomFor, Kept, GapFor, MustFit,
 }
 
 /// <summary>A kernel that follows a preparation.</summary>
@@ -151,13 +151,18 @@ static class CudaPreparing
         Step.Renew or Step.RenewExactly => "pr-wu",
 
         // How many bytes are free next to each other. All that is free may be in many small places.
+        // The same if b rows of c bytes are wanted there: if they are not free next to each other, but more is free elsewhere, the columns are pushed together.
         Step.Gap => "w----",
+        Step.GapFor => "wr---",
+
+        // The run lacks room if a is more than b, for rows of c bytes.
+        Step.MustFit => "rr---",
         _ => "-----",
     };
 
-    static bool IsAlone(Step step) => step is Step.Break or Step.EndRound or Step.Begin or Step.Gap or Step.Count;
+    static bool IsAlone(Step step) => step is Step.Break or Step.EndRound or Step.Begin or Step.Gap or Step.GapFor or Step.Count;
 
-    static bool OnlyComputes(Step step) => step is Step.RoomFor or Step.Kept or Step.Scale or Step.Add or Step.Divide or Step.Shift or Step.Hear or Step.MustEqual or Step.Subtract or Step.If or Step.IfNot or Step.IfMore or Step.IfAtMost or Step.Part or Step.Above or Step.Break or Step.EndRound;
+    static bool OnlyComputes(Step step) => step is Step.RoomFor or Step.Kept or Step.MustFit or Step.Scale or Step.Add or Step.Divide or Step.Shift or Step.Hear or Step.MustEqual or Step.Subtract or Step.If or Step.IfNot or Step.IfMore or Step.IfAtMost or Step.Part or Step.Above or Step.Break or Step.EndRound;
 
     /// <summary>Writes the scripts of a preparation, each for one launch of the kernel.</summary>
     /// <param name="steps">Its steps, each six words.</param>
@@ -701,17 +706,21 @@ static class CudaPreparing
                 return;
             }
 
-            if (step == {{(int)Step.Gap}}u) {
-                if (tid == 0u) { widest = 0ul; }
-                sync();
-                for (uint i = tid; i <= (uint)near[5]; i += 256u) {
-                    var from = near[7];
-                    if (i > 0u) { from = place_start(i - 1u) + taken(place_size(i - 1u)); }
-                    var end = near[7] + near[4];
-                    if (i < (uint)near[5]) { end = place_start(i); }
-                    atomicMax(&widest, end - from);
+            if (step == {{(int)Step.Gap}}u || step == {{(int)Step.GapFor}}u) {
+                for (uint attempt = 0u; attempt < 2u; attempt++) {
+                    if (tid == 0u) { widest = 0ul; }
+                    sync();
+                    for (uint i = tid; i <= (uint)near[5]; i += 256u) {
+                        var from = near[7];
+                        if (i > 0u) { from = place_start(i - 1u) + taken(place_size(i - 1u)); }
+                        var end = near[7] + near[4];
+                        if (i < (uint)near[5]) { end = place_start(i); }
+                        atomicMax(&widest, end - from);
+                    }
+                    sync();
+                    if (attempt != 0u || step == {{(int)Step.Gap}}u || widest >= near[b] * c || near[4] - near[2] <= widest + widest / 64ul) { break; }
+                    push_together();
                 }
-                sync();
                 if (tid == 0u) { near[a] = widest; }
                 sync();
                 return;
@@ -827,6 +836,14 @@ static class CudaPreparing
             else if (step == {{(int)Step.Part}}u) { near[a] = near[b] + near[c] * d; }
             else if (step == {{(int)Step.Above}}u) { near[a] = near[b] > near[c] ? near[b] : 0ul; }
             else if (step == {{(int)Step.Kept}}u) { near[a] = near[b] <= near[c] ? near[b] + d : 0ul; }
+            else if (step == {{(int)Step.MustFit}}u) {
+                if (near[a] > near[b]) {
+                    var needs = near[a] * c;
+                    var used = near[2] - min(near[2], near[b] * c);
+                    near[0] = 1ul;
+                    near[6] = used + needs <= near[4] ? near[4] + needs : used + needs;
+                }
+            }
             else if (step == {{(int)Step.RoomFor}}u) {
                 // Columns begin at multiples of 16 bytes, so a little is lost between them.
                 var room = near[b] / c;

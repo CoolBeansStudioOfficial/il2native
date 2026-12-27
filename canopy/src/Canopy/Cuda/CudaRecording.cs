@@ -208,9 +208,11 @@ sealed class CudaRecording
     /// </summary>
     void PlaceForNow(IReadOnlyList<FoldResult> results, int rows, int room)
     {
-        var free = NewCount();
-        Add(Step.Gap, free);
-        Add(Step.RoomFor, room, free, Math.Max(1, results.Sum(r => r.Scale * r.Columns.Sum(SizeOf))), rows);
+        // One result gets all that is free, so that there is nothing to do again if that is too little: the run lacks room.
+        var (free, bytes, isOnly) = (NewCount(), Math.Max(1, results.Sum(r => r.Scale * r.Columns.Sum(SizeOf))), results.Count == 1);
+        if (isOnly) Add(Step.GapFor, free, rows, bytes);
+        else Add(Step.Gap, free);
+        Add(Step.RoomFor, room, free, bytes, rows);
         foreach (var result in results)
         {
             var entries = result.Scale == 1 ? room : Scaled(room, result.Scale);
@@ -220,7 +222,8 @@ sealed class CudaRecording
             nextSteps.Add(() =>
             {
                 var kept = NewCount();
-                Add(Step.Kept, kept, Rows(result.Rows), room, 16);
+                if (isOnly) Add(Step.MustFit, Rows(result.Rows), room, bytes);
+                Add(Step.Kept, kept, Rows(result.Rows), room, isOnly ? 0 : 16);
                 var made = result.Scale == 1 ? kept : Scaled(kept, result.Scale);
                 foreach (var column in result.Columns) TrimColumn(column, made);
             });
@@ -1744,12 +1747,17 @@ sealed class CudaRecording
             case Fold fold:
             {
                 // What is known at once of every tile: its map, and what is carried to the row after it.
-                var (blocks, maps) = (NewCount(), NewSlot());
-                Add(Step.Divide, blocks, Rows(fold.Rows), fold.GroupRows);
-                Place(maps, blocks, 4 * (fold.MapWords + fold.StartWords), 4 * (fold.MapWords + fold.StartWords));
-
                 int Entries(FoldResult result, int rows) => result.Scale == 1 ? rows : Scaled(rows, result.Scale);
                 List<FoldResult> counted = [.. fold.Results.Where(r => r.Counted >= 0)];
+
+                // If there is one state, and the rows of one result are all that is counted, the status has that.
+                var (blocks, maps) = (NewCount(), counted.Count == 1 && fold is { MapWords: 2, StartWords: 2 } ? 0 : NewSlot());
+                if (maps > 0)
+                {
+                    Add(Step.Divide, blocks, Rows(fold.Rows), fold.GroupRows);
+                    Place(maps, blocks, 4 * (fold.MapWords + fold.StartWords), 4 * (fold.MapWords + fold.StartWords));
+                }
+
                 foreach (var result in fold.Results)
                 {
                     var entries = result.Counted < 0 ? Entries(result, Rows(result.Rows)) : 0;
@@ -1762,18 +1770,19 @@ sealed class CudaRecording
                 if (counted.Count > 0) lastSteps.Add(() => PlaceForNow(counted, Rows(fold.Rows), room));
                 int[] numbers = [maps, .. fold.Results.Select(r => r.Counted < 0 ? 0 : Rows(r.Rows))];
                 RunChain(null, numbers, fold.Kernel);
-                if (counted.Count > 0)
+                if (counted.Count == 1) yield return default;
+                else if (counted.Count > 1)
                 {
                     yield return default;
 
                     // Whoever has more results than room gets as much as they need, and then all of it is done again.
                     var again = NewCount();
-                    if (counted.Count > 1) Add(Step.Subtract, again, one, one);
+                    Add(Step.Subtract, again, one, one);
                     foreach (var result in counted)
                     {
-                        var more = counted.Count > 1 ? NewCount() : again;
+                        var more = NewCount();
                         Add(Step.Above, more, Rows(result.Rows), room);
-                        if (counted.Count > 1) Add(Step.Add, again, again, more);
+                        Add(Step.Add, again, again, more);
                         var entries = Entries(result, more);
                         foreach (var column in result.Columns) Add(Step.RenewExactly, Slot(column), entries, SizeOf(column), NewCount());
                     }
@@ -1787,7 +1796,7 @@ sealed class CudaRecording
                     }
                 }
 
-                finished.Add(maps);
+                if (maps > 0) finished.Add(maps);
                 break;
             }
 
