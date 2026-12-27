@@ -593,8 +593,24 @@ static class TreeLines
         Tree.FreeDeep => FreeDeep(t, i),
         Tree.FreeKids => FreeKids(t, i),
         Tree.FreeClimb => FreeClimb(t, i),
-        // Whoever comes to a row last goes on with it, or else its parent waits for it for ever.
-        _ => i switch { 0 => ToComeAt(t, Here), 1 => Say.Get(CellsOf(t), 0), 2 => ToCome(t, 1), 3 => Say.Differ(2, Zero), 4 => Say.Give(3), _ => Say.Nothing() },
+        _ => FreeLeft(t, i),
+    };
+
+    /// <summary>
+    /// Whether a row has no state yet. Whoever comes to a row last goes on with it, or else its parent waits for it for ever. If no row climbed because
+    /// some are too far from the roots, no row says that it waits, and none has a state.
+    /// </summary>
+    static SaidLine FreeLeft(Ref<TreeBody> t, int i) => i switch
+    {
+        0 => ToComeAt(t, Here),
+        1 => Say.Get(CellsOf(t), 0),
+        2 => ToCome(t, 1),
+        3 => Say.Differ(2, Zero),
+        4 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeDeep)),
+        5 => Say.Differ(4, Zero),
+        6 => Say.Op(BinaryKind.Or, 3, 5),
+        7 => Say.Give(6),
+        _ => Say.Nothing(),
     };
 
     /// <summary>The state of no children has no bits.</summary>
