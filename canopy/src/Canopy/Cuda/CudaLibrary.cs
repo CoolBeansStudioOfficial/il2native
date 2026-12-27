@@ -491,9 +491,12 @@ static class CudaLibrary
         // Each warp takes a share of the rows and then another one. The first is its own, without asking. So nobody may wait for
         // the shares of others, whose blocks perhaps cannot begin before this one ends. Shares are small, so that rows are done nearly in
         // their order: where rows ask others what they know, as those of a tree do, most ask rows before them, and find them done. There, more
-        // shares are worth it for fewer rows too.
+        // shares are worth it for fewer rows too. They are powers of two, so that no two share what memory gives at once.
         own uint shares;
-        uint share_size(uint rows, uint each_) { return min(max((rows / (blocks * 8u * each_) + 31u) & ~31u, 32u), 256u); }
+        uint share_size(uint rows, uint each_) {
+            var even = rows / (blocks * 8u * each_);
+            return even <= 32u ? 32u : even >= 128u ? 256u : 1u << (32u - clz(even - 1u));
+        }
         ulong next_share(ulong all_) {
             if (shares == 0u) {
                 shares = 1u;
