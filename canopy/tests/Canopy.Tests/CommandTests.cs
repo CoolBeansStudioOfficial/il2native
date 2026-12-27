@@ -250,12 +250,18 @@ public partial class CommandTests
     /// Cards with large enough subgroups sort by a digit in one pass. Here they do it at every size, with a heap seen through several
     /// bindings that holds whatever a run before may have left.
     /// </summary>
-    [Theory, InlineData(nameof(HeapLeft.Ones)), InlineData(nameof(HeapLeft.One)), InlineData(nameof(HeapLeft.Random))]
+    /// <param name="sweptRows">Up to how many rows, as a power of two, nothing is cleared between the passes.</param>
+    [Theory, InlineData(nameof(HeapLeft.Ones), 28), InlineData(nameof(HeapLeft.One), 28), InlineData(nameof(HeapLeft.Random), 28), InlineData(nameof(HeapLeft.Random), 0)]
     [Trait("Needs", "Cards")]
-    public void Sort_in_one_sweep(string left) => Devices.WithOwn(library =>
+    public void Sort_in_one_sweep(string left, int sweptRows) => Devices.WithOwn(library =>
     {
         if (library is null) return;
-        foreach (var card in library.Devices.Cast<Canopy.WebGpu.GpuDevice>()) (card.DigitsFrom, card.WindowBits, card.Left) = (0, 20, Enum.Parse<HeapLeft>(left));
+        foreach (var card in library.Devices.Cast<Canopy.WebGpu.GpuDevice>())
+        {
+            (card.DigitsFrom, card.WindowBits, card.Left) = (0, 20, Enum.Parse<HeapLeft>(left));
+            card.Bounds = card.Bounds with { SweptRowsInAPass = sweptRows };
+        }
+
         foreach (var size in (int[])[1, 2, 3, 63, 255, 256, 4095, 4096, 4097, 8192, 8193, 100_000])
             SortOn(size, Devices.On(library).Where(d => d.Backend == Backend.WebGpu));
 
