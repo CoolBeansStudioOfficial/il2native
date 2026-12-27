@@ -899,8 +899,9 @@ partial class CpuRun
             return;
         }
 
-        // All that cores remember together is no more than a quarter of the rows, however long their ways are.
-        var remembered = Math.Max(workers.Bounds.ClimbRemembered, rows / (4 * workers.Count));
+        // One core remembers its whole way. Several together remember no more than a quarter of the rows, and the part of one of them is still in its cache when it
+        // goes over it for the second time.
+        var remembered = Math.Max(workers.Bounds.ClimbRemembered, workers.Count == 1 ? rows : rows / (4 * workers.Count));
         var loops = 0;
         workers.For(rows, (_, from, to) =>
         {
