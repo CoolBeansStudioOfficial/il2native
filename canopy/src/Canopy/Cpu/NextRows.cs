@@ -23,22 +23,15 @@ sealed class NextRows
     /// <summary>Whether there is anything to ask for.</summary>
     public bool IsAsking { get; private set; }
 
-    /// <summary>Says where the lists of the rows that have a fact begin.</summary>
-    public void GoesAlong(int fact, int[] starts)
+    /// <summary>Says where the lists of the rows that have a fact begin, and that a column is read in their order. It may be said again.</summary>
+    public void GoesAlong(int fact, int[] starts, int[] column)
     {
         if (starts.Length < Few) return;
         if (fact >= lists.Length) Array.Resize(ref lists, fact + 1);
-        lists[fact] = (starts, null, null);
-        IsAsking = true;
-    }
-
-    /// <summary>Says which column is read in the order of the lists.</summary>
-    public void GoesAlong(int fact, int[] starts, int[] column)
-    {
-        if (starts.Length < Few || fact >= lists.Length) return;
         ref var list = ref lists[fact];
-        if (list.One is null) list.One = column;
-        else list.Two ??= column;
+        IsAsking = true;
+        if (list.Starts != starts) list = (starts, column, null);
+        else if (list.One != column) list.Two ??= column;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

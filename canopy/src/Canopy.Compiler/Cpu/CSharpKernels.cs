@@ -70,13 +70,15 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth) : TargetKernels
             w.Taken = (p.Fact.Known, p.Fact.Words);
             p.Use.Body!(w);
         }, spreads: spreads));
-        var reads = kernels.Add(() => new(Role.Push) { Inner = [.. facts.Select(f => FactOf(f) with { Inner = [.. f.Uses.Select(UseOf)] })] }, writers.Values, facts.Select(f => f.Rows));
+        var reads = kernels.Add(() => new(Role.Push) { Inner = [.. facts.Select(f => FactOf(f) with { Inner = [.. f.Uses.Select(UseOf)] }), .. facts.SelectMany((f, i) => f.Uses.Where(u => u.Start >= 0).SelectMany(u => ListedBy(u).Select(c => new Fill(Role.Listed, i, u.Start, c))))] }, writers.Values, facts.Select(f => f.Rows));
         return reads with { Columns = reads.Columns.With([.. facts.SelectMany(f => f.Uses).SelectMany(u => new[] { u.Start, u.Members }).Concat(facts.Where(f => f.IsAwaited).Select(f => f.Words)).Where(c => c >= 0)]) };
+
+        // What its lines read in the order of the list, or the list itself.
+        IEnumerable<int> ListedBy(Waiting use) => use.Target < 0 && writers[use].Listed is { Count: > 0 } listed ? listed : use.Members >= 0 ? [use.Members] : [];
 
         Fill UseOf(Waiting use) => new(Role.Use, use.Start, use.Members, use.Target, use.Target >= 0 ? spreads[use.Target].Fact : 0)
         {
             Lines = use.Target >= 0 ? [] : writers[use].Lines.Code,
-            Inner = [.. use.Target >= 0 || use.Start < 0 ? [] : writers[use].Listed.Select(c => new Fill(Role.Listed, c))],
         };
     }
 

@@ -55,10 +55,7 @@ public sealed class CpuSpread
     /// <summary>For facts with values that one core goes on with in order: what waits.</summary>
     internal MonotoneQueue? Queue { get; init; }
 
-    /// <summary>Says where the lists of what waits for a fact begin, before the first is taken.</summary>
-    public void GoesAlong(int fact, int[] starts) => (Queue?.Next ?? Order?.Next)?.GoesAlong(fact, starts);
-
-    /// <summary>Says that a column is read in the order of these lists.</summary>
+    /// <summary>Says, before the first is taken, where the lists of what waits for a fact begin, and that a column is read in their order.</summary>
     public void GoesAlong(int fact, int[] starts, int[] column) => (Queue?.Next ?? Order?.Next)?.GoesAlong(fact, starts, column);
 
     /// <summary>The same for columns of other kinds, which are not asked for ahead.</summary>

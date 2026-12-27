@@ -42,7 +42,8 @@ static class Roles
         Role.Given or Role.Parameter or Role.Found or Role.Passed => ("", "text", ""),
         Role.Set => ("number grown, sized slots_of", "", ""),
         Role.Held => ("column column, number register", "", ""),
-        Role.Cleared or Role.Kept or Role.Live or Role.Listed => ("column column", "", ""),
+        Role.Cleared or Role.Kept or Role.Live => ("column column", "", ""),
+        Role.Listed => ("number given, column start, column column", "", ""),
         Role.Case => ("", "at, which", "many"),
         Role.Total => ("number offset", "moved, made", ""),
         Role.Library => ("", "text, shared", ""),
@@ -65,7 +66,7 @@ static class Roles
     };
 
     /// <summary>Whether a role has those of another, or else they are the kernel's.</summary>
-    public static bool Has(Role outer, Role inner) => inner is Role.Name or Role.Size || (outer, inner) is (Role.Fact, Role.Use) or (Role.Use, Role.Listed) or (Role.Result, Role.Write) or (Role.Start, Role.Given)
+    public static bool Has(Role outer, Role inner) => inner is Role.Name or Role.Size || (outer, inner) is (Role.Fact, Role.Use) or (Role.Result, Role.Write) or (Role.Start, Role.Given)
         or (Role.Function, Role.Result or Role.Parameter or Role.Body) or (Role.Set, Role.Held) or (Role.Grown, Role.Word or Role.Other or Role.Held or Role.Index or Role.Found or Role.Better) or (Role.Task, Role.Found or Role.Passed) or (Role.Branch, Role.Told);
 
     static string[] Split(string list) => list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
