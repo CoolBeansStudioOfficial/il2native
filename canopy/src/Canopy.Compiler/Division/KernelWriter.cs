@@ -244,8 +244,7 @@ sealed class KernelWriter
     public (int Known, int Words)? Taken { get; set; }
 
     Leaf Load(int column, Leaf row, Primitive kind, bool mayBeMissing) =>
-        Taken is { } taken && taken.Words == column && row == Walked ? Named(kind == Primitive.U32 ? "(uint)held" : "held", kind)
-        : changes.Contains(column) ? Giving(Act.Load, kind, recorder.StoredAs(column), column, mayBeMissing || recorder.IsText(column) ? 1 : 0, Of(row))
+        changes.Contains(column) ? Giving(Act.Load, kind, recorder.StoredAs(column), column, mayBeMissing || recorder.IsText(column) ? 1 : 0, Of(row))
         : new(Add(QuantityKind.Load, kind, mayBeMissing ? 1 : 0, kept: KeptIn([column]), a: Of(row)), 0, kind);
 
     Value Load(Source source, Leaf row, bool mayBeMissing)
@@ -281,7 +280,7 @@ sealed class KernelWriter
     public Value ReadAtOrNothing(Source source, Leaf row) => Load(source, row, mayBeMissing: true);
 
     /// <summary>Whether a row has its bit.</summary>
-    public Leaf Bit(int column, Leaf row) => Taken is { } taken && taken.Known == column && row == Walked ? Bool(true) : Only(QuantityKind.HasBit, Primitive.Bool, column, Of(row));
+    public Leaf Bit(int column, Leaf row) => Only(QuantityKind.HasBit, Primitive.Bool, column, Of(row));
 
     /// <summary>Whether a row is one of the few that are picked as if at random. It always is, or never.</summary>
     public Leaf IsSampled(Leaf row) => Only(QuantityKind.IsSampled, Primitive.Bool, 0, Of(row));
@@ -427,6 +426,10 @@ sealed class KernelWriter
                 return;
 
             case ColumnOf column: around.Places.Add(PlaceOf(column.Table)); break;
+            case FactOf fact when AtHand(fact) is { } held:
+                around.Standing.Add((node, Of(held)));
+                return;
+
             case FactOf fact: around.Places.Add(PlaceOf(fact.Fact)); break;
             case NestingOf nesting: around.Places.Add(PlaceOf(nesting.Fact)); break;
 
@@ -472,6 +475,13 @@ sealed class KernelWriter
         Choose choose => SetOf(choose.IfTrue) is var set && set == SetOf(choose.IfFalse) ? set : null,
         _ => null,
     };
+
+    /// <summary>The fact of the row that the kernel has taken, if it is asked for.</summary>
+    Value? AtHand(FactOf fact)
+    {
+        if (Taken is not { } taken || Table(fact.Fact) is var layout && layout.Bits != taken.Known || Evaluate(fact.Row) is not { Leaves: [var row] } || row != Walked) return null;
+        return fact.Type is OptionalType { Of: var type } ? new(fact.Type, [Bool(true), .. FromWord(type, Named("(uint)held", Primitive.U32)).Leaves]) : taken.Words < 0 ? new(fact.Type, [Bool(true)]) : null;
+    }
 
     /// <summary>Where a table is now, by its number.</summary>
     int PlaceOf(string name)
