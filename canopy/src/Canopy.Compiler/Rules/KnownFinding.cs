@@ -42,6 +42,13 @@ static class PassingOnce
 {
     [Rule] static Facts<RowsOnce> Scanned(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.Scan from row in node.First select new RowsOnce(node, row);
 
+    // A tree gives each row what it has, in the order of the table. Which rows are on a way is said once for each of them, however many ways lead over it.
+    [Rule]
+    static Facts<RowsOnce> Solved(Table<Inside> parts) =>
+        from part in parts.Rows where Generalizing.IsTree(part.Of.Kind) && part.Role == Ordering.RoleOfRow(part.Of.Kind) select new RowsOnce(part.Of, part.Part);
+
+    [Rule] static Facts<LeavesRowsOut> NotOnAWay(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.Visit select new LeavesRowsOut(node);
+
     [Rule]
     static Facts<RowsOnce> Passed(Table<Node> nodes, Table<RowsOnce> known) =>
         from node in nodes.Rows where OnceSteps.IsStep(node.Kind) from input in node.First join one in known on input equals one.Relation select new RowsOnce(node, one.Row);

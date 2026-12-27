@@ -40,6 +40,15 @@ public class KnownTests
         [Fact(Combine.Only)] public readonly partial record struct PerPair(Ref<Def> Def, int Key, long Sum);
         // Not by the first column.
         [Fact(Combine.Any)] public readonly partial record struct Turned(long Sum, int Key);
+        // What a tree gives is about each of its rows once, and of a way only about some.
+        [Table] public readonly partial record struct Node(Ref<Node>? Up, int Key);
+        [Fact(Combine.Only)] public readonly partial record struct Below(Ref<Node> Node, bool Has);
+        [Fact(Combine.Only)] public readonly partial record struct Above(Ref<Node> Node, bool Has);
+        [Fact(Combine.Only)] public readonly partial record struct RootOf(Ref<Node> Node, Ref<Node> Root, int Depth);
+        [Fact(Combine.Any)] public readonly partial record struct OnWay(Ref<Node> Node);
+        [Fact(Combine.Any)] public readonly partial record struct DeepOnWay(Ref<Node> Node, int Key);
+        // Not by the row itself.
+        [Fact(Combine.Any)] public readonly partial record struct Roots(Ref<Node> Root);
         // Pairs of a join, each once. Several rows of one definition give several of the other side, and no device need meet those in order.
         [Fact(Combine.Any)] public readonly partial record struct Pairs(Ref<Use> Use, Ref<Use> Other);
 
@@ -63,6 +72,17 @@ public class KnownTests
             [Rule] static Facts<Maybes> Whether(Table<Use> uses) => from u in uses.Rows select new Maybes(u.Maybe, u);
         }
 
+        [Stage(Reads = [typeof(Node)])]
+        public static class Trees
+        {
+            [Rule] static Facts<Below> Up(Table<Node> nodes) => from s in nodes.SolveUp(n => n.Up, false, (a, b) => a || b, (n, has) => has || n.Key == 3) select new Below(s.Row, s.After);
+            [Rule] static Facts<Above> Down(Table<Node> nodes) => from s in nodes.SolveDown(n => n.Up, false, (n, has) => has || n.Key == 3) select new Above(s.Row, s.After);
+            [Rule] static Facts<RootOf> Follow(Table<Node> nodes) => from c in nodes.Follow(n => n.Up) select new RootOf(c.Row, c.End, c.Steps);
+            [Rule] static Facts<OnWay> Visit(Table<Node> nodes) => from n in nodes.Follow(n => n.Key == 3, n => n.Up) select new OnWay(n);
+            [Rule] static Facts<DeepOnWay> Some(Table<Node> nodes) => from n in nodes.Follow(n => n.Key == 3, n => n.Up) where n.Key > 1 select new DeepOnWay(n, n.Key);
+            [Rule] static Facts<Roots> Ends(Table<Node> nodes) => from c in nodes.Follow(n => n.Up) select new Roots(c.End);
+        }
+
         [Stage(Reads = [typeof(Def), typeof(Use)])]
         public static class Growing
         {
@@ -75,8 +95,9 @@ public class KnownTests
         }
 
         [Pipeline(
-            Inputs = [typeof(Block), typeof(Def), typeof(Use)], Stages = [typeof(Rules), typeof(Growing)],
-            Outputs = [typeof(Keyed), typeof(Kept), typeof(MaybeOf), typeof(Backwards), typeof(Twice), typeof(Used), typeof(Met), typeof(Count), typeof(Maybes), typeof(FirstUse), typeof(Grown), typeof(PerKey), typeof(PerPair), typeof(Turned), typeof(Pairs)])]
+            Inputs = [typeof(Block), typeof(Def), typeof(Use), typeof(Node)], Stages = [typeof(Rules), typeof(Trees), typeof(Growing)],
+            Outputs = [typeof(Keyed), typeof(Kept), typeof(MaybeOf), typeof(Backwards), typeof(Twice), typeof(Used), typeof(Met), typeof(Count), typeof(Maybes), typeof(FirstUse), typeof(Grown), typeof(PerKey), typeof(PerPair), typeof(Turned), typeof(Pairs),
+                typeof(Below), typeof(Above), typeof(RootOf), typeof(OnWay), typeof(DeepOnWay), typeof(Roots)])]
         public static partial class P;
 
         public static class Host
@@ -89,6 +110,11 @@ public class KnownTests
                 var defs = new Ref<Def>[rows / 3 + 1];
                 for (var i = 0; i < defs.Length; i++) defs[i] = input.Def.Add(new(blocks[i * 7 % blocks.Length], i));
                 for (var i = 0; i < rows; i++) input.Use.Add(new(defs[i * 13 % defs.Length], i % 3 == 0 ? null : defs[i * 5 % defs.Length], i * 31 % 17 - 8, i % 4 != 1));
+
+                // Half of the parents come after their children.
+                var nodes = input.Node.Reserve(rows);
+                Ref<Node> At(int i) => nodes[(i | 1) < rows ? i ^ 1 : i];
+                for (var i = 0; i < rows; i++) input.Node[At(i)] = new(i % 11 == 0 ? null : At(i / 2), i * 7 % 29);
                 return input;
             }
         }
@@ -111,6 +137,11 @@ public class KnownTests
             "Kept AtMostOnce 0", "Kept Sorted 0",
             "MaybeOf AtMostOnce 0", "MaybeOf Sorted 0", "MaybeOf Complete 0",
             "Maybes AtMostOnce 1", "Maybes Sorted 1", "Maybes Complete 1",
+            "Below AtMostOnce 0", "Below Sorted 0", "Below Complete 0",
+            "Above AtMostOnce 0", "Above Sorted 0", "Above Complete 0",
+            "RootOf AtMostOnce 0", "RootOf Sorted 0", "RootOf Complete 0",
+            "OnWay AtMostOnce 0", "OnWay Sorted 0",
+            "DeepOnWay AtMostOnce 0", "DeepOnWay Sorted 0",
             "Used Unique 0",
             "Pairs AtMostOnce 0,1", "PerKey AtMostOnce 0", "PerKey Sorted 0", "PerPair AtMostOnce 0,1", "PerPair Sorted 0,1",
         }.Order(StringComparer.Ordinal),
