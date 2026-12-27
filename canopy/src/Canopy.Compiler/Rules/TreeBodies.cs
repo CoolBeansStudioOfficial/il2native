@@ -533,20 +533,28 @@ static class TreeLines
         0 => Say.Get(Made(t, Tree.Ends, 1), Here), 1 => Say.Put(Value(t, 0), 0, Here), 2 => Say.Get(Made(t, Tree.Ends, 2), Here), 3 => Say.Put(Value(t, 1), 2, Here), _ => Say.Nothing(),
     };
 
-    /// <summary>What a row gets from the states after rows in one of two columns: that of a climb that has solved all, or that of the rounds, which have run otherwise.</summary>
+    /// <summary>
+    /// What a row gets from the states after rows in one of two columns: that of a climb that has solved all, or that of the rounds, which have run otherwise.
+    /// Both are read as one number, so that what the row gets is worked out once.
+    /// </summary>
     static SaidLine GiveDown(Ref<TreeBody> t, int i)
     {
-        const int Lines = 9, Rest = 6 + Lines;
+        const int Before = 6, After = 7, Climbed = 8, Lines = 7, Rest = Climbed + Lines, Ends = Rest + 1 + Lines;
 
-        // A sequence has no climb, and neither has the CPU, but only the rounds.
-        if (t.Tree.Kind != NodeKind.SolveDown || IsCpu(t))
+        // A sequence has no climb, but only the rounds.
+        if (t.Tree.Kind != NodeKind.SolveDown)
             return i switch
             {
                 < BeginLines => Begin(i, 0),
                 2 => Say.Get(Link(t), Here),
                 3 => Say.IsRow(2),
-                4 => Say.AreSame(Zero, Zero),
-                < 5 + Lines => GiveFrom(t, i - 5, 5, 4, Tree.Down(t.Tree.Number)),
+                4 => Say.GetOrNothing(Tree.Down(t.Tree.Number), 2),
+                5 => Say.If(3, 4, 1),
+                6 => Say.StateOf(5, Start),
+                7 => PutValue(t, 0, 6),
+                8 => Say.Get(Tree.Down(t.Tree.Number), Here),
+                9 => Say.StateOf(8, Start),
+                10 => PutValue(t, 1, 9),
                 _ => Say.Nothing(),
             };
         return i switch
@@ -556,23 +564,29 @@ static class TreeLines
             3 => Say.IsRow(2),
             4 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeLeft)),
             5 => Say.AreSame(4, Zero),
-            < Rest => GiveFrom(t, i - 6, 6, 5, CellsOf(t)),
+            Before or After => Say.Vary(Zero),
+            < Rest => NumbersFrom(t, i - Climbed, Climbed, 5, CellsOf(t), Before, After),
             Rest => Say.Not(5),
-            < Rest + 1 + Lines => GiveFrom(t, i - Rest - 1, Rest + 1, Rest, Tree.Down(t.Tree.Number)),
+            < Ends => NumbersFrom(t, i - Rest - 1, Rest + 1, Rest, Tree.Down(t.Tree.Number), Before, After),
+            Ends => Say.Look(Before),
+            Ends + 1 => Say.StateOf(Ends, Start),
+            Ends + 2 => PutValue(t, 0, Ends + 1),
+            Ends + 3 => Say.Look(After),
+            Ends + 4 => Say.StateOf(Ends + 3, Start),
+            Ends + 5 => PutValue(t, 1, Ends + 4),
             _ => Say.Nothing(),
         };
     }
 
-    static SaidLine GiveFrom(Ref<TreeBody> t, int i, int at, int condition, Label known) => i switch
+    /// <summary>If something holds, takes the numbers of the states before and after a row from a column with those after each. Line 1 has that of the start.</summary>
+    static SaidLine NumbersFrom(Ref<TreeBody> t, int i, int at, int condition, Label known, int before, int after) => i switch
     {
         0 => Say.When(condition),
-        1 => Say.GetOrNothing(known, 2),
-        2 => Say.If(3, at + 1, 1),
-        3 => Say.StateOf(at + 2, Start),
-        4 => PutValue(t, 0, at + 3),
-        5 => Say.Get(known, Here),
-        6 => Say.StateOf(at + 5, Start),
-        7 => PutValue(t, 1, at + 6),
+        1 => IsStored(t, 0) ? Say.GetOrNothing(known, 2) : Say.Nothing(),
+        2 => IsStored(t, 0) ? Say.If(3, at + 1, 1) : Say.Nothing(),
+        3 => IsStored(t, 0) ? Say.Set(before, at + 2) : Say.Nothing(),
+        4 => IsStored(t, 1) ? Say.Get(known, Here) : Say.Nothing(),
+        5 => IsStored(t, 1) ? Say.Set(after, at + 4) : Say.Nothing(),
         _ => Say.End(),
     };
 
