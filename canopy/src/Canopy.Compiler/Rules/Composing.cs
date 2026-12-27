@@ -166,7 +166,8 @@ public static class Pairing
         fact.Combine == Combining.Sum && fact.Columns.Count == 3 && fact.Columns.At(TotalAt) is { } total && total.Type.Form == TypeForm.Primitive
         && total.Type.Primitive is Primitive.I32 or Primitive.U32 or Primitive.I64 or Primitive.U64;
 
-    internal static Stored TotalOf(Ref<Declared> fact) => fact.Columns.At(TotalAt) is { } total && total.Type.Primitive is Primitive.I64 or Primitive.U64 ? Stored.Wide : Stored.Narrow;
+    /// <summary>How what is added to a total is stored. The total itself has 64 bits, as that of every fact.</summary>
+    internal static Stored StoredFor(Ref<Declared> fact) => fact.Columns.At(TotalAt) is { } total && total.Type.Primitive is Primitive.I64 or Primitive.U64 ? Stored.Wide : Stored.Narrow;
 
     static bool IsPair(Ref<Declared> fact) =>
         (HasTotal(fact) || (fact.Combine == Combining.Any && fact.Columns.Count == 2)) && fact.Nesting == 0 && fact.Keys == 2
@@ -210,9 +211,9 @@ public static class Pairing
 /// <param name="Column">Which column of the output the side says.</param>
 /// <param name="IsTotal">Whether each pair has a total.</param>
 /// <param name="Amount">What this side says of what is added to it, see <see cref="Pairing.AmountOf"/>.</param>
-/// <param name="Total">How that is stored.</param>
+/// <param name="AmountAs">How that is stored.</param>
 [Fact(Combine.Any)] public readonly partial record struct PairSide(
-    Ref<DividedRule> Rule, Ref<Node> Output, Ref<Node> Join, int Place, CommandKind Do, Ref<Node>? Route, Ref<Node> From, int Column, int Side, bool IsTotal, int Amount, Stored Total);
+    Ref<DividedRule> Rule, Ref<Node> Output, Ref<Node> Join, int Place, CommandKind Do, Ref<Node>? Route, Ref<Node> From, int Column, int Side, bool IsTotal, int Amount, Stored AmountAs);
 
 [Stage(Reads = [
     typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(RouteOf), typeof(RouteFrom),
@@ -244,7 +245,7 @@ public static class Composing
         let isTotal = Pairing.HasTotal(fact)
         select new PairSide(
             one, output, rows, Times.Of(output.Number, SideBy + side.Role), KindOf(side.Part, side.Role), isStored ? null : Shaping.RouteOrNone(side.Part), isStored ? side.Part : first, column.Column, side.Role, isTotal,
-            isTotal ? Pairing.AmountOf(output, side.Role, column.Column) : 0, Pairing.TotalOf(fact));
+            isTotal ? Pairing.AmountOf(output, side.Role, column.Column) : 0, Pairing.StoredFor(fact));
 
     [Rule]
     static Facts<Running> Runs(Table<PairSide> sides) =>
@@ -267,7 +268,7 @@ public static class Composing
         from side in sides.Rows
         where side.Amount != 0
         join key in keys.Rows on new { User = side.Join, Number = 0 } equals new { key.User, key.Number }
-        select new Argument(side.Rule.In, new Time(side.Rule.Step, side.Place, 0), Routing.WritesOf(side.Do), 0, 0, (int)key.WordsOfSide + 2, Hand.NewColumn(side.Total), null);
+        select new Argument(side.Rule.In, new Time(side.Rule.Step, side.Place, 0), Routing.WritesOf(side.Do), 0, 0, (int)key.WordsOfSide + 2, Hand.NewColumn(side.AmountAs), null);
 
     [Rule]
     static Facts<Argument> AmountsComposed(Table<PairSide> sides, Table<Seek> keys) =>
@@ -312,7 +313,7 @@ public static class Composing
     static Facts<Argument> TotalWritten(Table<PairSide> sides) =>
         from side in sides.Rows
         where side.Column == 0 && side.IsTotal
-        select new Argument(side.Rule.In, TimeOf(side), Parameter.ComposeWrites, 0, 0, Labels.PartOf(Pairing.TotalAt, 0), Hand.NewColumn(side.Total), null);
+        select new Argument(side.Rule.In, TimeOf(side), Parameter.ComposeWrites, 0, 0, Labels.PartOf(Pairing.TotalAt, 0), Hand.NewColumn(Stored.Wide), null);
 
     [Rule]
     static Facts<MadeFacts> Made(Table<PairSide> sides) =>
