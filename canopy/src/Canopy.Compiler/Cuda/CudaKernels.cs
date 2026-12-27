@@ -163,8 +163,9 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
                 places.Clear();
                 w.Bounded = bounded;
                 w.Delayed = isDelayed ? places : null;
+                var state = w.Named("s", Primitive.I32);
                 sums = [.. totals.Select((isWide, i) => w.Named($"sum{i}", isWide ? Primitive.I64 : Primitive.I32))];
-                var (after, amounts) = finish(w, w.Named("s", Primitive.I32), sums);
+                var (after, amounts) = finish(w, state, sums);
                 return [after, .. amounts];
             });
             delayed.AddRange(places.Select(p => (p.Column, sums.IndexOf(p.Place))));

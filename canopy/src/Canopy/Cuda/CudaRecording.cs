@@ -491,7 +491,9 @@ sealed class CudaRecording
         // nothing to do, which one preparation finds out for all of them. Beside many commands that is little, and all of them would be there several times.
         const int Few = 8;
         var times = Math.Max(1, bounds.RoundsAtOnce * Few / Math.Max(Few, loop.Body.Length));
-        if (loop.Limit > 0) times = Math.Min(times, loop.Limit);
+
+        // It does as many rounds as its limit says and no more, so that has to be a number of whole ones.
+        while (loop.Limit % times != 0) times--;
         Repeat((loop.Limit + times - 1) / times, () =>
         {
             for (var i = 0; i < times; i++)
