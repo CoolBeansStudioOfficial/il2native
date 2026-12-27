@@ -1,6 +1,7 @@
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Rules;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Canopy.Compiler.Reading;
 
@@ -227,7 +228,7 @@ sealed class ProgramReader
                 var semantics = model.Semantics(one.SyntaxTree);
                 if (one != rule && semantics.GetDiagnostics(one.Span, model.Cancel).FirstOrDefault(p => p.Severity == DiagnosticSeverity.Error) is { } wrong) return wrong;
                 foreach (var call in one.DescendantNodes().OfType<InvocationExpressionSyntax>())
-                    if (semantics.GetSymbolInfo(call, model.Cancel).Symbol is IMethodSymbol { DeclaringSyntaxReferences: [var at, ..] } && at.GetSyntax(model.Cancel) is var function && seen.Add(function))
+                    if (semantics.GetSymbolInfo(call, model.Cancel).Symbol is IMethodSymbol { DeclaringSyntaxReferences: [{ } at, ..] } && at.GetSyntax(model.Cancel) is { } function && seen.Add(function))
                         next.Enqueue(function);
             }
 
