@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Canopy.Cpu;
 
@@ -6,7 +7,8 @@ namespace Canopy.Cpu;
 /// Gives entries back by rank, the lowest first, if none is ever added below the last one that was taken. Entries whose rank is
 /// less than a window above that one have a bucket for each rank, which they go into once and come out of once (Dial,
 /// "Algorithm 360: Shortest-Path Forest with Topological Ordering", 1969). What a value gets on its way is mostly small, and then
-/// that is all of them. The others wait in a radix heap, whose buckets hold the entries whose rank first differs from the last
+/// that is all of them. All of a bucket have one rank, so an entry only says which place it is for, and a bucket is gone through where it is. The others wait in
+/// a radix heap, whose buckets hold the entries whose rank first differs from the last
 /// one taken from it at the same bit, so each moves at most 32 times (Ahuja, Mehlhorn, Orlin and Tarjan, "Faster Algorithms
 /// for the Shortest Path Problem", 1990).
 /// </summary>
@@ -16,30 +18,33 @@ sealed class MonotoneQueue(bool isLargest, int[][] words, int most = int.MaxValu
     /// <summary>How many ranks have a bucket of their own, a power of two.</summary>
     const int Window = 1 << 12;
 
-    readonly List<(int Fact, long Entry)>?[] near = new List<(int, long)>?[Window];
+    /// <summary>Buckets that have entries begin with room for so many.</summary>
+    const int Least = 16;
+
+    // An entry has the number of its fact in its high half, and its place in the low one.
+    readonly long[][] near = new long[Window][];
+    readonly int[] counts = new int[Window];
 
     /// <summary>A bit for each of these buckets that has entries.</summary>
     readonly ulong[] filled = new ulong[Window / 64];
 
     readonly List<(int Fact, long Entry)>[] far = [.. Enumerable.Range(0, 33).Select(_ => new List<(int, long)>())];
 
-    /// <summary>The rank that was taken last, the one by which the radix heap is divided, and the lowest one in it.</summary>
+    /// <summary>The rank that was taken last, whose bucket is gone through, the one by which the radix heap is divided, and the lowest one in it.</summary>
     uint current, divided, lowestFar = uint.MaxValue;
+
+    /// <summary>How many entries of the bucket that is gone through have been taken. It may still get others.</summary>
+    int taken;
 
     int nearCount, farCount;
 
-    public int Count => nearCount + farCount;
-
-    /// <summary>The entries of one rank that are being taken one by one, and how many of them have been.</summary>
-    readonly List<(int Fact, long Entry)> batch = [];
-
-    int taken;
+    public int Count => nearCount - taken + farCount;
 
     /// <summary>Begins again from the lowest rank there is, when nothing waits any more.</summary>
     public void Begin()
     {
-        (current, divided, lowestFar, taken) = (0, 0, uint.MaxValue, 0);
-        batch.Clear();
+        Leave();
+        (current, divided, lowestFar) = (0, 0, uint.MaxValue);
     }
 
     /// <summary>How many times it has gone on to entries that waited.</summary>
@@ -53,22 +58,29 @@ sealed class MonotoneQueue(bool isLargest, int[][] words, int most = int.MaxValu
     {
         while (true)
         {
-            if (taken == batch.Count)
+            var at = (int)(current & (Window - 1));
+            if (taken < counts[at])
             {
-                if (Count == 0 || Count > most)
+                var (bucket, count, word) = (near[at], counts[at], isLargest ? ~current : current);
+                do
                 {
-                    (fact, place) = (0, 0);
-                    return false;
+                    var entry = bucket[taken++];
+                    (fact, place) = ((int)(entry >> 32), (int)entry);
+                    var held = words[fact];
+                    if (held.Length == 0 || (uint)held[place] == word) return true;
                 }
-
-                Take(batch);
-                taken = 0;
-                Turns++;
+                while (taken < count);
             }
 
-            var (of, entry) = batch[taken++];
-            (fact, place) = (of, BestFirst.PlaceOf(entry));
-            if (words[of].Length == 0 || (uint)words[of][place] == (uint)entry) return true;
+            Leave();
+            if (Count == 0 || Count > most)
+            {
+                (fact, place) = (0, 0);
+                return false;
+            }
+
+            GoOn();
+            Turns++;
         }
     }
 
@@ -79,7 +91,7 @@ sealed class MonotoneQueue(bool isLargest, int[][] words, int most = int.MaxValu
         var rank = RankOf(entry);
         if (rank - current < Window)
         {
-            AddNear(rank, fact, entry);
+            AddNear(rank, (long)fact << 32 | (uint)BestFirst.PlaceOf(entry));
             return;
         }
 
@@ -88,40 +100,63 @@ sealed class MonotoneQueue(bool isLargest, int[][] words, int most = int.MaxValu
         Place(fact, entry);
     }
 
-    void AddNear(uint rank, int fact, long entry)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    void AddNear(uint rank, long entry)
     {
         var at = (int)(rank & (Window - 1));
-        var bucket = near[at] ??= [];
-        if (bucket.Count == 0) filled[at >> 6] |= 1UL << at;
-        bucket.Add((fact, entry));
+        ref var count = ref counts[at];
+        var bucket = near[at];
+        if (bucket is null || count == bucket.Length) bucket = Longer(at);
+        if (count == 0) filled[at >> 6] |= 1UL << at;
+        bucket[count++] = entry;
         nearCount++;
+    }
+
+    long[] Longer(int at)
+    {
+        Array.Resize(ref near[at], Math.Max(Least, 2 * counts[at]));
+        return near[at];
     }
 
     void Place(int fact, long entry) => far[32 - BitOperations.LeadingZeroCount(RankOf(entry) ^ divided)].Add((fact, entry));
 
     /// <summary>Everything that is still there, in no order.</summary>
-    public IEnumerable<(int Fact, long Entry)> Rest => batch.Skip(taken).Concat(near.Where(b => b is not null).SelectMany(b => b!)).Concat(far.SelectMany(b => b));
-
-    /// <summary>All entries of the lowest rank there is, or none.</summary>
-    List<(int Fact, long Entry)> Take(List<(int Fact, long Entry)> result)
+    public IEnumerable<(int Fact, long Entry)> Rest
     {
-        result.Clear();
-        var first = nearCount > 0 ? Next() : 0;
+        get
+        {
+            for (var at = 0; at < Window; at++)
+            {
+                var rank = current + ((uint)at - current & (Window - 1));
+                for (var i = rank == current ? taken : 0; i < counts[at]; i++)
+                    yield return ((int)(near[at][i] >> 32), BestFirst.Entry((int)near[at][i], isLargest ? ~rank : rank));
+            }
+
+            foreach (var one in far.SelectMany(b => b)) yield return one;
+        }
+    }
+
+    /// <summary>Empties the bucket that has been gone through.</summary>
+    void Leave()
+    {
+        var at = (int)(current & (Window - 1));
+        nearCount -= counts[at];
+        (counts[at], taken) = (0, 0);
+        filled[at >> 6] &= ~(1UL << at);
+    }
+
+    /// <summary>Goes on to the lowest rank that anything waits with.</summary>
+    void GoOn()
+    {
+        var first = nearCount > 0 ? Next() : uint.MaxValue;
         if (farCount > 0 && (nearCount == 0 || lowestFar <= first))
         {
-            TakeFar(result);
-            if (nearCount == 0 || current != first) return result;
+            first = lowestFar;
+            current = first;
+            TakeFar();
         }
 
-        if (nearCount == 0) return result;
         current = first;
-        var at = (int)(first & (Window - 1));
-        var bucket = near[at]!;
-        result.AddRange(bucket);
-        nearCount -= bucket.Count;
-        bucket.Clear();
-        filled[at >> 6] &= ~(1UL << at);
-        return result;
     }
 
     /// <summary>The lowest rank that has a bucket with entries.</summary>
@@ -135,19 +170,15 @@ sealed class MonotoneQueue(bool isLargest, int[][] words, int most = int.MaxValu
         return current + (uint)((at - from) & (Window - 1));
     }
 
-    /// <summary>Takes the entries of the lowest rank of the radix heap.</summary>
-    void TakeFar(List<(int Fact, long Entry)> result)
+    /// <summary>Puts the entries of the lowest rank of the radix heap into the bucket of that rank, which is the current one.</summary>
+    void TakeFar()
     {
-        if (far[0].Count == 0)
-        {
-            var first = Array.FindIndex(far, b => b.Count > 0);
-            divided = lowestFar;
-            foreach (var (fact, entry) in far[first]) Place(fact, entry);
-            far[first].Clear();
-        }
-
-        current = divided;
-        result.AddRange(far[0]);
+        // All that are left are above the rank by which they are divided, so none has it yet, and those of the first bucket that has any go to buckets before it.
+        var first = Array.FindIndex(far, b => b.Count > 0);
+        divided = lowestFar;
+        foreach (var (fact, entry) in far[first]) Place(fact, entry);
+        far[first].Clear();
+        foreach (var (fact, entry) in far[0]) AddNear(divided, (long)fact << 32 | (uint)BestFirst.PlaceOf(entry));
         farCount -= far[0].Count;
         far[0].Clear();
         lowestFar = uint.MaxValue;
