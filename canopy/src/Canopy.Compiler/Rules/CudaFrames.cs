@@ -93,7 +93,7 @@ static class CudaFrames
             §lines body§
         }
 
-        """ + CudaLibrary.RowsOf("§rows§", before: Find);
+        """ + CudaLibrary.RowsOf("§rows§", before: Find, shares: "§if atomic§32u§else§4u§end§");
 
     /// <summary>Counts how many rows each makes, and says at once where those begin. Its script says where the total goes, and where the places are.</summary>
     static readonly string Sizes = Columns + "own uint made;\n" + Called + """
@@ -773,8 +773,8 @@ static class CudaFrames
     /// </summary>
     static string Finishing(StateForm form)
     {
-        var maps = new MapText(form switch { StateForm.Word => "uint", StateForm.Wide => "ulong", _ => "" });
-        return Columns + Called + maps.Maps + maps.Advancing + Making + Arrive + $$"""
+        var maps = new MapText(form switch { StateForm.Word or StateForm.One or StateForm.OneTotal => "uint", StateForm.Wide => "ulong", _ => "" });
+        return Columns + Called + maps.Maps + maps.Advancing + Making + (form == StateForm.OneTotal ? "" : Arrive) + (form is StateForm.One or StateForm.OneTotal ? Counting(form == StateForm.OneTotal) : $$"""
             kernel(256) {
                 if (is_idle()) { return; }
                 var rows = (uint)§rows§;
@@ -809,12 +809,80 @@ static class CudaFrames
                     }
                 }
             }
-            """;
+            """);
     }
+
+    /// <summary>
+    /// The pass where nothing is carried but how many rows have each result. Then a bit for each row says what it adds, and one operation counts those
+    /// of a warp. The lanes of a warp have rows next to each other, so that they read and write together.
+    /// </summary>
+    /// <param name="isSingle">Whether that is one number. Then the status of a tile has it.</param>
+    static string Counting(bool isSingle) => $$"""
+        kernel(256) {
+            if (is_idle()) { return; }
+            var rows = (uint)§rows§;
+            {{(isSingle ? "var epoch = epoch_of(arg(0u));" : "")}}
+            find_columns();
+            while (true) {
+                var tile = next_tile(rows, {{256 * Fold.CudaRowsInLane}}u);
+                if (tile == none) { break; }
+                var first = tile * {{256 * Fold.CudaRowsInLane}}u;
+                var row = first + warp * {{32 * Fold.CudaRowsInLane}}u + lane;
+                var lines = row - lane < rows ? min((rows - (row - lane) + 31u) / 32u, {{Fold.CudaRowsInLane}}u) : 0u;
+                var map = nothing();
+                §for total§uint has§total§ = 0u; §end§
+                for (uint j = 0u; j < lines; j++) {
+                    if (row + 32u * j < rows) {
+                        var step = advance(row + 32u * j, 0u);
+                        §for total§if (step.a§total§ != 0u) { has§total§ = has§total§ | (1u << j); } §end§
+                    }
+                    §for total§map.a§total§[0u] += popc(ballot((has§total§ >> j & 1u) != 0u)); §end§
+                }
+                {{(isSingle ? OneArrives : ManyArrive)}}
+                for (uint j = 0u; j < lines; j++) {
+                    var own_ = carried;
+                    §for total§{ var mask = ballot((has§total§ >> j & 1u) != 0u); own_.a§total§ += popc(mask & ((1u << lane) - 1u)); carried.a§total§ += popc(mask); } §end§
+                    if (row + 32u * j < rows) { finish(row + 32u * j, own_); }
+                }
+            }
+        }
+        """;
+
+    static readonly string ManyArrive = $$"""
+        if (lane == 0u) { maps[warp] = map; }
+                sync();
+                if (tid == 0u) {
+                    var all_ = maps[0];
+                    for (uint i = 1u; i < 8u; i++) { all_ = both(all_, maps[i]); }
+                    carried_in = arrive(tile, all_, first + {{256 * Fold.CudaRowsInLane}}u >= rows);
+                }
+                sync();
+                var carried = carried_in;
+                for (uint i = 0u; i < warp; i++) { carried = after(carried, maps[i]); }
+        """;
+
+    static readonly string OneArrives = $$"""
+        Carried carried;
+                carried.s = 0u;
+                §for total§
+                carried.a§total§ = warps_before(map.a§total§[0u]);
+                if (tid == 0u) {
+                    tile_start = chained(status, epoch, tile, (ulong)warp_sums[8], 1u);
+                    §for counted§
+                    if (first + {{256 * Fold.CudaRowsInLane}}u >= rows) { state[arg(§script§u)] = tile_start + warp_sums[8]; }
+                    §end§
+                }
+                sync();
+                carried.a§total§ += (uint)tile_start;
+                §end§
+        """;
 }
 
-/// <summary>How a map says where each state goes: a number for each, or four bits for each of one number with 32 bits or 64.</summary>
-enum StateForm { Each, Word, Wide }
+/// <summary>
+/// How a map says where each state goes: a number for each, or four bits for each of one number with 32 bits or 64. If there is one state, and rows
+/// are only counted, there is nothing to say, and if they are counted for one result, one number is all that is carried.
+/// </summary>
+enum StateForm { Each, Word, Wide, One, OneTotal }
 
 /// <summary>What a kernel needs in which facts spread without rounds.</summary>
 [Flags]

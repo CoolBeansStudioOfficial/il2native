@@ -193,7 +193,7 @@ static class CudaCommands
         kernel(256) {
             var rows = (uint)at(0u);
             if (is_idle()) { rows = 0u; }
-            var size = share_size(rows);
+            var size = share_size(rows, 4u);
             var starts = words(1u);
             var groups = (uint)at(2u);
             while (true) {
@@ -394,7 +394,7 @@ static class CudaCommands
         kernel(256) {
             var rows = (uint)at(0u);
             if (is_idle()) { rows = 0u; }
-            var size = share_size(rows);
+            var size = share_size(rows, 4u);
             while (true) {
                 var begin = next_share((ulong)rows / size + 1ul) * size;
                 if (begin >= (ulong)rows) { break; }

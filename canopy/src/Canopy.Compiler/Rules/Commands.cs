@@ -56,7 +56,7 @@ public enum Parameter
     CoverFact = 32 * (int)CommandKind.Cover, CoverKeyRows, CoverColumns,
     PreferFacts = 32 * (int)CommandKind.Prefer, PreferIsLargest, PreferImproving, PreferLists,
     UpdateKernel = 32 * (int)CommandKind.Update, UpdateRows, UpdateReads, UpdateCounts, UpdateChanges,
-    EitherRows = 32 * (int)CommandKind.Either, EitherCondition, EitherResult,
+    EitherRows = 32 * (int)CommandKind.Either, EitherCondition, EitherResult, EitherIfNone,
     QuotientRows = 32 * (int)CommandKind.Quotient, QuotientBy, QuotientResult,
     PushKernel = 32 * (int)CommandKind.Push, PushFacts, PushReads, PushCounts, PushMarks, PushChanged, PushNews, PushRounds, PushTimes, PushSpreads, PushLinks, PushImproving, PushSearches, PushFound, PushParameters, PushRows, PushValues,
     UnpackBits = 32 * (int)CommandKind.Unpack, UnpackWords, UnpackKept, UnpackIndex,

@@ -116,7 +116,7 @@ static class CudaHashing
         kernel(256) {
             var rows = (uint)at(0u);
             if (is_idle()) { rows = 0u; }
-            var size = share_size(rows);
+            var size = share_size(rows, 4u);
             {{before}}
             while (true) {
                 var begin = next_share((ulong)rows / size + 1ul) * size;

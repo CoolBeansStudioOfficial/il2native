@@ -93,7 +93,7 @@ sealed record Skip(int Count, Command[] Body) : Command
             Gather c => zero.Contains(c.Rows) && zero.Contains(c.Places),
             Scatter c => zero.Contains(c.Rows) && zero.Contains(c.Places),
             Concat c => c.Rows.All(zero.Contains),
-            Either c => zero.Contains(c.Rows) || zero.Contains(c.Condition),
+            Either c => zero.Contains(c.Rows) || (c.IfNone != true && zero.Contains(c.Condition)),
             MustEqual c => zero.Contains(c.Expected) && zero.Contains(c.Actual),
             Loop c => IsIdle(c),
             _ => false,

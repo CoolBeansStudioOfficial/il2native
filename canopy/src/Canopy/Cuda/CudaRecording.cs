@@ -201,6 +201,9 @@ sealed class CudaRecording
     /// <summary>What is added to the preparation once everything else is in it, and to the one after it before anything else.</summary>
     readonly List<Action> lastSteps = [], nextSteps = [];
 
+    /// <summary>Whether what these steps leave in use counts as needed without a step that says so.</summary>
+    bool isCounted;
+
     /// <summary>
     /// Gives columns that have at most one entry for each row, or a few, as much of what is free as they could need, and says for how many rows that
     /// is. As soon as a kernel has found how many each has, the next preparation takes back the rest before anyone else gets a place. Only then what
@@ -208,17 +211,9 @@ sealed class CudaRecording
     /// </summary>
     void PlaceForNow(IReadOnlyList<FoldResult> results, int rows, int room)
     {
-        // Columns begin at multiples of 16 bytes, so a little is lost between them.
-        const int Lost = 64, Least = 1024;
-        var (free, part, all, hasSome) = (NewCount(), NewCount(), NewCount(), NewCount());
-        Add(Step.Gap, free);
-        Add(Step.Divide, room, free, results.Sum(r => r.Scale * r.Columns.Sum(SizeOf)));
-        Add(Step.Divide, part, room, Lost);
-        Add(Step.Subtract, room, room, part);
-        Add(Step.IfMore, hasSome, room, Least, Rows(Schedule.One));
-        Add(Step.If, room, room, hasSome);
-        Add(Step.IfAtMost, all, rows, room, rows);
-        Add(Step.If, room, all, all, room);
+        // One result gets all that is free, so that there is nothing to do again if that is too little: the run lacks room.
+        var (bytes, isOnly) = (Math.Max(1, results.Sum(r => r.Scale * r.Columns.Sum(SizeOf))), results.Count == 1);
+        Add(Step.RoomFor, room, rows, bytes, isOnly ? 1 : 0);
         foreach (var result in results)
         {
             var entries = result.Scale == 1 ? room : Scaled(room, result.Scale);
@@ -227,10 +222,16 @@ sealed class CudaRecording
             // If they had room, a little more than they need stays, so that no column is without any. Otherwise nothing does, so that they all find room again.
             nextSteps.Add(() =>
             {
-                var (kept, more) = (NewCount(), NewCount());
-                Add(Step.IfAtMost, kept, Rows(result.Rows), room, Rows(result.Rows));
-                Add(Step.IfAtMost, more, Rows(result.Rows), room, Scaled(Rows(Schedule.One), 16));
-                Add(Step.Add, kept, kept, more);
+                if (isOnly && result.Columns.Length > 0)
+                {
+                    var found = result.Scale == 1 ? Rows(result.Rows) : Scaled(Rows(result.Rows), result.Scale);
+                    foreach (var (i, column) in result.Columns.Index()) Add(Step.TrimToFit, Slot(column), found, SizeOf(column), bytes / result.Scale, isCounted && i == result.Columns.Length - 1 ? 1 : 0);
+                    return;
+                }
+
+                isCounted = false;
+                var kept = NewCount();
+                Add(Step.Kept, kept, Rows(result.Rows), room, 16);
                 var made = result.Scale == 1 ? kept : Scaled(kept, result.Scale);
                 foreach (var column in result.Columns) TrimColumn(column, made);
             });
@@ -310,9 +311,11 @@ sealed class CudaRecording
         waiting.Clear();
         if (nextSteps.Count > 0)
         {
+            // If there is only one, its last step makes what is in use then count as needed.
+            isCounted = nextSteps.Count == 1;
             foreach (var add in nextSteps) add();
             nextSteps.Clear();
-            Add(Step.Count, 0);
+            if (!isCounted) Add(Step.Count, 0);
         }
 
         ReleaseFinished();
@@ -409,7 +412,9 @@ sealed class CudaRecording
         Record(levels, new Liveness(own, [.. levels.SelectMany(l => l)]));
         if (waiting.Count > 0) Flush();
         ReleaseFinished();
-        Prepare([], isApart: true);
+
+        // What is only given back can be so after the branch, whether it was taken or not: a column without a place has nothing to give.
+        if (preparation.Chunk(6).Any(s => (Step)s[0] != Step.Release)) Prepare([], isApart: true);
         around.Add(new CudaLoop(nodes, IsDecidedBefore: true, IsOnce: true));
         nodes = around;
         return ended.Where(c => !own.Contains(c));
@@ -1754,12 +1759,17 @@ sealed class CudaRecording
             case Fold fold:
             {
                 // What is known at once of every tile: its map, and what is carried to the row after it.
-                var (blocks, maps) = (NewCount(), NewSlot());
-                Add(Step.Divide, blocks, Rows(fold.Rows), fold.GroupRows);
-                Place(maps, blocks, 4 * (fold.MapWords + fold.StartWords), 4 * (fold.MapWords + fold.StartWords));
-
                 int Entries(FoldResult result, int rows) => result.Scale == 1 ? rows : Scaled(rows, result.Scale);
                 List<FoldResult> counted = [.. fold.Results.Where(r => r.Counted >= 0)];
+
+                // If there is one state, and the rows of one result are all that is counted, the status has that.
+                var (blocks, maps) = (NewCount(), counted.Count == 1 && fold is { MapWords: 2, StartWords: 2 } ? 0 : NewSlot());
+                if (maps > 0)
+                {
+                    Add(Step.Divide, blocks, Rows(fold.Rows), fold.GroupRows);
+                    Place(maps, blocks, 4 * (fold.MapWords + fold.StartWords), 4 * (fold.MapWords + fold.StartWords));
+                }
+
                 foreach (var result in fold.Results)
                 {
                     var entries = result.Counted < 0 ? Entries(result, Rows(result.Rows)) : 0;
@@ -1772,7 +1782,8 @@ sealed class CudaRecording
                 if (counted.Count > 0) lastSteps.Add(() => PlaceForNow(counted, Rows(fold.Rows), room));
                 int[] numbers = [maps, .. fold.Results.Select(r => r.Counted < 0 ? 0 : Rows(r.Rows))];
                 RunChain(null, numbers, fold.Kernel);
-                if (counted.Count > 0)
+                if (counted.Count == 1) yield return default;
+                else if (counted.Count > 1)
                 {
                     yield return default;
 
@@ -1797,7 +1808,7 @@ sealed class CudaRecording
                     }
                 }
 
-                finished.Add(maps);
+                if (maps > 0) finished.Add(maps);
                 break;
             }
 
@@ -1867,7 +1878,7 @@ sealed class CudaRecording
 
             case Update update: Run(null, [], update.Kernel, rows: Rows(update.Rows)); break;
 
-            case Either either: Add(Step.If, Rows(either.Result), Rows(either.Rows), Rows(either.Condition)); break;
+            case Either either: Add(either.IfNone == true ? Step.IfNot : Step.If, Rows(either.Result), Rows(either.Rows), Rows(either.Condition)); break;
 
             case Mark mark:
                 Run(null, [], mark.Kernel, rows: Rows(mark.Rows));

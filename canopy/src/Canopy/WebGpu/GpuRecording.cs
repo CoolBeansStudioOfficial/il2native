@@ -2057,7 +2057,7 @@ sealed class GpuRecording
 
             case Update update: Run(null, Rows(update.Rows), [], update.Kernel); break;
 
-            case Either either: Add(Step.If, Rows(either.Result), Rows(either.Rows), Rows(either.Condition)); break;
+            case Either either: Add(either.IfNone == true ? Step.IfNot : Step.If, Rows(either.Result), Rows(either.Rows), Rows(either.Condition)); break;
 
             case Mark mark:
                 Run(null, Rows(mark.Rows), [], mark.Kernel);
