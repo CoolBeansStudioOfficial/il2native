@@ -48,7 +48,7 @@ static class CudaLibrary
     /// <param name="store">What to do with <c>row</c>, its <c>value</c> and its <c>place</c>.</param>
     /// <param name="done">What one thread does with the <c>total</c> of all <c>rows</c>.</param>
     /// <param name="isFlag">Whether the number is only ever zero or one. Then one operation counts for a whole warp.</param>
-    /// <param name="each">How many rows each lane has of a tile.</param>
+    /// <param name="each">How many rows each lane has of a tile, or 0 if their number says that when it runs. That is only for flags that a loop goes over.</param>
     /// <param name="before">What each thread does first.</param>
     /// <param name="keep">What to do after finding the number of a lane's row, and what before it is stored. If there is such, each row has statements of its own, so that registers can hold what is kept.</param>
     public static string Chain(
