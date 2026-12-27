@@ -241,7 +241,7 @@ public enum Happening
 
     /// <summary>
     /// Bits are added to those that a column has, and a number is added to what it has, which is given as it was. If the number of the line is 1, that
-    /// is in order with what was written. Only CUDA does these.
+    /// is in order with what was written, which only CUDA can say. Only cards do these.
     /// </summary>
     Unite, Gain,
 
