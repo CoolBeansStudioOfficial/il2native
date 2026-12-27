@@ -55,6 +55,17 @@ public sealed class CpuSpread
     /// <summary>For facts with values that one core goes on with in order: what waits.</summary>
     internal MonotoneQueue? Queue { get; init; }
 
+    /// <summary>Says where the lists of what waits for a fact begin, before the first is taken.</summary>
+    public void GoesAlong(int fact, int[] starts) => (Queue?.Next ?? Order?.Next)?.GoesAlong(fact, starts);
+
+    /// <summary>Says that a column is read in the order of these lists.</summary>
+    public void GoesAlong(int fact, int[] starts, int[] column) => (Queue?.Next ?? Order?.Next)?.GoesAlong(fact, starts, column);
+
+    /// <summary>The same for columns of other kinds, which are not asked for ahead.</summary>
+    public void GoesAlong(int fact, int[] starts, Array column)
+    {
+    }
+
     int taken;
 
     /// <summary>Takes the next of what was given, or the fact that was found last.</summary>
@@ -101,18 +112,13 @@ public sealed class CpuSpread
         if (!OnlyMarks) Wait(fact, row, 0);
     }
 
-    /// <summary>Gives a row a value if it is smaller than what the row has.</summary>
+    /// <summary>Gives a row a value if it is smaller than what the row has. Most are not, so nothing else is asked where this is called.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Lower(int[] bits, int rows, int fact, int row, int[] words, uint word)
     {
         if ((uint)row >= (uint)rows) return;
-        ref var place = ref words[row];
-        var held = Volatile.Read(ref place);
-        var isBetter = word < (uint)held;
-        if (isBetter) CpuColumns.Lower(ref place, word, IsShared);
-        // A row has its bit before it waits: whoever takes it looks for the bit, and whoever gave the row what it holds may not have set it yet. So only a row
-        // that neither got better nor holds nothing is left without a look.
-        if ((isBetter || (uint)held == uint.MaxValue) && (IsFirst(bits, row) || isBetter)) Wait(fact, row, word);
+        var held = (uint)Volatile.Read(ref words[row]);
+        if (word < held || held == uint.MaxValue) Smaller(bits, fact, row, words, word);
     }
 
     /// <summary>The same if it is larger.</summary>
@@ -120,13 +126,38 @@ public sealed class CpuSpread
     public void Raise(int[] bits, int rows, int fact, int row, int[] words, uint word)
     {
         if ((uint)row >= (uint)rows) return;
+        var held = (uint)Volatile.Read(ref words[row]);
+        if (word > held || held == 0) Larger(bits, fact, row, words, word);
+    }
+
+    // Only whoever finds no value there gives the row its bit, so that a better value reads and writes nothing else. A row may also have just the value that says
+    // that there is none, so then its bit says whether it has one. Another core may have put something still better there before the row had its bit. Whoever took the row
+    // then may have asked for the bit and passed it by, so whoever gave the bit looks at the value once more, and lets the row wait with that.
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    void Smaller(int[] bits, int fact, int row, int[] words, uint word)
+    {
         ref var place = ref words[row];
-        var held = Volatile.Read(ref place);
-        var isBetter = word > (uint)held;
-        if (isBetter) CpuColumns.Raise(ref place, word, IsShared);
-        // A row has its bit before it waits: whoever takes it looks for the bit, and whoever gave the row what it holds may not have set it yet. So only a row
-        // that neither got better nor holds nothing is left without a look.
-        if ((isBetter || (uint)held == 0) && (IsFirst(bits, row) || isBetter)) Wait(fact, row, word);
+        var held = (uint)Volatile.Read(ref place);
+        if (!IsShared && word < held) place = (int)word;
+        else
+            while (word < held && (uint)Interlocked.CompareExchange(ref place, (int)word, (int)held) is var now && now != held) held = now;
+        if (held == uint.MaxValue ? !IsFirst(bits, row) && !(word < held) : !(word < held)) return;
+        if (IsShared && held == uint.MaxValue) word = (uint)Volatile.Read(ref place);
+        Wait(fact, row, word);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    void Larger(int[] bits, int fact, int row, int[] words, uint word)
+    {
+        ref var place = ref words[row];
+        var held = (uint)Volatile.Read(ref place);
+        if (!IsShared && word > held) place = (int)word;
+        else
+            while (word > held && (uint)Interlocked.CompareExchange(ref place, (int)word, (int)held) is var now && now != held) held = now;
+        if (held == 0 ? !IsFirst(bits, row) && !(word > held) : !(word > held)) return;
+        if (IsShared && held == 0) word = (uint)Volatile.Read(ref place);
+        Wait(fact, row, word);
     }
 
     /// <summary>Sets a row's bit, and says whether it had none.</summary>

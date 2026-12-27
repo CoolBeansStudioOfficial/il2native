@@ -121,6 +121,19 @@ static class CpuFrames
     const string Push = Kernel + """
                     §for fact§
                     var n§#known§ = §rows§;
+                    {
+                        const int of = §fact§;
+                        §for use§
+                        §if own§
+                        §else§
+                        o.Spread.GoesAlong(of, §start§);
+                        §for listed§
+                        o.Spread.GoesAlong(of, §start§, §column§);
+                        §end§
+                        §end§
+                        §end§
+                    }
+
                     §end§
                     while (o.Spread.Left > 0 && o.Spread.Take(out var fact, out var next))
                     {

@@ -78,6 +78,14 @@ sealed class BestTogether
         return core;
     }
 
+    /// <summary>Which fact a place is one of.</summary>
+    int FactOf(uint place)
+    {
+        var fact = firsts.Length - 1;
+        while (firsts[fact] > place) fact--;
+        return fact;
+    }
+
     /// <summary>Lets all others stop, because one of them cannot go on.</summary>
     public void Stop() => isOver = true;
 
@@ -110,6 +118,9 @@ sealed class BestTogether
         readonly Lock gate = new();
         List? shared;
         long advertised = long.MaxValue;
+
+        /// <summary>What to ask the cache for ahead of the rows that are taken.</summary>
+        public NextRows Next { get; } = new();
 
         /// <summary>Lets a place wait.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -250,12 +261,12 @@ sealed class BestTogether
                     return false;
                 }
 
+                if (Next.IsAsking) Ask();
                 var entry = active.Entries[active.Read++];
                 now = (uint)(entry >> 32);
                 if (active.Read == active.Count) active.Read = active.Count = 0;
                 var place = (uint)entry;
-                fact = all.firsts.Length - 1;
-                while (all.firsts[fact] > place) fact--;
+                fact = all.FactOf(place);
                 row = (int)(place - all.firsts[fact]);
 
                 // A better one has come since, which waits for itself.
@@ -266,6 +277,18 @@ sealed class BestTogether
                     return true;
                 }
             }
+        }
+
+        void Ask()
+        {
+            if (active.Read + NextRows.Near >= active.Count) return;
+            var close = (uint)active.Entries[active.Read + NextRows.Near];
+            var fact = all.FactOf(close);
+            Next.AskNear(fact, (int)(close - all.firsts[fact]));
+            if (active.Read + NextRows.Far >= active.Count) return;
+            var further = (uint)active.Entries[active.Read + NextRows.Far];
+            fact = all.FactOf(further);
+            Next.AskFar(fact, (int)(further - all.firsts[fact]), all.words[fact]);
         }
 
         /// <summary>Puts away what it was going through, because something better has come.</summary>

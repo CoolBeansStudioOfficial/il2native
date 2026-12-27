@@ -108,6 +108,9 @@ public enum Role
 
     /// <summary>A column whose values wait in registers until a total says where they go.</summary>
     Delayed,
+
+    /// <summary>A column that is laid out in the order of a list, as what waits for a row reads it.</summary>
+    Listed,
 }
 
 /// <summary>

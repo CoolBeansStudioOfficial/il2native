@@ -76,6 +76,7 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth) : TargetKernels
         Fill UseOf(Waiting use) => new(Role.Use, use.Start, use.Members, use.Target, use.Target >= 0 ? spreads[use.Target].Fact : 0)
         {
             Lines = use.Target >= 0 ? [] : writers[use].Lines.Code,
+            Inner = [.. use.Target >= 0 || use.Start < 0 ? [] : writers[use].Listed.Select(c => new Fill(Role.Listed, c))],
         };
     }
 

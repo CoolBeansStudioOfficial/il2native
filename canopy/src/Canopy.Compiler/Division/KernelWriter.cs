@@ -247,9 +247,13 @@ sealed class KernelWriter
         changes.Contains(column) ? Giving(Act.Load, kind, recorder.StoredAs(column), column, mayBeMissing || recorder.IsText(column) ? 1 : 0, Of(row))
         : new(Add(QuantityKind.Load, kind, mayBeMissing ? 1 : 0, kept: KeptIn([column]), a: Of(row)), 0, kind);
 
+    /// <summary>The columns it reads at the place of a row among those that wait.</summary>
+    public SortedSet<int> Listed { get; } = [];
+
     Value Load(Source source, Leaf row, bool mayBeMissing)
     {
         if (source.Columns.Count == 0) return new(source.Type, [row]);
+        if (row == Member) Listed.UnionWith(source.Columns);
         if (source.Columns.Any(changes.Contains)) return LoadNow(source, row, mayBeMissing);
         var form = source.Type is OptionalType { Of: RefType } ? Storing.Reference : source.IsInverted ? Storing.Inverted : Storing.Leaves;
         var leaves = layouts.Leaves(source.Type);

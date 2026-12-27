@@ -38,6 +38,9 @@ sealed class MonotoneQueue(bool isLargest, int[][] words, int most = int.MaxValu
 
     int nearCount, farCount;
 
+    /// <summary>What to ask the cache for ahead of the rows that are taken.</summary>
+    public NextRows Next { get; } = new();
+
     public int Count => nearCount - taken + farCount;
 
     /// <summary>Begins again from the lowest rank there is, when nothing waits any more.</summary>
@@ -61,9 +64,16 @@ sealed class MonotoneQueue(bool isLargest, int[][] words, int most = int.MaxValu
             var at = (int)(current & (Window - 1));
             if (taken < counts[at])
             {
-                var (bucket, count, word) = (near[at], counts[at], isLargest ? ~current : current);
+                var (bucket, count, word, isAsking) = (near[at], counts[at], isLargest ? ~current : current, Next.IsAsking);
                 do
                 {
+                    if (isAsking && taken + NextRows.Near < count)
+                    {
+                        var close = bucket[taken + NextRows.Near];
+                        Next.AskNear((int)(close >> 32), (int)close);
+                        if (taken + NextRows.Far < count && bucket[taken + NextRows.Far] is var further) Next.AskFar((int)(further >> 32), (int)further, words[(int)(further >> 32)]);
+                    }
+
                     var entry = bucket[taken++];
                     (fact, place) = ((int)(entry >> 32), (int)entry);
                     var held = words[fact];
@@ -148,7 +158,7 @@ sealed class MonotoneQueue(bool isLargest, int[][] words, int most = int.MaxValu
     /// <summary>Goes on to the lowest rank that anything waits with.</summary>
     void GoOn()
     {
-        var first = nearCount > 0 ? Next() : uint.MaxValue;
+        var first = nearCount > 0 ? Lowest() : uint.MaxValue;
         if (farCount > 0 && (nearCount == 0 || lowestFar <= first))
         {
             first = lowestFar;
@@ -160,7 +170,7 @@ sealed class MonotoneQueue(bool isLargest, int[][] words, int most = int.MaxValu
     }
 
     /// <summary>The lowest rank that has a bucket with entries.</summary>
-    uint Next()
+    uint Lowest()
     {
         var from = (int)(current & (Window - 1));
         var word = from >> 6;
