@@ -25,7 +25,7 @@ sealed unsafe class NativeGpu : GpuApi
     readonly ulong maxBinding, maxBufferSize;
     readonly int maxStorageBuffers;
     readonly uint alignment;
-    readonly bool hasSubgroups, hasTimes, sweepsDigits, isIntegrated;
+    readonly bool hasSubgroups, hasTimes, sweepsDigits, hasWideSubgroups, isIntegrated;
     readonly string identity;
 
     /// <summary>What is copied to see whether the device is still there, see <see cref="ThrowIfReset"/>.</summary>
@@ -49,6 +49,7 @@ sealed unsafe class NativeGpu : GpuApi
         var info = new Native.AdapterInfo();
         native.AdapterGetInfo(adapter, &info);
         hasSubgroups = library.Features.Subgroups && info.SubgroupMinSize >= FewestInSubgroup && native.AdapterHasFeature(adapter, Subgroups) != 0;
+        hasWideSubgroups = info.SubgroupMaxSize is > 32 and <= 64;
         sweepsDigits = hasSubgroups && limits.MaxComputeWorkgroupStorageSize >= 20 * 1024;
         const int Integrated = 2;
         isIntegrated = info.AdapterType == Integrated;
@@ -132,6 +133,8 @@ sealed unsafe class NativeGpu : GpuApi
     public override bool HasSubgroups => hasSubgroups;
 
     public override bool SweepsDigits => sweepsDigits;
+
+    public override bool HasWideSubgroups => hasWideSubgroups;
 
     public override bool IsIntegrated => isIntegrated;
 

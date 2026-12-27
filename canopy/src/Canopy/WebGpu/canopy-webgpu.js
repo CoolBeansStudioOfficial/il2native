@@ -34,7 +34,9 @@ export async function open(id, preference) {
         if (timestamps) requiredFeatures.push('timestamp-query');
         const device = await adapter.requestDevice({ requiredLimits, requiredFeatures });
         const sweeps = subgroups && device.limits.maxComputeWorkgroupStorageSize >= 20 * 1024;
-        const state = { device, subgroups, sweeps, timestamps, objects: new Map(), checks: [], lost: '', error: '' };
+        // Whether a subgroup may have more than 32 threads, and has no more than 64.
+        const wide = adapter.info.subgroupMaxSize > 32 && adapter.info.subgroupMaxSize <= 64;
+        const state = { device, subgroups, sweeps, wide, timestamps, objects: new Map(), checks: [], lost: '', error: '' };
         device.lost.then(info => state.lost ||= `The device was lost. ${info.message}`);
         device.onuncapturederror = event => fail(state, event.error);
         devices.set(id, state);
@@ -64,10 +66,10 @@ function checked(state, work) {
 }
 
 export function limits(id) {
-    const { device, subgroups, sweeps, timestamps } = devices.get(id);
+    const { device, subgroups, sweeps, wide, timestamps } = devices.get(id);
     const l = device.limits;
     return [l.maxStorageBufferBindingSize, l.maxStorageBuffersPerShaderStage, l.maxBufferSize, l.minStorageBufferOffsetAlignment,
-        subgroups ? 1 : 0, timestamps ? 1 : 0, sweeps ? 1 : 0];
+        subgroups ? 1 : 0, timestamps ? 1 : 0, sweeps ? 1 : 0, wide ? 1 : 0];
 }
 
 export const lost = id => devices.get(id).lost;

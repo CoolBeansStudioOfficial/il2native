@@ -949,7 +949,35 @@ static class GpuCommands
     // ranges, whether the keys are that column, how many bits a count has. Workgroups say a ticket for each pass, then 256 words for each tile.
     // Above its count a word says of what it is: of its tile, or of its tile and all before it, and of the how manieth pass. A later pass says more,
     // so what is left of one before it is as if nothing had been said, and nothing has to be cleared in between.
-    public static readonly string SweepScatter = Subgroups + Common + """
+    public static readonly string SweepScatter = Sweeping(false);
+
+    /// <summary>
+    /// The same for chips with subgroups of up to 64 threads. Such a chip has no way to read what each thread wants from another one's registers
+    /// (subgroupShuffle) but a loop over all of them, so that goes through memory of the group. Keys are read ahead of that, and loops are written out,
+    /// whose arrays then stay in registers. On AMD's chip a digit of 262,144 rows takes 0.29 ms and not 0.70. On NVIDIA, where a shuffle is one step,
+    /// the first two take 10 to 15 % longer and the last 22 %.
+    /// </summary>
+    public static readonly string SweepScatterWide = WrittenOut(Sweeping(true));
+
+    /// <summary>A kernel whose loops over the sixteen rows of a thread are written out.</summary>
+    static string WrittenOut(string kernel)
+    {
+        const string Loop = "for (var i = 0u; i < 16u; i++) {", Leaves = "if (place >= present) { break; }";
+        for (var at = kernel.IndexOf(Loop, StringComparison.Ordinal); at >= 0; at = kernel.IndexOf(Loop, at, StringComparison.Ordinal))
+        {
+            var (first, end) = (at + Loop.Length, at + Loop.Length);
+            for (var depth = 1; depth > 0; end++) depth += kernel[end] switch { '{' => 1, '}' => -1, _ => 0 };
+            var body = kernel[first..(end - 1)];
+            if (body.Contains(Leaves, StringComparison.Ordinal)) body = body.Replace(Leaves, "if (place < present) {") + "}";
+            var all = string.Concat(Enumerable.Range(0, 16).Select(row => $"{{{System.Text.RegularExpressions.Regex.Replace(body, @"\bi\b", $"{row}u")}}}\n"));
+            kernel = kernel[..at] + all + kernel[end..];
+            at += all.Length;
+        }
+
+        return kernel;
+    }
+
+    static string Sweeping(bool isWide) => Subgroups + Common + $$"""
         @group(1) @binding(0) var<storage, read_write> spine: array<atomic<u32>>;
         // While keys are ranked: 256 digits for each of at most 32 subgroups, two counts to a word, since a tile has no more rows than
         // 16 bits count and the smallest subgroups have eight threads. Then the tile's keys, and then its values, in their new order.
@@ -961,14 +989,44 @@ static class GpuCommands
         var<workgroup> need: atomic<u32>;
         var<workgroup> missing: u32;
         var<workgroup> tile_: u32;
+        {{(isWide ? "var<workgroup> handed: array<u32, 512>;" : "")}}
 
-        fn below(mask: vec4<u32>, lane: u32) -> u32 {
-            let word = lane >> 5u;
-            var low = vec4<u32>(select(0u, 0xffffffffu, word > 0u), select(0u, 0xffffffffu, word > 1u), select(0u, 0xffffffffu, word > 2u), 0u);
-            low[word] = (1u << (lane & 31u)) - 1u;
-            let both = countOneBits(mask & low);
-            return both.x + both.y + both.z + both.w;
-        }
+        // Threads of a subgroup, a bit for each.
+        {{(isWide
+            ? """
+              alias Threads = vec2<u32>;
+              fn threads(is_one: bool) -> Threads { return subgroupBallot(is_one).xy; }
+              fn number(mask: Threads) -> u32 { return countOneBits(mask.x) + countOneBits(mask.y); }
+              fn below(mask: Threads, lane: u32) -> u32 {
+                  let low = (1u << (lane & 31u)) - 1u;
+                  if (lane > 31u) { return countOneBits(mask.x) + countOneBits(mask.y & low); }
+                  return countOneBits(mask.x & low);
+              }
+              fn highest(mask: Threads, lane: u32) -> u32 {
+                  return select(select(lane, firstLeadingBit(mask.x), mask.x != 0u), 32u + firstLeadingBit(mask.y), mask.y != 0u);
+              }
+              """
+            : """
+              alias Threads = vec4<u32>;
+              fn threads(is_one: bool) -> Threads { return subgroupBallot(is_one); }
+              fn number(mask: Threads) -> u32 {
+                  let all = countOneBits(mask);
+                  return all.x + all.y + all.z + all.w;
+              }
+              fn below(mask: Threads, lane: u32) -> u32 {
+                  let word = lane >> 5u;
+                  var low = vec4<u32>(select(0u, 0xffffffffu, word > 0u), select(0u, 0xffffffffu, word > 1u), select(0u, 0xffffffffu, word > 2u), 0u);
+                  low[word] = (1u << (lane & 31u)) - 1u;
+                  return number(mask & low);
+              }
+              fn highest(mask: Threads, lane: u32) -> u32 {
+                  if (mask.w != 0u) { return 96u + firstLeadingBit(mask.w); }
+                  if (mask.z != 0u) { return 64u + firstLeadingBit(mask.z); }
+                  if (mask.y != 0u) { return 32u + firstLeadingBit(mask.y); }
+                  if (mask.x != 0u) { return firstLeadingBit(mask.x); }
+                  return lane;
+              }
+              """)}}
 
         fn counted(digits: u32, digit: u32) -> u32 {
             return (atomicLoad(&shared_[digits + (digit >> 1u)]) >> (16u * (digit & 1u))) & 0xffffu;
@@ -983,14 +1041,6 @@ static class GpuCommands
         fn keyOf(row: u32) -> u32 {
             if (isFirst) { return heap[keysAt + row] - low; }
             return heap[keysAt + row];
-        }
-
-        fn highest(mask: vec4<u32>, lane: u32) -> u32 {
-            if (mask.w != 0u) { return 96u + firstLeadingBit(mask.w); }
-            if (mask.z != 0u) { return 64u + firstLeadingBit(mask.z); }
-            if (mask.y != 0u) { return 32u + firstLeadingBit(mask.y); }
-            if (mask.x != 0u) { return firstLeadingBit(mask.x); }
-            return lane;
         }
 
         @compute @workgroup_size(256)
@@ -1027,28 +1077,36 @@ static class GpuCommands
             // Each key's place among the keys with its digit that its subgroup holds, in order.
             var keys: array<u32, 16>;
             var ranks: array<u32, 16>;
+            {{(isWide ? "for (var i = 0u; i < 16u; i++) { if (first + i * lanes < rows) { keys[i] = keyOf(first + i * lanes); } }" : "")}}
             for (var i = 0u; i < 16u; i++) {
                 let row = first + i * lanes;
                 let is_there = row < rows;
-                var key = 0u;
-                if (is_there) { key = keyOf(row); }
-                keys[i] = key;
+                {{(isWide ? "let key = keys[i];" : "var key = 0u;\n        if (is_there) { key = keyOf(row); }\n        keys[i] = key;")}}
                 let digit = (key >> shift) & 255u;
-                var mask = subgroupBallot(is_there);
+                var mask = threads(is_there);
                 for (var b = 0u; b < 8u; b++) {
                     let isSet = ((digit >> b) & 1u) != 0u;
-                    let those = subgroupBallot(isSet);
+                    let those = threads(isSet);
                     mask &= select(~those, those, isSet);
                 }
                 let peer = highest(mask, lane);
                 var before = 0u;
                 if (is_there && peer == lane) {
-                    let all = countOneBits(mask);
                     let half = 16u * (digit & 1u);
-                    before = (atomicAdd(&shared_[own_digits + (digit >> 1u)], (all.x + all.y + all.z + all.w) << half) >> half) & 0xffffu;
+                    before = (atomicAdd(&shared_[own_digits + (digit >> 1u)], number(mask) << half) >> half) & 0xffffu;
                 }
-                ranks[i] = subgroupShuffle(before, peer) + below(mask, lane);
-                workgroupBarrier();
+                {{(isWide
+                    ? """
+                      // There are two places in turn, so that nobody writes where others still read.
+                      let turn_ = 256u * (i & 1u);
+                      if (peer == lane) { handed[turn_ + subgroup * lanes + lane] = before; }
+                      workgroupBarrier();
+                      ranks[i] = handed[turn_ + subgroup * lanes + peer] + below(mask, lane);
+                      """
+                    : """
+                      ranks[i] = subgroupShuffle(before, peer) + below(mask, lane);
+                      workgroupBarrier();
+                      """)}}
             }
 
             // For each digit how many the subgroups ahead of each have, how many the tile has, and where it begins in the tile's order.
@@ -1166,7 +1224,7 @@ static class GpuCommands
 
     /// <summary>What every device can do, and what those with subgroups can. Half as many passes then cost less than larger digits do.</summary>
     public static readonly Digits NarrowDigits = new(4, 1024, SortCount, SortScatter), WideDigits = new(8, 4096, SortCountWide, SortScatterWide),
-        SweptDigits = new(8, 4096, SortCountWide, SweepScatter, IsSwept: true);
+        SweptDigits = new(8, 4096, SortCountWide, SweepScatter, IsSwept: true), SweptDigitsWide = SweptDigits with { Scatter = SweepScatterWide };
 
     // Rows, result.
     public static readonly string Number = ForEach("heap[at(1u) + row] = row;");
@@ -2040,10 +2098,10 @@ static class GpuCommands
 
     /// <summary>What there is besides on a device with subgroups.</summary>
     /// <summary>The kernels whose second group is where workgroups say what they have found.</summary>
-    public static bool IsSaying(string? command) => command is not null && (command == ClearSaid || command == SweepCount || command == SweepStarts || command == SweepScatter || command == KeepAtOnce || command == StartsAtOnce
+    public static bool IsSaying(string? command) => command is not null && (command == ClearSaid || command == SweepCount || command == SweepStarts || command == SweepScatter || command == SweepScatterWide || command == KeepAtOnce || command == StartsAtOnce
         || command == TotalsAtOnce || command == RunningAtOnce || command == BitTotalsAtOnce);
 
-    public static readonly IReadOnlyList<string> WithSubgroups = [WideDigits.Count, WideDigits.Scatter, SweepScatter, KeepAtOnce, StartsAtOnce, TotalsAtOnce, RunningAtOnce, BitTotalsAtOnce];
+    public static readonly IReadOnlyList<string> WithSubgroups = [WideDigits.Count, WideDigits.Scatter, SweepScatter, SweepScatterWide, KeepAtOnce, StartsAtOnce, TotalsAtOnce, RunningAtOnce, BitTotalsAtOnce];
 
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static readonly IReadOnlyList<string> All =

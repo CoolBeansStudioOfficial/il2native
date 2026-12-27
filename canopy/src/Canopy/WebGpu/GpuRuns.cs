@@ -141,7 +141,7 @@ sealed partial class GpuSession
         // parts of a quarter of one.
         var assumed = Assumed(Math.Pow(2, doublings), api.IsIntegrated);
         var parts = bounds.Parts > 0 ? bounds.Parts : assumed <= 1 ? 1 : (int)Math.Ceiling(assumed / 0.25);
-        var recording = new GpuRecording(program.WebGpuSchedule, program.WebGpu, capture, (int)alignment, room, tried.Taken, most, doublings, bounds, !hasSubgroups ? GpuCommands.NarrowDigits : api.SweepsDigits ? GpuCommands.SweptDigits : GpuCommands.WideDigits, parts);
+        var recording = new GpuRecording(program.WebGpuSchedule, program.WebGpu, capture, (int)alignment, room, tried.Taken, most, doublings, bounds, !hasSubgroups ? GpuCommands.NarrowDigits : api.SweepsDigits ? api.HasWideSubgroups ? GpuCommands.SweptDigitsWide : GpuCommands.SweptDigits : GpuCommands.WideDigits, parts);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Recording.Steps.Count) + recording.Steps.Count > MostSteps)
         {
             var oldest = programs.MinBy(p => p.Value.LastUse);
