@@ -96,7 +96,7 @@ static class Tree
     public const int FreeWalkers = 14, FreeDeep = 15, FreeFlat = 16, FreeRows = 17, FreeBegin = 18, FreeKids = 19, FreeClimb = 20, FreeLeft = 21, FreeOpen = 22, FreeRest = 23;
 
     /// <summary>One row of how many walks up to see how far the roots are, how far they may be, and how far a climb goes.</summary>
-    public const int Apart = 1024, Walk = 128, Longest = 1024;
+    public const int Apart = 1024, Walk = 64, Longest = 1024;
 
     /// <summary>
     /// How many words each row has for the climb. If one is enough it has the bits of the state of its children, then one that says whether there are
