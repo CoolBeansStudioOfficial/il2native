@@ -134,7 +134,8 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
         });
         return (kernels.Add(() => new(Role.Finishing, rows, states)
         {
-            Variant = (int)Fold.FormOf(states),
+            // Totals of 32 bits count the rows that have a result, so each adds one or nothing.
+            Variant = (int)(states == 1 && totals.Count > 0 && !totals.Contains(true) ? StateForm.One : Fold.FormOf(states)),
             Texts = [begin.Lines.Given[0], moving.Lines.Given[0], making.Lines.Given[0]],
             Inner =
             [
