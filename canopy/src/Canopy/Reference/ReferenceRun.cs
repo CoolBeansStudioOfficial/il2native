@@ -179,11 +179,11 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 foreach (var (at, (first, last)) in pairs.Index()) (one[at], other[at]) = ((int)first, (int)last);
                 if (compose.Writes.Length < 3) break;
                 var totals = pairs.ToDictionary(p => p, _ => 0L);
-                long Amount(int column, int row) => column < 0 ? 1 : schedule.Columns[column] == 'w' ? Columns.Wide(column)[row] : Columns.Narrow(column)[row];
+                long Amount(int column, int row) => column < 0 ? 1 : IsWide(column) ? Columns.Wide(column)[row] : Columns.Narrow(column)[row];
                 for (var i = 0; i < fromRows; i++)
                     foreach (var row in Meeting(i))
                         totals[((uint)from[i], (uint)to[row])] += compose.Each * Amount(compose.FromAmount, i) * Amount(compose.ToAmount, row);
-                if (schedule.Columns[compose.Writes[2]] == 'w')
+                if (IsWide(compose.Writes[2]))
                 {
                     var wide = NewWide(compose.Writes[2], made);
                     foreach (var (at, pair) in pairs.Index()) wide[at] = totals[pair];
