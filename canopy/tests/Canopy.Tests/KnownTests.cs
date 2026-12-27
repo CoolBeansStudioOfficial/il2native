@@ -320,8 +320,9 @@ public class KnownTests
         // Backwards, Twice, Used, Met and Count are sorted. The others are what their rules make.
         // Keyed, Kept and MaybeOf are what their pass makes, and are not sorted. Of the sorts that are left, those of Backwards, Used and Count
         // go by the first column alone, as the others follow from it, and so does one of the repeat's.
+        // One more is no fact's: a tree puts its rows in the order of their parents, if it has to be solved from the leaves up in rounds.
         var sorts = schedule.Commands.OfType<Sort>().Select(c => c.Words.Length).ToList();
-        Assert.Equal(12, sorts.Count);
-        Assert.Equal(6, sorts.Count(words => words == 1));
+        Assert.Equal(13, sorts.Count);
+        Assert.Equal(7, sorts.Count(words => words == 1));
     }
 }

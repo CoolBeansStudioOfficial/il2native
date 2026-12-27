@@ -421,7 +421,8 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
                     {
                     }
 
-                return visited.Select(i => new Dictionary<int, object?> { [visit.Row.Id] = i });
+                // Like every tree it gives the rows of its table in their order, whatever way led to them.
+                return Every(visit.Table).Where(i => visited.Contains(i)).Select(i => new Dictionary<int, object?> { [visit.Row.Id] = i });
         }
 
         throw new NotSupportedException(relation.GetType().Name);
