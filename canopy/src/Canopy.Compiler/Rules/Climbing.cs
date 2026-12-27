@@ -91,9 +91,9 @@ static class Tree
 
     // On a card, a tree whose children may come in any order and whose states only rise is climbed first, and so is one from the roots down. A walk
     // from some rows says whether all of it is near the roots. A climb that solves every row also says that no rows link in a circle. What it leaves
-    // open, the way below solves whole, and looks for circles. Whether all of it is near is one row's to say, and so is whether anything is open. So
-    // the climb has no rows where it is not tried, and the way below has none where that solved all.
-    public const int FreeWalkers = 14, FreeDeep = 15, FreeFlat = 16, FreeRows = 17, FreeBegin = 18, FreeKids = 19, FreeClimb = 20, FreeLeft = 21, FreeOpen = 22, FreeRest = 23;
+    // open, the way below solves whole, and looks for circles. The climb has no rows
+    // where it is not tried, and the way below has none where that solved all. What is left counts the rows that were too far as well.
+    public const int FreeWalkers = 14, FreeDeep = 15, FreeRows = 17, FreeBegin = 18, FreeKids = 19, FreeClimb = 20, FreeLeft = 21, FreeOpen = 22, FreeRest = 23;
 
     /// <summary>One row of how many walks up to see how far the roots are, how far they may be, and how far a climb goes.</summary>
     public const int Apart = 1024, Walk = 64, Longest = 1024;
@@ -471,7 +471,8 @@ public static class Climbing
         Tree.FreeWalkers => CommandKind.Quotient,
         Tree.FreeBegin => CommandKind.Apply,
         Tree.FreeKids or Tree.FreeClimb => CommandKind.Update,
-        Tree.FreeDeep or Tree.FreeFlat or Tree.FreeLeft or Tree.FreeOpen => CommandKind.Count,
+        Tree.FreeDeep or Tree.FreeLeft => CommandKind.Count,
+        Tree.FreeOpen => CommandKind.Tally,
         Tree.FreeRows or Tree.FreeRest => CommandKind.Either,
         Tree.Second when tree.Tree.Kind == NodeKind.SolveUp => CommandKind.Gather,
         Tree.Once => OnceFor(tree.Tree),
@@ -538,7 +539,6 @@ public static class Climbing
             return number switch
             {
                 Tree.FreeDeep => new Label(Parameter.QuotientResult, Times.Of(n, Tree.FreeWalkers), 0),
-                Tree.FreeFlat or Tree.FreeOpen => Labels.One(),
                 Tree.FreeWalkers or Tree.FreeRows or Tree.FreeRest => RowsOfTree(tree.Tree),
                 _ => Tree.Some(n, Tree.FreeRows),
             };
@@ -664,8 +664,10 @@ public static class Climbing
             CommandKind.Quotient => number switch { 0 => Hand.Count(RowsOf(tree, one.Number)), 1 => Hand.Number(Tree.Apart), 2 => Hand.NewCount(), _ => Hand.Nothing() },
             CommandKind.Either => number switch
             {
-                0 => Hand.Count(RowsOf(tree, one.Number)), 1 => Hand.Count(one.Number == Tree.Left ? new Label(Parameter.ClimbLeft, Times.Of(n, Tree.Once), 0) : Tree.Counted(n, one.Number - 1)), 2 => Hand.NewCount(), _ => Hand.Nothing(),
+                0 => Hand.Count(RowsOf(tree, one.Number)), 1 => Hand.Count(one.Number == Tree.Left ? new Label(Parameter.ClimbLeft, Times.Of(n, Tree.Once), 0) : Tree.Counted(n, one.Number == Tree.FreeRest ? Tree.FreeLeft : one.Number == Tree.FreeRows ? Tree.FreeDeep : one.Number - 1)),
+                2 => Hand.NewCount(), 3 => one.Number == Tree.FreeRows ? Hand.Flag(true) : Hand.Nothing(), _ => Hand.Nothing(),
             },
+            CommandKind.Tally => number switch { 0 => Hand.Count(Tree.Counted(n, Tree.FreeLeft)), 1 => Hand.Count(Tree.Counted(n, Tree.FreeDeep)), _ => Hand.Nothing() },
             CommandKind.MustEqual => number switch
             {
                 0 => Hand.Count(Labels.Never()), 1 => Hand.Count(isOnce ? new Label(LoopsOf(OnceFor(tree.Tree)), Times.Of(n, Tree.Once), 0) : Tree.Counted(n, one.Number - 1)),

@@ -554,7 +554,7 @@ static class TreeLines
             < BeginLines => Begin(i, 0),
             2 => Say.Get(Link(t), Here),
             3 => Say.IsRow(2),
-            4 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeOpen)),
+            4 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeLeft)),
             5 => Say.AreSame(4, Zero),
             < Rest => GiveFrom(t, i - 6, 6, 5, CellsOf(t)),
             Rest => Say.Not(5),
@@ -593,8 +593,6 @@ static class TreeLines
         },
         Tree.FreeDeep => FreeDeep(t, i),
         Tree.FreeClimb => DownRows(t, i, 0, CellsOf(t)),
-        Tree.FreeFlat => FreeFlat(t, i),
-        Tree.FreeOpen => FreeOpen(t, i),
         _ => i switch { 0 => Say.Get(CellsOf(t), Here), 1 => Say.Less(0, Zero), 2 => Say.Give(1), _ => Say.Nothing() },
     };
 
@@ -646,8 +644,6 @@ static class TreeLines
         Tree.FreeDeep => FreeDeep(t, i),
         Tree.FreeKids => FreeKids(t, i),
         Tree.FreeClimb => FreeClimb(t, i),
-        Tree.FreeFlat => FreeFlat(t, i),
-        Tree.FreeOpen => FreeOpen(t, i),
         _ => FreeLeft(t, i),
     };
 
@@ -659,27 +655,6 @@ static class TreeLines
         2 => ToCome(t, 1),
         3 => Say.Differ(2, Zero),
         4 => Say.Give(3),
-        _ => Say.Nothing(),
-    };
-
-    /// <summary>Whether no row of those that walked was too far from its root.</summary>
-    static SaidLine FreeFlat(Ref<TreeBody> t, int i) => i switch
-    {
-        0 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeDeep)),
-        1 => Say.AreSame(0, Zero),
-        2 => Say.Give(1),
-        _ => Say.Nothing(),
-    };
-
-    /// <summary>Whether something is left: all if no row climbed.</summary>
-    static SaidLine FreeOpen(Ref<TreeBody> t, int i) => i switch
-    {
-        0 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeFlat)),
-        1 => Say.AreSame(0, Zero),
-        2 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeLeft)),
-        3 => Say.Differ(2, Zero),
-        4 => Say.Op(BinaryKind.Or, 1, 3),
-        5 => Say.Give(4),
         _ => Say.Nothing(),
     };
 
@@ -810,7 +785,7 @@ static class TreeLines
         const int Rest = 11, Numbers = 40;
         return i switch
         {
-            0 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeOpen)),
+            0 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeLeft)),
             1 => Say.AreSame(0, Zero),
             2 => Say.When(1),
             3 => StateAt(t, Here),
@@ -1416,8 +1391,8 @@ static class TreeLines
         : t.Tree.Kind == NodeKind.SolveSequence ? Sequence(t, i)
         : Counts(t.Number) ? Count(t, i)
         : t.Number >= Tree.Marks && t.Number < Tree.Give ? Marking(t, i)
-        : t.Tree.Kind == NodeKind.SolveUp && t.Number is >= Tree.FreeDeep and <= Tree.FreeOpen ? Climbed(t, i)
-        : t.Tree.Kind == NodeKind.SolveDown && t.Number is >= Tree.FreeDeep and <= Tree.FreeOpen ? Fallen(t, i)
+        : t.Tree.Kind == NodeKind.SolveUp && t.Number is >= Tree.FreeDeep and <= Tree.FreeLeft ? Climbed(t, i)
+        : t.Tree.Kind == NodeKind.SolveDown && t.Number is >= Tree.FreeDeep and <= Tree.FreeLeft ? Fallen(t, i)
         : t.Tree.Kind == NodeKind.SolveUp && t.Number >= Tree.HasParent ? Upwards(t, i)
         : Tree.Role(t.Number) switch
         {

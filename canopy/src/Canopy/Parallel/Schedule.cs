@@ -344,7 +344,8 @@ public sealed record Prefer(int[] Facts, bool IsLargest, int Improving, int[] Li
 public sealed record Update(int Kernel, int Rows, int[] Reads, int[] Counts, int[] Changes) : Command;
 
 /// <summary>A row count if another one is not zero, and otherwise zero.</summary>
-public sealed record Either(int Rows, int Condition, int Result) : Command;
+/// <param name="IfNone">Whether it is the other way round: the row count if the other one is zero.</param>
+public sealed record Either(int Rows, int Condition, int Result, bool? IfNone = null) : Command;
 
 // A fact that only says that something is so is one bit for each row.
 

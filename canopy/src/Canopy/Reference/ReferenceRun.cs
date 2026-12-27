@@ -267,7 +267,7 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
 
             // Row counts are the host's own numbers.
             case Quotient quotient: Counts[quotient.Result] = (int)(((long)Counts[quotient.Rows] + quotient.By - 1) / quotient.By); break;
-            case Either either: Counts[either.Result] = Counts[either.Condition] == 0 ? 0 : Counts[either.Rows]; break;
+            case Either either: Counts[either.Result] = Counts[either.Condition] == 0 == (either.IfNone == true) ? Counts[either.Rows] : 0; break;
             case Tally tally: Counts[tally.Total] = (int)Math.Min((long)Counts[tally.Total] + Counts[tally.Rows], int.MaxValue); break;
             case MustEqual equal:
                 if (Counts[equal.Expected] != Counts[equal.Actual]) throw new RunStopped(RunStatus.Defect, equal.Problem);

@@ -387,7 +387,7 @@ partial class CpuRun
             case Loop loop: Execute(loop); break;
             case Carry carry: Execute(carry); break;
             case Break: break;
-            case Either either: counts[either.Result] = counts[either.Condition] == 0 ? 0 : counts[either.Rows]; break;
+            case Either either: counts[either.Result] = counts[either.Condition] == 0 == (either.IfNone == true) ? counts[either.Rows] : 0; break;
             case Update update:
                 var changing = program.Cpu[update.Kernel];
                 var isShared = workers.PartsOf(counts[update.Rows]) > 1;

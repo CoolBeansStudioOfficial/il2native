@@ -1876,7 +1876,7 @@ sealed class CudaRecording
 
             case Update update: Run(null, [], update.Kernel, rows: Rows(update.Rows)); break;
 
-            case Either either: Add(Step.If, Rows(either.Result), Rows(either.Rows), Rows(either.Condition)); break;
+            case Either either: Add(either.IfNone == true ? Step.IfNot : Step.If, Rows(either.Result), Rows(either.Rows), Rows(either.Condition)); break;
 
             case Mark mark:
                 Run(null, [], mark.Kernel, rows: Rows(mark.Rows));
