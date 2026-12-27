@@ -70,6 +70,7 @@ sealed class GpuRecording
     {
         this.bounds = bounds;
         (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits, this.parts) = (schedule, alignment, room, rounds, mostRounds, doublings, bounds.DigitsFrom, digits, parts);
+        if (!digits.IsSwept && digitsFrom > 0) digitsFrom = Math.Max(digitsFrom, DigitsFromInSeveralPasses);
         this.atOnceFrom = bounds.AtOnceFrom;
         this.sortsBucketsFrom = bounds.SortsBucketsFrom;
         this.kernels = kernels;
@@ -322,8 +323,14 @@ sealed class GpuRecording
         finished.Add(second);
     }
 
-    /// <summary>Below so many doublings merging takes so few passes that it is faster than going by digits.</summary>
-    public const int UsualDigitsFrom = 20;
+    /// <summary>
+    /// Below so many doublings merging takes so few passes that it is faster than going by digits: on cards of their own from 131,072 rows on (RTX 4070
+    /// SUPER, 150,001 rows in 0.161 ms and not 0.176), on chips in the processor from 65,536 on (AMD 1.46 and not 1.73, Intel level at 100,003).
+    /// </summary>
+    public const int UsualDigitsFrom = 18, UsualDigitsFromInProcessor = 17;
+
+    /// <summary>The same where a digit is not sorted by in one sweep.</summary>
+    const int DigitsFromInSeveralPasses = 20;
 
     /// <param name="areSlots">Whether the words are places in the state already, and not columns.</param>
     IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order, bool areSlots = false)

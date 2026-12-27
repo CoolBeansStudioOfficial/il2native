@@ -1069,6 +1069,19 @@ static class GpuCommands
             let own = 4u + 256u * tile + member;
             atomicMax(&spine[own], select(one_tile, all_before, tile == 0u) | total);
 
+            // Each key's place in the tile's new order, and the keys there. That comes before looking at what the tiles before this one say, so that
+            // they have the time to say it.
+            workgroupBarrier();
+            var places: array<u32, 16>;
+            for (var i = 0u; i < 16u; i++) {
+                let digit = (keys[i] >> shift) & 255u;
+                places[i] = starts[digit] + counted(own_digits, digit) + ranks[i];
+            }
+            workgroupBarrier();
+            for (var i = 0u; i < 16u; i++) {
+                if (first + i * lanes < rows) { atomicStore(&shared_[places[i]], keys[i]); }
+            }
+
             var before = 0u;
             var looks_at = tile;
             loop {
@@ -1105,20 +1118,10 @@ static class GpuCommands
             goes[member] = heap[at(3u) + 256u * (shift >> 3u) + member] + before - start;
             workgroupBarrier();
 
-            // Each key's place in the tile's new order, then the keys there, then from there to where they go.
-            var places: array<u32, 16>;
+            // The keys go from there to where they go in all.
             let orderAt = at(select(2u, 5u, is_odd));
             let newKeysAt = at(select(4u, 1u, is_odd));
             let newOrderAt = at(select(5u, 2u, is_odd));
-            for (var i = 0u; i < 16u; i++) {
-                let digit = (keys[i] >> shift) & 255u;
-                places[i] = starts[digit] + counted(own_digits, digit) + ranks[i];
-            }
-            workgroupBarrier();
-            for (var i = 0u; i < 16u; i++) {
-                if (first + i * lanes < rows) { atomicStore(&shared_[places[i]], keys[i]); }
-            }
-            workgroupBarrier();
             let present = min(4096u, rows - tile * 4096u);
             var digits: array<u32, 16>;
             for (var i = 0u; i < 16u; i++) {

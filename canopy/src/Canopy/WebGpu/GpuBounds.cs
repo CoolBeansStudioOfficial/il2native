@@ -11,7 +11,8 @@ sealed record GpuBounds
     /// The adapter says that it is a card of its own, with memory of its own. Passes that move every row are cheap there, and dear where
     /// the card shares the processor's memory. A browser does not say, so it is false there.
     /// </param>
-    public static GpuBounds Usual(bool isDedicated) => new() { AtOnceFrom = isDedicated ? 17 : 0, SortsBucketsFrom = isDedicated ? 0 : 64 };
+    public static GpuBounds Usual(bool isDedicated) => new() { AtOnceFrom = isDedicated ? 17 : 0, SortsBucketsFrom = isDedicated ? 0 : 64,
+        DigitsFrom = isDedicated ? GpuRecording.UsualDigitsFrom : GpuRecording.UsualDigitsFromInProcessor };
 
     /// <summary>
     /// The fewest rounds that are recorded of a loop without a limit. Where a 256th of it for each unit of the square root of an
