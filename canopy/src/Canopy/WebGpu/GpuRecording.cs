@@ -1960,6 +1960,26 @@ sealed class GpuRecording
                 break;
             }
 
+            // The kernels that find each result in one pass come after those of the other way.
+            case Fold fold when IsInOnePass(fold.Kernel + 2) && fold.Results.All(r => r.Counted >= 0):
+            {
+                foreach (var (i, result) in fold.Results.Index())
+                {
+                    // What is stored is not known before, so there is room for a row from each.
+                    var rows = Rows(fold.Rows);
+                    var said = Said(rows, 2);
+                    var entries = result.Scale == 1 ? rows : Scaled(rows, result.Scale);
+                    foreach (var column in result.Columns) PlaceColumn(column, entries);
+                    Run(GpuCommands.ClearSaid, said.Words, [said.Words]);
+                    Run(null, rows, [said.Total], fold.Kernel + 3 + i, group: GpuCommands.RowsAtOnce, isSaying: true);
+                    yield return default;
+                    finished.Add(said.Total);
+                    Add(Step.Read, Rows(result.Rows), said.Total, Rows(Schedule.One));
+                }
+
+                break;
+            }
+
             case Fold fold:
             {
                 var (rows, blocks) = (Rows(fold.Rows), NewCount());

@@ -244,7 +244,7 @@ sealed class CudaRecording
             {
                 var found = result.Scale == 1 ? Rows(result.Rows) : Scaled(Rows(result.Rows), result.Scale);
                 foreach (var (i, column) in result.Columns.Index())
-                    Add(Step.TrimToFit, Slot(column), found, SizeOf(column), bytes / result.Scale, isCounted && result == last && i == result.Columns.Length - 1 ? 1 : 0);
+                    Add(Step.TrimToFit, Slot(column), found, SizeOf(column), bytes / result.Scale, isCounted && result == last && i == result.Columns.Length - 1 ? results.Sum(r => r.Columns.Length) : 0);
             }
 
             if (last is null) isCounted = false;

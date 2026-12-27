@@ -771,7 +771,7 @@ static class CudaPreparing
                     near[2] -= taken(had) - taken(size);
                     near[a + 1u] = size;
                     set_place_size(found[0], size);
-                    if (step == {{(int)Step.TrimToFit}}u && e != 0u) { near[3] = max(near[3], near[2]); }
+                    if (step == {{(int)Step.TrimToFit}}u && e != 0u) { near[3] = max(near[3], near[2] + 16ul * e); }
                 }
                 sync();
                 return;
@@ -779,7 +779,7 @@ static class CudaPreparing
             if (!grows && step != {{(int)Step.Place}}u && step != {{(int)Step.PlaceForNow}}u && near[a + 1u] != 0ul) { release_column(a); }
             if (step == {{(int)Step.Release}}u || step == {{(int)Step.Trim}}u) { return; }
             if (step == {{(int)Step.TrimToFit}}u) {
-                if (tid == 0u && e != 0u) { near[3] = max(near[3], near[2]); }
+                if (tid == 0u && e != 0u) { near[3] = max(near[3], near[2] + 16ul * e); }
                 sync();
                 return;
             }
