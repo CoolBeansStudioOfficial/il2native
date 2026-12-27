@@ -208,17 +208,9 @@ sealed class CudaRecording
     /// </summary>
     void PlaceForNow(IReadOnlyList<FoldResult> results, int rows, int room)
     {
-        // Columns begin at multiples of 16 bytes, so a little is lost between them.
-        const int Lost = 64, Least = 1024;
-        var (free, part, all, hasSome) = (NewCount(), NewCount(), NewCount(), NewCount());
+        var free = NewCount();
         Add(Step.Gap, free);
-        Add(Step.Divide, room, free, results.Sum(r => r.Scale * r.Columns.Sum(SizeOf)));
-        Add(Step.Divide, part, room, Lost);
-        Add(Step.Subtract, room, room, part);
-        Add(Step.IfMore, hasSome, room, Least, Rows(Schedule.One));
-        Add(Step.If, room, room, hasSome);
-        Add(Step.IfAtMost, all, rows, room, rows);
-        Add(Step.If, room, all, all, room);
+        Add(Step.RoomFor, room, free, Math.Max(1, results.Sum(r => r.Scale * r.Columns.Sum(SizeOf))), rows);
         foreach (var result in results)
         {
             var entries = result.Scale == 1 ? room : Scaled(room, result.Scale);
@@ -227,10 +219,8 @@ sealed class CudaRecording
             // If they had room, a little more than they need stays, so that no column is without any. Otherwise nothing does, so that they all find room again.
             nextSteps.Add(() =>
             {
-                var (kept, more) = (NewCount(), NewCount());
-                Add(Step.IfAtMost, kept, Rows(result.Rows), room, Rows(result.Rows));
-                Add(Step.IfAtMost, more, Rows(result.Rows), room, Scaled(Rows(Schedule.One), 16));
-                Add(Step.Add, kept, kept, more);
+                var kept = NewCount();
+                Add(Step.Kept, kept, Rows(result.Rows), room, 16);
                 var made = result.Scale == 1 ? kept : Scaled(kept, result.Scale);
                 foreach (var column in result.Columns) TrimColumn(column, made);
             });
@@ -1778,12 +1768,12 @@ sealed class CudaRecording
 
                     // Whoever has more results than room gets as much as they need, and then all of it is done again.
                     var again = NewCount();
-                    Add(Step.Subtract, again, one, one);
+                    if (counted.Count > 1) Add(Step.Subtract, again, one, one);
                     foreach (var result in counted)
                     {
-                        var more = NewCount();
+                        var more = counted.Count > 1 ? NewCount() : again;
                         Add(Step.Above, more, Rows(result.Rows), room);
-                        Add(Step.Add, again, again, more);
+                        if (counted.Count > 1) Add(Step.Add, again, again, more);
                         var entries = Entries(result, more);
                         foreach (var column in result.Columns) Add(Step.RenewExactly, Slot(column), entries, SizeOf(column), NewCount());
                     }

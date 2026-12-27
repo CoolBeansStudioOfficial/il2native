@@ -6,7 +6,7 @@ namespace Canopy.Cuda;
 /// <summary>A small step between commands. What <c>a</c> to <c>e</c> are is said at <see cref="CudaPreparing.Operands"/>.</summary>
 enum Step
 {
-    End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot, IfMore, Shift, GrowExactly, RenewExactly, Gap, IfAtMost, PlaceIfAllowed, Part, Above, PlaceForNow, Count, Lengthen,
+    End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot, IfMore, Shift, GrowExactly, RenewExactly, Gap, IfAtMost, PlaceIfAllowed, Part, Above, PlaceForNow, Count, Lengthen, RoomFor, Kept,
 }
 
 /// <summary>A kernel that follows a preparation.</summary>
@@ -116,6 +116,10 @@ static class CudaPreparing
 
         // a = c is not zero ? b : d or 0, a = c is zero ? b : 0, a = b > c ? b : 0, a = b > c or d is zero ? 1 : 0.
         Step.If => "wrrr-",
+
+        // a = for how many rows of c bytes each there is room in b bytes, at most as many as d if that is something, and none if there are few. And a = b <= c ? b + d : 0.
+        Step.RoomFor => "wr-r-",
+        Step.Kept => "wrr--",
         Step.IfNot or Step.Above => "wrr--",
         Step.IfMore => "wr-r-",
 
@@ -153,7 +157,7 @@ static class CudaPreparing
 
     static bool IsAlone(Step step) => step is Step.Break or Step.EndRound or Step.Begin or Step.Gap or Step.Count;
 
-    static bool OnlyComputes(Step step) => step is Step.Scale or Step.Add or Step.Divide or Step.Shift or Step.Hear or Step.MustEqual or Step.Subtract or Step.If or Step.IfNot or Step.IfMore or Step.IfAtMost or Step.Part or Step.Above or Step.Break or Step.EndRound;
+    static bool OnlyComputes(Step step) => step is Step.RoomFor or Step.Kept or Step.Scale or Step.Add or Step.Divide or Step.Shift or Step.Hear or Step.MustEqual or Step.Subtract or Step.If or Step.IfNot or Step.IfMore or Step.IfAtMost or Step.Part or Step.Above or Step.Break or Step.EndRound;
 
     /// <summary>Writes the scripts of a preparation, each for one launch of the kernel.</summary>
     /// <param name="steps">Its steps, each six words.</param>
@@ -822,6 +826,14 @@ static class CudaPreparing
             else if (step == {{(int)Step.IfAtMost}}u) { near[a] = near[b] <= near[c] ? near[d] : 0ul; }
             else if (step == {{(int)Step.Part}}u) { near[a] = near[b] + near[c] * d; }
             else if (step == {{(int)Step.Above}}u) { near[a] = near[b] > near[c] ? near[b] : 0ul; }
+            else if (step == {{(int)Step.Kept}}u) { near[a] = near[b] <= near[c] ? near[b] + d : 0ul; }
+            else if (step == {{(int)Step.RoomFor}}u) {
+                // Columns begin at multiples of 16 bytes, so a little is lost between them.
+                var room = near[b] / c;
+                room -= room / 64ul + 1ul < room ? room / 64ul + 1ul : room;
+                if (room <= 1024ul) { room = 0ul; }
+                near[a] = near[d] != 0ul && near[d] <= room ? near[d] : room;
+            }
             else { near[1] = near[a] == 0ul ? 1ul : 0ul; }
         }
 
