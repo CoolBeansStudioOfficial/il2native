@@ -488,9 +488,10 @@ static class CudaLibrary
         bool is_idle() { return (state[0] | state[1]) != 0ul; }
 
         // Each warp takes a share of the rows and then another one. The first is its own, without asking. So nobody may wait for
-        // the shares of others, whose blocks perhaps cannot begin before this one ends.
+        // the shares of others, whose blocks perhaps cannot begin before this one ends. Shares are small, so that rows are done nearly in
+        // their order: where rows ask others what they know, as those of a tree do, most ask rows before them, and find them done.
         own uint shares;
-        uint share_size(uint rows) { return min(max((rows / (blocks * 32u) + 31u) & ~31u, 32u), 8192u); }
+        uint share_size(uint rows) { return min(max((rows / (blocks * 32u) + 31u) & ~31u, 32u), 256u); }
         ulong next_share(ulong all_) {
             if (shares == 0u) {
                 shares = 1u;
