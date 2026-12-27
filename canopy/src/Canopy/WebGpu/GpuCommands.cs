@@ -906,26 +906,37 @@ static class GpuCommands
     // each pass begins, from the counts that workgroups said. A digit differs if rows were counted and they do not all have the same.
     public static readonly string SweepStarts = Common + """
         @group(1) @binding(0) var<storage, read_write> spine: array<atomic<u32>>;
+        var<workgroup> sums: array<vec4<u32>, 256>;
+        var<workgroup> most: array<atomic<u32>, 4>;
         var<workgroup> differs: atomic<u32>;
-        @compute @workgroup_size(4)
-        fn main(@builtin(local_invocation_index) pass_: u32) {
-            var sum = 0u;
-            var most = 0u;
-            for (var digit = 0u; digit < 256u; digit++) {
-                let count = atomicLoad(&spine[256u * pass_ + digit]);
-                heap[at(1u) + 256u * pass_ + digit] = sum;
-                sum += count;
-                most = max(most, count);
+        @compute @workgroup_size(256)
+        fn main(@builtin(local_invocation_index) member: u32) {
+            // One component for each pass. A thread for each digit, since reading one count after another takes as long as sorting by a digit.
+            var own: vec4<u32>;
+            for (var p = 0u; p < 4u; p++) {
+                own[p] = atomicLoad(&spine[256u * p + member]);
+                atomicMax(&most[p], own[p]);
             }
-            if (sum == at(4u) && most < sum) { atomicOr(&differs, 255u << (8u * pass_)); }
+            sums[member] = own;
             workgroupBarrier();
-            if (pass_ == 0u && script[3] != 0u) { heap[at(2u)] = atomicLoad(&differs); }
+            for (var bit = 0u; bit < 8u; bit++) {
+                if (((member >> bit) & 1u) != 0u) { sums[member] += sums[((member >> bit) << bit) - 1u]; }
+                workgroupBarrier();
+            }
+            let before = sums[member] - own;
+            for (var p = 0u; p < 4u; p++) { heap[at(1u) + 256u * p + member] = before[p]; }
+            if (member < 4u) {
+                let sum = sums[255][member];
+                if (sum == at(4u) && atomicLoad(&most[member]) < sum) { atomicOr(&differs, 255u << (8u * member)); }
+            }
+            workgroupBarrier();
+            if (member == 0u && script[3] != 0u) { heap[at(2u)] = atomicLoad(&differs); }
         }
         """;
 
     // Rows, keys, order, starts, new keys, new order, shift, a number whose set bits say which bits of the keys differ, the column,
-    // ranges, whether the keys are that column. What workgroups say: a ticket, then 256 words for each tile, with 2 bits
-    // for what a word counts: its tile, or its tile and all before it.
+    // ranges, whether the keys are that column, where what workgroups say begins, and where it does in the next pass. They say a ticket,
+    // then 256 words for each tile, with 2 bits for what a word counts: its tile, or its tile and all before it.
     public static readonly string SweepScatter = Subgroups + Common + """
         @group(1) @binding(0) var<storage, read_write> spine: array<atomic<u32>>;
         const ONE_TILE = 0x40000000u;
@@ -977,8 +988,14 @@ static class GpuCommands
         fn main(
             @builtin(local_invocation_index) member: u32, @builtin(subgroup_invocation_id) lane: u32, @builtin(subgroup_size) lanes: u32,
             @builtin(subgroup_id) subgroup: u32) {
-            if (member == 0u) { tile_ = atomicAdd(&spine[0], 1u); }
+            let said = at(11u);
+            if (member == 0u) { tile_ = atomicAdd(&spine[said], 1u); }
             let tile = workgroupUniformLoad(&tile_);
+
+            // The next pass has as many tiles, so each clears here what it says there.
+            let next = at(12u);
+            atomicStore(&spine[next + 1u + 256u * tile + member], 0u);
+            if (tile == 0u && member == 0u) { atomicStore(&spine[next], 0u); }
             let rows = at(0u);
             let shift = script[6];
             isFirst = script[10] != 0u && (at(7u) & ((1u << shift) - 1u)) == 0u;
@@ -1034,7 +1051,7 @@ static class GpuCommands
             var start = inside;
             for (var s = 0u; s < subgroup; s++) { start += parts[s]; }
             starts[member] = start;
-            let own = 1u + 256u * tile + member;
+            let own = said + 1u + 256u * tile + member;
             atomicMax(&spine[own], select(ONE_TILE, ALL_BEFORE, tile == 0u) | total);
 
             var before = 0u;
@@ -1042,14 +1059,14 @@ static class GpuCommands
             loop {
                 var spins = 0u;
                 while (looks_at > 0u && spins < 512u) {
-                    let said = atomicLoad(&spine[1u + 256u * (looks_at - 1u) + member]);
-                    if (said < ONE_TILE) {
+                    let word = atomicLoad(&spine[said + 1u + 256u * (looks_at - 1u) + member]);
+                    if (word < ONE_TILE) {
                         spins++;
                         continue;
                     }
-                    before += said & MASK;
+                    before += word & MASK;
                     spins = 0u;
-                    looks_at = select(looks_at - 1u, 0u, said >= ALL_BEFORE);
+                    looks_at = select(looks_at - 1u, 0u, word >= ALL_BEFORE);
                 }
                 atomicMax(&need, looks_at);
                 workgroupBarrier();
@@ -1067,7 +1084,7 @@ static class GpuCommands
                     atomicAdd(&found[(keyOf(row) >> shift) & 255u], 1u);
                 }
                 workgroupBarrier();
-                atomicMax(&spine[1u + 256u * (wanted - 1u) + member], select(ONE_TILE, ALL_BEFORE, wanted == 1u) | atomicLoad(&found[member]));
+                atomicMax(&spine[said + 1u + 256u * (wanted - 1u) + member], select(ONE_TILE, ALL_BEFORE, wanted == 1u) | atomicLoad(&found[member]));
             }
             atomicMax(&spine[own], ALL_BEFORE | (before + total));
             goes[member] = heap[at(3u) + 256u * (shift >> 3u) + member] + before - start;

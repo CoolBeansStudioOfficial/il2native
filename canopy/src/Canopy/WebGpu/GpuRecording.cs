@@ -394,7 +394,6 @@ sealed class GpuRecording
         for (var part = 0; part < words.Count; part++)
         {
             var (differs, isMore, next) = (NewCount(), NewCount(), NewCount());
-            var spineWords = NewCount();
             if (!isColumn)
             {
                 Run(GpuCommands.SortKey, active, [active, order, keys, difference, part, ranges, .. list], group: GpuCommands.RowsInRun);
@@ -412,7 +411,7 @@ sealed class GpuRecording
                 Run(GpuCommands.ClearSaid, all, [all]);
                 // Of keys made before, only the digits that differ are counted, since there is no pass over the others.
                 Run(GpuCommands.SweepCount, active, [active, isColumn ? words[0] : keys, differs, isColumn ? 1 : 0, ranges], group: digits.Rows);
-                Run(GpuCommands.SweepStarts, Rows(Schedule.One), [Rows(Schedule.One), counts_, difference, isColumn ? 1 : 0, active], group: 4);
+                Run(GpuCommands.SweepStarts, Rows(Schedule.One), [Rows(Schedule.One), counts_, difference, isColumn ? 1 : 0, active], group: values);
             }
 
             if (isColumn)
@@ -421,25 +420,25 @@ sealed class GpuRecording
                 Add(Step.Hear, differs, difference);
             }
 
+            if (digits.IsSwept)
+            {
+                Sweep(active, blocks, differs, isColumn ? 1 : 0);
+                yield return default;
+                HandOver(differs);
+                active = next;
+                Add(Step.Divide, blocks, active, digits.Rows);
+                continue;
+            }
+
             for (var shift = 0; shift < 32; shift += digits.Bits)
             {
                 var (moved, places) = (NewCount(), NewCount());
                 Add(Step.Digit, moved, active, differs, shift, values - 1);
                 Add(Step.Divide, blocks, moved, digits.Rows);
-                if (digits.IsSwept)
-                {
-                    // A word for the ticket, and one for each digit of each tile.
-                    Add(Step.Scale, spineWords, blocks, values, 1);
-                    Run(GpuCommands.ClearSaid, spineWords, [spineWords]);
-                }
-                else
-                {
-                    Add(Step.Scale, places, blocks, values);
-                    Run(digits.Count, moved, [moved, keys, counts_, shift], group: digits.Rows);
-                    Total(counts_, 0, places, counts_, isWide: false, hasTotal: false);
-                }
-
-                Run(digits.Scatter, moved, [moved, keys, order, counts_, nextKeys, spare, shift, .. digits.IsSwept ? (int[])[differs, words[0], ranges, isColumn ? 1 : 0] : []], group: digits.Rows);
+                Add(Step.Scale, places, blocks, values);
+                Run(digits.Count, moved, [moved, keys, counts_, shift], group: digits.Rows);
+                Total(counts_, 0, places, counts_, isWide: false, hasTotal: false);
+                Run(digits.Scatter, moved, [moved, keys, order, counts_, nextKeys, spare, shift], group: digits.Rows);
                 yield return default;
                 Add(Step.Exchange, keys, nextKeys, differs, shift, values - 1);
                 Add(Step.Exchange, order, spare, differs, shift, values - 1);
@@ -449,6 +448,42 @@ sealed class GpuRecording
         }
 
         finished.AddRange([spare, ranges, difference, keys, nextKeys, counts_]);
+
+        // All passes over a word at once: which digits differ is known, so it is known too where each pass finds what the one before it wrote. The
+        // places change hands only after the last.
+        void Sweep(int rows, int blocks, int differs, int isColumn)
+        {
+            var (first, second) = (NewCount(), NewCount());
+            // What the tiles say in the first pass is cleared here, since other commands may have used it. Each pass clears it for the next one.
+            Add(Step.Scale, first, Rows(Schedule.One), 0);
+            Add(Step.Scale, second, blocks, values, 1);
+            Run(GpuCommands.ClearSaid, second, [second]);
+            (int Now, int Next)[] pairs = [(keys, nextKeys), (order, spare), (first, second)];
+            for (var shift = 0; shift < 32; shift += digits.Bits)
+            {
+                var moved = NewCount();
+                Add(Step.Digit, moved, rows, differs, shift, values - 1);
+                Run(digits.Scatter, moved,
+                    [moved, pairs[0].Now, pairs[1].Now, counts_, pairs[0].Next, pairs[1].Next, shift, differs, words[0], ranges, isColumn, pairs[2].Now, pairs[2].Next], group: digits.Rows);
+                if (shift + digits.Bits == 32) break;
+                foreach (ref var pair in pairs.AsSpan())
+                {
+                    var (now, then) = (NewCount(), NewCount());
+                    Add(Step.If, now, pair.Next, moved, pair.Now);
+                    Add(Step.If, then, pair.Now, moved, pair.Next);
+                    pair = (now, then);
+                }
+            }
+        }
+
+        void HandOver(int differs)
+        {
+            for (var shift = 0; shift < 32; shift += digits.Bits)
+            {
+                Add(Step.Exchange, keys, nextKeys, differs, shift, values - 1);
+                Add(Step.Exchange, order, spare, differs, shift, values - 1);
+            }
+        }
     }
 
     /// <summary>Whether the device has what <see cref="GpuCommands.KeepAtOnce"/> and its like need.</summary>
