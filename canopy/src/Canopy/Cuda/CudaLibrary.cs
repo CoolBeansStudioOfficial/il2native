@@ -62,6 +62,7 @@ static class CudaLibrary
         string Storing(string j) => $"var number = {Kept(j)};\n"
             + (isFlag ? "var mask = ballot(number != 0u); var place = before + popc(mask & ((1u << lane) - 1u)); before += popc(mask);" : "var sum = warp_sum(number); var place = before + sum - number; before += shuffle(sum, 31u);");
         var isLoop = keep is null;
+        var (size, rowsOfWarp, most) = each > 0 ? ($"{256 * each}u", $"{32 * each}u", $"{each}u") : ("256u * each_", "32u * each_", "each_");
         return helpers + $$"""
             uint value_of(uint row) { {{value}} }
             void store_row(uint row, uint place, uint value) { {{store}} }
@@ -72,12 +73,13 @@ static class CudaLibrary
                 var epoch = epoch_of(arg(0u));
                 {{before}}
                 {{(isFlag ? "" : $"stack uint numbers[{each}];")}}
+                {{(each > 0 ? "" : "var each_ = lines_of(rows);")}}
                 while (true) {
-                    var tile = next_tile(rows, {{256 * each}}u);
+                    var tile = next_tile(rows, {{size}});
                     if (tile == none) { break; }
-                    var first = tile * {{256 * each}}u;
-                    var row = first + warp * {{32 * each}}u + lane;
-                    {{(isLoop ? $"var lines = row - lane < rows ? min((rows - (row - lane) + 31u) / 32u, {each}u) : 0u;" : "")}}
+                    var first = tile * {{(each > 0 ? size : $"({size})")}};
+                    var row = first + warp * {{rowsOfWarp}} + lane;
+                    {{(isLoop ? $"var lines = row - lane < rows ? min((rows - (row - lane) + 31u) / 32u, {most}) : 0u;" : "")}}
                     uint total = 0u;
                     uint flags = 0u;
                     {{(isLoop
@@ -86,7 +88,7 @@ static class CudaLibrary
                     var before = warps_before(total);
                     if (tid == 0u) {
                         tile_start = chained(status, epoch, tile, (ulong)warp_sums[8], 1u);
-                        if (first + {{256 * each}}u >= rows) { finish_all(rows, tile_start + warp_sums[8]); }
+                        if (first + {{size}} >= rows) { finish_all(rows, tile_start + warp_sums[8]); }
                     }
                     sync();
                     before += (uint)tile_start;
@@ -524,6 +526,13 @@ static class CudaLibrary
             var tile = taken_tile;
             tiles = tile + 2u;
             return tile < all_ ? tile : none;
+        }
+
+        // How many rows a lane has of a tile. A block waits once for each tile, so large ones are better where every block gets several, and small ones
+        // where there would be too few for all blocks.
+        uint lines_of(uint rows) {
+            var even = rows / (blocks * 128u);
+            return even < 12u ? 8u : even < 24u ? 16u : 32u;
         }
 
         // A tile's status: whether it has its own sum or that of all tiles so far, then the epoch, then 40 bits of the sum.

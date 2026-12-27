@@ -74,7 +74,7 @@ static class CudaCommands
         """;
 
     /// <summary>Its part of an epoch, rows, flags, result, how many. Finds the rows with a flag.</summary>
-    public static readonly string Keep = CudaLibrary.Chain("at(1u)", "return words(2u)[row];", "if (value != 0u) { words(3u)[place] = row; }", "state[arg(4u)] = total;", isFlag: true);
+    public static readonly string Keep = CudaLibrary.Chain("at(1u)", "return words(2u)[row];", "if (value != 0u) { words(3u)[place] = row; }", "state[arg(4u)] = total;", isFlag: true, each: 0);
 
     /// <summary>Its part of an epoch, rows, order or 0, starts, how many, words. Finds where groups of equal rows begin.</summary>
     public static readonly string Groups = CudaLibrary.Chain(
@@ -100,7 +100,7 @@ static class CudaCommands
         return 0u;
         """,
         "if (value != 0u) { starts_[place] = row; }",
-        "words(3u)[total] = rows; state[arg(4u)] = total;", isFlag: true, each: 16,
+        "words(3u)[total] = rows; state[arg(4u)] = total;", isFlag: true, each: 0,
         helpers: """
         own uint count_;
         own uint* sorted;
