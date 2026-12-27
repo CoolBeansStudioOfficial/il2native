@@ -67,7 +67,7 @@ sealed record Skip(int Count, Command[] Body) : Command
 
         // Who reads a column that was not made finds no rows in it. Columns with an entry after their last row have one even then.
         var asked = after.SelectMany(Liveness.ColumnsOf).ToHashSet();
-        if (body.Any(c => c is not (Apply or Update or Take or Keep or Sort or Concat or Scatter or Either or Count or MustEqual) && Liveness.WrittenBy(c).Any(asked.Contains))) return null;
+        if (body.Any(c => c is not (Apply or Update or Take or Keep or Sort or Concat or Scatter or Either or Parallel.Count or MustEqual) && Liveness.WrittenBy(c).Any(asked.Contains))) return null;
         return [.. before, new Skip(either.Result, [.. body]) { Rule = body[0].Rule }, .. after];
     }
 
@@ -78,7 +78,7 @@ sealed record Skip(int Count, Command[] Body) : Command
         {
             Apply c => zero.Contains(c.Rows),
             Update c => zero.Contains(c.Rows),
-            Count c => zero.Contains(c.Rows),
+            Parallel.Count c => zero.Contains(c.Rows),
             Keep c => zero.Contains(c.Rows),
             Sort c => zero.Contains(c.Rows),
             Divide c => zero.Contains(c.Rows),
