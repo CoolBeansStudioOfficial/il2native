@@ -215,9 +215,12 @@ public partial class CommandTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Walks(bool hasCircle)
+    [InlineData(false, 0)]
+    [InlineData(false, 1)]
+    [InlineData(false, 2)]
+    [InlineData(true, 0)]
+    [InlineData(true, 2)]
+    public void Walks(bool hasCircle, int order)
     {
         foreach (var size in Limits)
         {
@@ -229,6 +232,14 @@ public partial class CommandTests
             var from = Numbers(random, size, 0, 50).Select(n => n == 0 ? 1 : 0).ToArray();
             var isCircle = hasCircle && size > 1;
             if (isCircle) (link[0], link[1], from[1]) = (1, 0, 1);
+
+            // The same with rows before those that they link to, and with rows in any order.
+            var name = Enumerable.Range(0, size).ToArray();
+            if (order == 1) Array.Reverse(name);
+            if (order == 2) random.Shuffle(name);
+            var (links, starts) = (new int[size], new int[size]);
+            for (var i = 0; i < size; i++) (links[name[i]], starts[name[i]]) = (link[i] < 0 ? -1 : name[link[i]], from[i]);
+            (link, from) = (links, starts);
             var (rows, table) = bench.Input(from, link);
             var (loops, marks) = (bench.Count(), bench.Column());
             bench.Output(rows, marks);
