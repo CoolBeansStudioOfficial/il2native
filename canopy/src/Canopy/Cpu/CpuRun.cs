@@ -926,9 +926,11 @@ partial class CpuRun
     }
 
     /// <summary>
-    /// How far one core may climb. Even if all climb that far on the same rows, they do little more than each row once.
+    /// How far one core may climb. What is left then is solved by dividing chains, which takes about as long as a climb over a quarter of the rows, or longer.
+    /// Whoever climbs that far before giving up takes at most about twice as long as whoever knows from the start what is better (Karlin, Manasse, Rudolph
+    /// and Sleator, 1988).
     /// </summary>
-    int FurthestOf(int rows) => Math.Max(workers.Bounds.ClimbFurthest, rows / (4 * workers.Count));
+    int FurthestOf(int rows) => Math.Max(workers.Bounds.ClimbFurthest, rows / 4);
 
     /// <summary>
     /// Which way to go over rows once to see children before their parents, or zero if there is no such way.
@@ -1028,18 +1030,27 @@ partial class CpuRun
         var rows = counts[walk.Rows];
         var (from, link, marks) = (columns.Narrow(walk.From), columns.Narrow(walk.Link), NewNarrow(walk.Marks, rows));
 
-        // If every row links to one before it, or every one to one after it, no way leads back to where it was. Then a mark is all that a row needs. If two
-        // cores come to a row at once, both go on, until one sees a mark of the other.
-        if (DirectionOf(walk.Link, rows) != 0)
+        // A mark is all that a row needs if no way leads back to where it was. If two cores come to a row at once, both go on, until one sees a mark of the
+        // other. Whoever meets a mark looks on from there to a root, as long as that is not far for all together. If it is, every row may still link to one
+        // before it, or every one to one after it, and then there is no way back either.
+        var isFar = false;
+        var far = rows / (8 * workers.PartsOf(rows)) + 64;
+        workers.For(rows, (_, begin, end) => Array.Clear(marks, begin, end - begin));
+        workers.For(rows, (_, begin, end) =>
+        {
+            var left = far;
+            for (var i = begin; i < end; i++)
+            {
+                if (from[i] == 0) continue;
+                var row = i;
+                for (; row >= 0 && marks[row] == 0; row = link[row]) marks[row] = 1;
+                for (; row >= 0 && left > 0; left--) row = link[row];
+                if (row >= 0) Volatile.Write(ref isFar, true);
+            }
+        });
+        if (!isFar || DirectionOf(walk.Link, rows) != 0)
         {
             counts[walk.Loops] = 0;
-            workers.For(rows, (_, begin, end) => Array.Clear(marks, begin, end - begin));
-            workers.For(rows, (_, begin, end) =>
-            {
-                for (var i = begin; i < end; i++)
-                    if (from[i] != 0)
-                        for (var row = i; row >= 0 && marks[row] == 0; row = link[row]) marks[row] = 1;
-            });
             return;
         }
 

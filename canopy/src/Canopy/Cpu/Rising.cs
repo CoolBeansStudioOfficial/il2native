@@ -34,6 +34,12 @@ public ref struct Rising(int[] words, ReadOnlySpan<byte> combined, bool isShared
     int next = -1;
     int drained;
 
+    /// <summary>After so many rows that nothing was held for, a core decides whether to hold anything: only if every fifth row or more found something.</summary>
+    const int Sampled = 256;
+
+    int found, missed;
+    bool isDirect;
+
     static (int, int)[] NewPlaces()
     {
         var places = new (int, int)[Places];
@@ -54,13 +60,22 @@ public ref struct Rising(int[] words, ReadOnlySpan<byte> combined, bool isShared
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Give(int parent, int state)
     {
+        // Where few rows that follow each other have one parent, it is gone on with at once, while it is near.
+        if (isDirect)
+        {
+            Pass(parent, States | state);
+            return;
+        }
+
         ref var place = ref held[parent & (Places - 1)];
         if (place.Row == parent)
         {
+            found++;
             place.Word = (place.Word & -States) + States | combined[(place.Word & (States - 1)) << Bits | state];
             return;
         }
 
+        if (++missed == Sampled) isDirect = found < Sampled / 4;
         if (place.Row >= 0) Pass(place.Row, place.Word);
         place = (parent, States | state);
         drained = 0;
