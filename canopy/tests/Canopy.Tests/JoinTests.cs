@@ -192,7 +192,7 @@ public class JoinTests
             var type = random.Next(2) == 0 ? "int" : "long";
             var (first, last) = (random.Next(2) == 0 ? ("int", "p.A") : ("Ref<N>", "p.N"), random.Next(2) == 0 ? ("int", "q.B") : ("Ref<N>", "q.N"));
             if (random.Next(3) == 0) (first, last) = (last, first);
-            var amount = random.Next(6) switch { 0 => "1", 1 => "-3", 2 => "p.A + 1", 3 => "q.B - 2", 4 => "p.A * q.B", _ => "q.N.X * 5" };
+            var amount = random.Next(8) switch { 0 => "1", 1 => "-3", 2 => "p.A + 1", 3 => "q.B - 2", 4 => "p.A * q.B", 5 => $"({type})p.A * (q.B + 1)", 6 => $"({type})(q.B - p.A) * p.A", _ => "q.N.X * 5" };
             var some = random.Next(3) switch { 0 => " where p.A != 1", 1 => " where q.B <= 3", _ => "" };
             facts.Append($"[Fact(Combine.Sum)] public readonly partial record struct F{i}({first.Item1} First, {last.Item1} Last, {type} Total);\n");
             body.Append($"    [Rule] static Facts<F{i}> Rule{i}(Table<P> tp, Table<Q> tq, Table<R> tr) => from p in tp join q in tq on p.B equals q.A{some} select new F{i}({first.Item2}, {last.Item2}, {amount});\n");

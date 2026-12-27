@@ -30,6 +30,18 @@ namespace Canopy.Compiler.Rules;
 /// <summary>The side of the join that what a pair adds to its total comes from. If it comes from none, it is a number that is the same for all.</summary>
 [Fact(Combine.Min)] public readonly partial record struct AmountSide(Ref<Node> Output, int Side);
 
+/// <summary>That it comes from both.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsMixedAmount(Ref<Node> Output);
+
+/// <summary>That it is a product, and that one of its two factors uses a variable of a side.</summary>
+[Fact(Combine.Any)] public readonly partial record struct FactorFrom(Ref<Node> Output, int Factor, int Side);
+
+/// <summary>That one of them uses both sides.</summary>
+[Fact(Combine.Any)] public readonly partial record struct HasMixedFactor(Ref<Node> Output);
+
+/// <summary>That its factors use one side each, and which of them the first uses. Then each side says its own.</summary>
+[Fact(Combine.Min)] public readonly partial record struct FirstFactorSide(Ref<Node> Output, int Side);
+
 /// <summary>That a rule is divided in this way.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsComposed(Ref<DividedRule> Rule);
 
@@ -65,9 +77,46 @@ public static class Pairing
 
     [Rule]
     static Facts<IsMixed> Mixed(Table<ColumnFrom> all, Table<ColumnFrom> others) =>
-        from one in all join other in others on new { one.Output, one.Column } equals new { other.Output, other.Column } where one.Side != other.Side select new IsMixed(one.Output);
+        from one in all join other in others on new { one.Output, one.Column } equals new { other.Output, other.Column } where one.Side != other.Side && one.Column != TotalAt select new IsMixed(one.Output);
 
-    [Rule] static Facts<AmountSide> Amounts(Table<ColumnFrom> all) => from one in all where one.Column == 2 select new AmountSide(one.Output, one.Side);
+    /// <summary>The place of the total among the columns of a fact about pairs.</summary>
+    internal const int TotalAt = 2;
+
+    [Rule] static Facts<AmountSide> Amounts(Table<ColumnFrom> all) => from one in all where one.Column == TotalAt select new AmountSide(one.Output, one.Side);
+
+    [Rule]
+    static Facts<IsMixedAmount> MixedAmounts(Table<ColumnFrom> all) => from one in all where one.Column == TotalAt && one.Output.AmountSide != one.Side select new IsMixedAmount(one.Output);
+
+    [Rule]
+    static Facts<FactorFrom> Factors(Table<IsMixedAmount> outputs, Table<Inside> columns, Table<Inside> factors, Table<Inside> sides) =>
+        from one in outputs
+        join column in columns.Rows on new { Of = one.Output, Place = TotalAt } equals new { column.Of, column.Place }
+        where column.Part.Kind == NodeKind.Binary && column.Part.Operator == (int)BinaryKind.Multiply
+        join factor in factors.Rows on column.Part equals factor.Of
+        where factor.Part.Type == column.Part.Type
+        from rows in one.Output.Owner.Root.First
+        join side in sides.Rows on rows equals side.Of
+        where side.Role <= 1
+        from variable in factor.Part.UsesVariable
+        from known in side.Part.Has
+        where known == variable
+        select new FactorFrom(one.Output, factor.Role, side.Role);
+
+    [Rule]
+    static Facts<HasMixedFactor> MixedFactors(Table<FactorFrom> all, Table<FactorFrom> others) =>
+        from one in all join other in others on new { one.Output, one.Factor } equals new { other.Output, other.Factor } where one.Side != other.Side select new HasMixedFactor(one.Output);
+
+    [Rule]
+    static Facts<FirstFactorSide> Products(Table<FactorFrom> all, Table<FactorFrom> others) =>
+        from one in all
+        where one.Factor == 0 && !one.Output.HasMixedFactor
+        join other in others on one.Output equals other.Output
+        where other.Factor == 1 && other.Side != one.Side
+        select new FirstFactorSide(one.Output, one.Side);
+
+    /// <summary>What a side says of the amounts: nothing, all of it, or the first or the second factor.</summary>
+    internal static int AmountOf(Ref<Node> output, int side, int column) =>
+        output.FirstFactorSide is { } first ? (first == side ? 2 : 3) : output.AmountSide is { } from ? (from == side ? 1 : 0) : column == 0 ? 1 : 0;
 
     static int ColumnsThatTell(Ref<Declared> table) => table.Combine == Combining.Union ? table.Columns.Count : table.Keys;
 
@@ -114,10 +163,10 @@ public static class Pairing
 
     /// <summary>Whether a fact has a total for each pair of what it is about.</summary>
     internal static bool HasTotal(Ref<Declared> fact) =>
-        fact.Combine == Combining.Sum && fact.Columns.Count == 3 && fact.Columns.At(2) is { } total && total.Type.Form == TypeForm.Primitive
+        fact.Combine == Combining.Sum && fact.Columns.Count == 3 && fact.Columns.At(TotalAt) is { } total && total.Type.Form == TypeForm.Primitive
         && total.Type.Primitive is Primitive.I32 or Primitive.U32 or Primitive.I64 or Primitive.U64;
 
-    internal static Stored TotalOf(Ref<Declared> fact) => fact.Columns.At(2) is { } total && total.Type.Primitive is Primitive.I64 or Primitive.U64 ? Stored.Wide : Stored.Narrow;
+    internal static Stored TotalOf(Ref<Declared> fact) => fact.Columns.At(TotalAt) is { } total && total.Type.Primitive is Primitive.I64 or Primitive.U64 ? Stored.Wide : Stored.Narrow;
 
     static bool IsPair(Ref<Declared> fact) =>
         (HasTotal(fact) || (fact.Combine == Combining.Any && fact.Columns.Count == 2)) && fact.Nesting == 0 && fact.Keys == 2
@@ -130,7 +179,7 @@ public static class Pairing
         from rows in one.Rule.Root.First
         where !rows.HasSingleSide && !MetJoins.Meets(rows)
         from output in one.Rule.Root.Second
-        where !output.IsMixed && !output.SaysRow
+        where !output.IsMixed && !output.SaysRow && (!output.IsMixedAmount || output.FirstFactorSide is not null)
         from fact in output.Declared
         where IsPair(fact)
         join first in firsts on new { Output = output, Column = 0 } equals new { first.Output, first.Column }
@@ -160,14 +209,14 @@ public static class Pairing
 /// <param name="Rows">How many rows it goes over: those of <paramref name="From"/>, which is what the route of the side begins with or the rows themselves.</param>
 /// <param name="Column">Which column of the output the side says.</param>
 /// <param name="IsTotal">Whether each pair has a total.</param>
-/// <param name="HasAmount">Whether this side says what is added to it.</param>
+/// <param name="Amount">What this side says of what is added to it, see <see cref="Pairing.AmountOf"/>.</param>
 /// <param name="Total">How that is stored.</param>
 [Fact(Combine.Any)] public readonly partial record struct PairSide(
-    Ref<DividedRule> Rule, Ref<Node> Output, Ref<Node> Join, int Place, CommandKind Do, Ref<Node>? Route, Ref<Node> From, int Column, int Side, bool IsTotal, bool HasAmount, Stored Total);
+    Ref<DividedRule> Rule, Ref<Node> Output, Ref<Node> Join, int Place, CommandKind Do, Ref<Node>? Route, Ref<Node> From, int Column, int Side, bool IsTotal, int Amount, Stored Total);
 
 [Stage(Reads = [
     typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(RouteOf), typeof(RouteFrom),
-    typeof(LastOver), typeof(LeavesOut), typeof(ColumnFrom), typeof(AmountSide), typeof(IsComposed), typeof(Seek), typeof(WordsOfSide)])]
+    typeof(LastOver), typeof(LeavesOut), typeof(ColumnFrom), typeof(AmountSide), typeof(FirstFactorSide), typeof(IsComposed), typeof(Seek), typeof(WordsOfSide)])]
 public static class Composing
 {
     // The numbers of the commands for an output, after those that others have for it.
@@ -195,14 +244,14 @@ public static class Composing
         let isTotal = Pairing.HasTotal(fact)
         select new PairSide(
             one, output, rows, Times.Of(output.Number, SideBy + side.Role), KindOf(side.Part, side.Role), isStored ? null : Shaping.RouteOrNone(side.Part), isStored ? side.Part : first, column.Column, side.Role, isTotal,
-            isTotal && (output.AmountSide is { } from ? from == side.Role : column.Column == 0), Pairing.TotalOf(fact));
+            isTotal ? Pairing.AmountOf(output, side.Role, column.Column) : 0, Pairing.TotalOf(fact));
 
     [Rule]
     static Facts<Running> Runs(Table<PairSide> sides) =>
         from side in sides.Rows
         select new Running(
             side.Rule.In, new Time(side.Rule.Step, side.Place, 0), 0, side.Do, Routing.FormOf(side.Do), Routing.BodyAt(side.Place), Labels.RowsOf(side.From), null, side.Route, side.From, Purpose.Pairs, side.Join,
-            8 * side.Output.Number + (side.HasAmount ? 4 : 0) + 2 * side.Column + side.Side);
+            16 * side.Output.Number + 4 * side.Amount + 2 * side.Column + side.Side);
 
     /// <summary>What a side stores: the words of the key, and then its column.</summary>
     [Rule]
@@ -216,7 +265,7 @@ public static class Composing
     [Rule]
     static Facts<Argument> AmountsWritten(Table<PairSide> sides, Table<Seek> keys) =>
         from side in sides.Rows
-        where side.HasAmount
+        where side.Amount != 0
         join key in keys.Rows on new { User = side.Join, Number = 0 } equals new { key.User, key.Number }
         select new Argument(side.Rule.In, new Time(side.Rule.Step, side.Place, 0), Routing.WritesOf(side.Do), 0, 0, (int)key.WordsOfSide + 2, Hand.NewColumn(side.Total), null);
 
@@ -226,7 +275,7 @@ public static class Composing
         join key in keys.Rows on new { User = side.Join, Number = 0 } equals new { key.User, key.Number }
         select new Argument(
             side.Rule.In, TimeOf(side), side.Column == 0 ? Parameter.ComposeFromAmount : Parameter.ComposeToAmount, 0, 0, 0,
-            side.HasAmount ? Hand.Column(new Label(Routing.WritesOf(side.Do), side.Place, (int)key.WordsOfSide + 2)) : Hand.Number(-1), null);
+            side.Amount != 0 ? Hand.Column(new Label(Routing.WritesOf(side.Do), side.Place, (int)key.WordsOfSide + 2)) : Hand.Number(-1), null);
 
     [Rule]
     static Facts<Argument> Each(Table<PairSide> sides) => from side in sides.Rows where side.Column == 0 select new Argument(side.Rule.In, TimeOf(side), Parameter.ComposeEach, 0, 0, 0, Hand.Number(1), null);
@@ -263,7 +312,7 @@ public static class Composing
     static Facts<Argument> TotalWritten(Table<PairSide> sides) =>
         from side in sides.Rows
         where side.Column == 0 && side.IsTotal
-        select new Argument(side.Rule.In, TimeOf(side), Parameter.ComposeWrites, 0, 0, Labels.PartOf(2, 0), Hand.NewColumn(side.Total), null);
+        select new Argument(side.Rule.In, TimeOf(side), Parameter.ComposeWrites, 0, 0, Labels.PartOf(Pairing.TotalAt, 0), Hand.NewColumn(side.Total), null);
 
     [Rule]
     static Facts<MadeFacts> Made(Table<PairSide> sides) =>
