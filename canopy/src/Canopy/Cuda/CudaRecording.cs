@@ -412,7 +412,9 @@ sealed class CudaRecording
         Record(levels, new Liveness(own, [.. levels.SelectMany(l => l)]));
         if (waiting.Count > 0) Flush();
         ReleaseFinished();
-        Prepare([], isApart: true);
+
+        // What is only given back can be so after the branch, whether it was taken or not: a column without a place has nothing to give.
+        if (preparation.Chunk(6).Any(s => (Step)s[0] != Step.Release)) Prepare([], isApart: true);
         around.Add(new CudaLoop(nodes, IsDecidedBefore: true, IsOnce: true));
         nodes = around;
         return ended.Where(c => !own.Contains(c));
