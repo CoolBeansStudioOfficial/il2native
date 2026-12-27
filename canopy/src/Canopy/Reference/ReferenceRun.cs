@@ -172,16 +172,11 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 var (starts, members) = Lists(keys, toRows, places);
                 IEnumerable<int> Meeting(int row) =>
                     Enumerable.Range(starts[PlaceOf(fromWords, row)], starts[PlaceOf(fromWords, row) + 1] - starts[PlaceOf(fromWords, row)]).Select(at => members[at]).Where(other => fromWords.Zip(toWords).All(w => w.First[row] == w.Second[other]));
-                var sizes = new int[fromRows];
-                all.Apply(fromRows, i => sizes[i] = Meeting(i).Count());
-                var before = all.RunningTotal(fromRows, i => sizes[i]);
-                var made = Counts[compose.Made] = Rows(before[fromRows], 8);
-                var (one, other, from, to) = (NewNarrow(compose.Writes[0], made), NewNarrow(compose.Writes[1], made), Columns.Narrow(compose.From), Columns.Narrow(compose.To));
-                all.Apply(fromRows, i =>
-                {
-                    var at = (int)before[i];
-                    foreach (var row in Meeting(i)) (one[at], other[at++]) = (from[i], to[row]);
-                });
+                var (from, to) = (Columns.Narrow(compose.From), Columns.Narrow(compose.To));
+                var pairs = new SortedSet<(uint, uint)>(Enumerable.Range(0, fromRows).SelectMany(i => Meeting(i).Select(row => ((uint)from[i], (uint)to[row]))));
+                var made = Counts[compose.Made] = Rows(pairs.Count, 8);
+                var (one, other) = (NewNarrow(compose.Writes[0], made), NewNarrow(compose.Writes[1], made));
+                foreach (var (at, (first, last)) in pairs.Index()) (one[at], other[at]) = ((int)first, (int)last);
                 break;
             }
 

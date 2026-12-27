@@ -98,7 +98,7 @@ public enum FinishingWay
 /// <summary>A fact that is put together with what a closure found, once it is finished.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsJoinedToClosure(Ref<Finishing> Of);
 
-[Stage(Reads = [typeof(Closure), typeof(FindsClosure), typeof(Partition), typeof(DividedRule), typeof(FactIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ResultAlong), typeof(FoldedResult), typeof(Folding), typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(TypeColumn), typeof(TableColumn), typeof(Slot), typeof(IsInOrder)])]
+[Stage(Reads = [typeof(Closure), typeof(FindsClosure), typeof(Partition), typeof(DividedRule), typeof(FactIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ResultAlong), typeof(FoldedResult), typeof(Folding), typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(TypeColumn), typeof(TableColumn), typeof(Slot), typeof(IsInOrder), typeof(IsComposedInOrder)])]
 public static class Completing
 {
     // The numbers of the commands for one table, in their order. The columns that a row number or a place is found by come last, when all tables
@@ -203,7 +203,7 @@ public static class Completing
         from fact in facts.Rows
         where fact.HasTable
         select new Finishing(
-            fact.In, fact.HasPlaces ? fact.First : fact.Last, fact.Last, fact.Fact, fact.PartsOfFact == 1 && (fact.HasFinalPart || fact.IsInOrder) ? FinishingWay.AsItIs : fact.Way, (int)fact.PartsOfFact, fact.IsRead, fact.IsSortedByOne);
+            fact.In, fact.HasPlaces ? fact.First : fact.Last, fact.Last, fact.Fact, fact.PartsOfFact == 1 && (fact.HasFinalPart || fact.IsInOrder || fact.IsComposedInOrder) ? FinishingWay.AsItIs : fact.Way, (int)fact.PartsOfFact, fact.IsRead, fact.IsSortedByOne);
 
     [Rule]
     static Facts<FactColumn> Columns(Table<Finishing> all, Table<TableColumn> columns) =>

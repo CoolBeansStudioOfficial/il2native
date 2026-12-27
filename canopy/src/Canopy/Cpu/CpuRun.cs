@@ -1421,64 +1421,59 @@ partial class CpuRun
         var (lastStarts, first, last) = (Narrow(keys + 1), Range(from, fromRows), Range(to, toRows));
         var lists = new List<int[]> { fromKeys, toKeys, lastStarts };
 
-        // How many rows meet says how often pairs come again. If hardly any do, a bit for each pair that there could be is not worth it.
         var ends = Lists.Make(new ByColumn(toKeys, to), toRows, keys, lastStarts, Listed, workers, arrays);
-        var meeting = new long[workers.PartsOf(fromRows)];
-        workers.For(fromRows, (part, begin, end) =>
+        workers.For(toRows, (_, begin, end) =>
         {
-            var sum = 0L;
-            for (var i = begin; i < end; i++)
-                if (fromKeys[i] is >= 0 and var key) sum += lastStarts[key + 1] - lastStarts[key];
-            meeting[part] = sum;
+            for (var i = begin; i < Math.Min(end, lastStarts[keys]); i++) ends[i] = (int)((uint)ends[i] - last.Least);
         });
-        const int Empty = 16;
-        var possible = ((double)first.Most - first.Least + 1) * ((double)last.Most - last.Least + 1);
-        if (possible > (double)Empty * meeting.Sum() || possible / (last.Most - last.Least + 1) > Array.MaxLength / 2 || last.Most - last.Least > int.MaxValue / 2)
+
+        // The first numbers are places of lists. Where there could be far more of them than rows, each that is there gets the next number in their order.
+        const int Spread = 16, Always = 1 << 20;
+        var numbers = Narrow(fromRows);
+        lists.Add(numbers);
+        workers.For(fromRows, (_, begin, end) =>
         {
-            var parts = new CpuRows[workers.PartsOf(fromRows)];
-            workers.For(fromRows, (part, begin, end) =>
-            {
-                var made = parts[part] = new("nn", arrays) { IsSet = true };
-                var (one, other, count) = (made.Narrow(0), made.Narrow(1), 0);
-                for (var i = begin; i < end; i++)
-                {
-                    if (fromKeys[i] < 0) continue;
-                    for (var j = lastStarts[fromKeys[i]]; j < lastStarts[fromKeys[i] + 1]; j++)
-                    {
-                        if (count == made.Size)
-                        {
-                            made.Grow();
-                            (one, other, count) = (made.Narrow(0), made.Narrow(1), made.Count);
-                        }
-
-                        (one[count], other[count++]) = (from[i], ends[j]);
-                    }
-                }
-
-                made.Count = count;
-            });
-            Collect(parts, compose.Made, compose.Writes);
-        }
-        else
-        {
-            workers.For(toRows, (_, begin, end) =>
-            {
-                for (var i = begin; i < Math.Min(end, lastStarts[keys]); i++) ends[i] = (int)((uint)ends[i] - last.Least);
-            });
-            var numbers = Narrow(fromRows);
-            workers.For(fromRows, (_, begin, end) =>
-            {
-                for (var i = begin; i < end; i++) numbers[i] = fromKeys[i] < 0 ? -1 : (int)((uint)from[i] - first.Least);
-            });
-            var firsts = (int)(first.Most - first.Least) + 1;
-            var firstStarts = Narrow(firsts + 1);
-            lists.AddRange([numbers, firstStarts]);
-            var middles = Lists.Make(new ByColumn(numbers, fromKeys), fromRows, firsts, firstStarts, Listed, workers, arrays);
-            var all = new Composition(firstStarts, middles, lastStarts, ends, firsts, keys, (int)(last.Most - last.Least) + 1, workers);
-            Collect(all.All(room => new("nn", arrays, room), first.Least, last.Least), compose.Made, compose.Writes);
-        }
-
+            for (var i = begin; i < end; i++) numbers[i] = fromKeys[i] < 0 ? -1 : (int)((uint)from[i] - first.Least);
+        });
+        var firsts = (long)first.Most - first.Least + 1;
+        var names = firsts > Math.Max(Always, (long)Spread * fromRows) ? Named(numbers, fromRows, firsts) : null;
+        if (names is not null) firsts = names.Length;
+        var firstStarts = Narrow((int)firsts + 1);
+        lists.Add(firstStarts);
+        var middles = Lists.Make(new ByColumn(numbers, fromKeys), fromRows, (int)firsts, firstStarts, Listed, workers, arrays);
+        var all = new Composition(firstStarts, middles, lastStarts, ends, (int)firsts, keys, (long)last.Most - last.Least + 1, names, workers);
+        Collect(all.All(room => new("nn", arrays, room), first.Least, last.Least), compose.Made, compose.Writes);
         foreach (var list in lists) Return(list);
+
+        // Puts in place of each number how many smaller ones there are, and gives all that there are in their order.
+        int[] Named(int[] numbers, int rows, long range)
+        {
+            var bits = new ulong[(range + 63) / 64];
+            workers.For(rows, (_, begin, end) =>
+            {
+                for (var i = begin; i < end; i++)
+                    if (fromKeys[i] >= 0) Interlocked.Or(ref bits[(uint)numbers[i] >> 6], 1ul << numbers[i]);
+            });
+            var (before, sum) = (new int[bits.Length], 0);
+            for (var w = 0; w < bits.Length; w++)
+            {
+                before[w] = sum;
+                sum += BitOperations.PopCount(bits[w]);
+            }
+
+            var names = new int[sum];
+            workers.For(bits.Length, (_, begin, end) =>
+            {
+                for (var w = begin; w < end; w++)
+                    for (var (word, at) = (bits[w], before[w]); word != 0; word &= word - 1) names[at++] = (int)(64u * (uint)w + (uint)BitOperations.TrailingZeroCount(word));
+            });
+            workers.For(rows, (_, begin, end) =>
+            {
+                for (var i = begin; i < end; i++)
+                    if (fromKeys[i] >= 0) numbers[i] = before[(uint)numbers[i] >> 6] + BitOperations.PopCount(bits[(uint)numbers[i] >> 6] & (1ul << numbers[i]) - 1);
+            });
+            return names;
+        }
 
         int[] Listed(int total)
         {

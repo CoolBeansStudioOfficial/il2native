@@ -30,6 +30,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That a rule is divided in this way.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsComposed(Ref<DividedRule> Rule);
 
+/// <summary>That the table of a fact is what one such rule makes: its pairs come once each and in their order, so nothing has to be sorted, divided or taken.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsComposedInOrder(Ref<FactIn> Fact);
+
 /// <summary>The same, for what is said of a rule in whatever step it is.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsPaired(Ref<OwnerIn> Rule);
 
@@ -38,7 +41,7 @@ namespace Canopy.Compiler.Rules;
 
 [Stage(Reads = [
     typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(UsesVariable),
-    typeof(Has), typeof(HasOneWord), typeof(OwnerIn)])]
+    typeof(Has), typeof(HasOneWord), typeof(OwnerIn), typeof(FactIn)])]
 public static class Pairing
 {
     [Rule]
@@ -122,6 +125,18 @@ public static class Pairing
         join second in seconds on new { Output = output, Column = 1 } equals new { second.Output, second.Column }
         where first.Side != second.Side
         select new IsComposed(one);
+
+    static bool IsOfRows(Ref<Declared> fact) => fact.Columns.At(0) is { } first && first.Type.Form == TypeForm.Ref && fact.Columns.At(1) is { } second && second.Type.Form == TypeForm.Ref;
+
+    // The command gives pairs in the order of numbers without a sign, which is that of a fact whose columns are rows.
+    [Rule]
+    static Facts<IsComposedInOrder> InOrder(Table<DividedRule> rules, Table<FactIn> facts) =>
+        from one in rules.Rows
+        where one.IsComposed
+        from output in one.Rule.Root.Second
+        join fact in facts.Rows on new { one.In, Fact = output.Declared } equals new { fact.In, Fact = (Ref<Declared>?)fact.Fact }
+        where fact.Way == FinishingWay.Sorted && !fact.IsRead && fact.HasTable && fact.Fact.Limit == 0 && IsOfRows(fact.Fact)
+        select new IsComposedInOrder(fact);
 
     [Rule]
     static Facts<IsPaired> Paired(Table<DividedRule> rules, Table<OwnerIn> owners) =>

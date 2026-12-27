@@ -330,6 +330,10 @@ public partial class CommandTests
             var random = new Random(size + keys);
             var (fromWords, fromSays) = (Numbers(random, size, 0, keys), Numbers(random, size, 0, size + 1));
             var (toWords, toSays) = (Numbers(random, size, 0, keys), Numbers(random, size, 0, size + 1));
+
+            // What a side says may lie far apart.
+            if (keys % 2 == 0) fromSays = [.. fromSays.Select(f => f * (int.MaxValue / (size + 1)))];
+            if (keys % 4 < 2) toSays = [.. toSays.Select(t => t * (int.MaxValue / (size + 1)))];
             var (fromRows, from) = bench.Input(fromWords, fromSays);
             var (toRows, to) = bench.Input(toWords, toSays);
             var made = bench.Count();
@@ -341,7 +345,7 @@ public partial class CommandTests
             {
                 var result = bench.Run(device, new Compose([from[0]], from[1], fromRows, [to[0]], to[1], toRows, made, writes));
                 Assert.Equal(RunStatus.Done, result.Status);
-                var pairs = ((int[])result.Facts[0]![0]).Zip((int[])result.Facts[0]![1]).Distinct().Order().ToList();
+                var pairs = ((int[])result.Facts[0]![0]).Zip((int[])result.Facts[0]![1]).ToList();
                 Assert.True(expected.SequenceEqual(pairs), $"{device.Name}, {size} rows, {keys} keys: {pairs.Count} pairs, not {expected.Count}");
             }
         }

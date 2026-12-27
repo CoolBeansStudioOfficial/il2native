@@ -7,17 +7,22 @@ namespace Canopy.Cpu;
 /// <summary>
 /// Finds which first numbers lead to which last ones through one in the middle, each pair once. All that one first number leads to is
 /// found together, as a bit for each last one. So a pair that many middle ones lead to is never stored more than once. A middle one that
-/// leads to many has its own row of bits, and those rows are taken together many bits at a time, without looking at what is in them.
+/// leads to many has its own row of bits, and those rows are taken together many bits at a time, without looking at what is in them. Where a first number leads to few,
+/// they are put in order instead. Either way the pairs come in the order of their first numbers and then of their last ones, as numbers without a sign.
 /// </summary>
 /// <param name="firstStarts">Where the middle ones of each first number begin.</param>
 /// <param name="lastStarts">Where the last ones of each middle one begin.</param>
 /// <param name="lasts">How many last numbers there could be.</param>
-sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStarts, int[] ends, int firsts, int middleCount, int lasts, Workers workers)
+/// <param name="names">What each first number stands for, if that is not the number itself.</param>
+sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStarts, int[] ends, int firsts, int middleCount, long lasts, int[]? names, Workers workers)
 {
     const int Line = 8;
 
     /// <summary>How many words of 64 bits a row of bits has. They are whole lines.</summary>
-    readonly int words = (int)(((long)lasts + 511) / 512 * Line);
+    readonly int words = (int)((lasts + 511) / 512 * Line);
+
+    /// <summary>Whether a core has the memory for such a row.</summary>
+    readonly bool hasBits = lasts <= int.MaxValue / 2;
 
     /// <summary>The row of bits of each middle one that has one, or -1.</summary>
     int[] rows = [];
@@ -30,6 +35,12 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
     {
         // A row of bits is read about as quickly as one of 512 bits is set.
         rows = new int[middleCount];
+        if (!hasBits)
+        {
+            Array.Fill(rows, -1);
+            return;
+        }
+
         var many = Math.Max(lasts / 512, 16);
         while (true)
         {
@@ -72,7 +83,7 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
         workers.Each(parts, part =>
         {
             var (from, to) = (From(part), From(part + 1));
-            Some(from, to, made[part] = make((int)Math.Min(Math.Min(before[to] - before[from], (long)(to - from) * lasts) + Line * 64 + Vector512<int>.Count, Array.MaxLength / 2)), before, leastFirst, leastLast);
+            Some(from, to, made[part] = make((int)Math.Min(Math.Min(before[to] - before[from], (to - from) * (double)lasts) + Line * 64 + Vector512<int>.Count, Array.MaxLength / 2)), before, leastFirst, leastLast);
         });
         return made;
 
@@ -87,7 +98,7 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
     void Some(int from, int to, CpuRows made, long[] before, uint leastFirst, uint leastLast)
     {
         var Few = workers.Bounds.CompositionFew;
-        var (own, found) = (new ulong[words], new int[256]);
+        var (own, found) = (Array.Empty<ulong>(), new int[256]);
         var (firstColumn, lastColumn, count) = (made.Narrow(0), made.Narrow(1), 0);
         void Room(int more)
         {
@@ -100,16 +111,16 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
         {
             var work = before[f + 1] - before[f];
             if (work == 0) continue;
-            var first = (int)((uint)f + leastFirst);
+            var first = (int)((uint)(names is null ? f : names[f]) + leastFirst);
 
             // Few are put in order. Looking for bits takes as long as there could be any.
-            if (work <= Math.Max(Few, words / 128))
+            if (work <= Math.Max(Few, words / 128) || !hasBits)
             {
                 if (found.Length < work) found = new int[2 * work];
                 var n = 0;
                 for (var i = firstStarts[f]; i < firstStarts[f + 1]; i++)
                     for (var j = lastStarts[middles[i]]; j < lastStarts[middles[i] + 1]; j++) found[n++] = ends[j];
-                if (firstStarts[f + 1] - firstStarts[f] > 1) found.AsSpan(0, n).Sort();
+                MemoryMarshal.Cast<int, uint>(found.AsSpan(0, n)).Sort();
                 Room(n);
                 for (var i = 0; i < n; i++)
                 {
@@ -120,6 +131,7 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
                 continue;
             }
 
+            if (own.Length == 0) own = new ulong[words];
             for (var i = firstStarts[f]; i < firstStarts[f + 1]; i++)
             {
                 var middle = middles[i];
