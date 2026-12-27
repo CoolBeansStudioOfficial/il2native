@@ -39,6 +39,11 @@ sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> 
     /// <summary>How many row counts there are, once all is divided.</summary>
     public int Counts { get; set; }
 
+    /// <summary>
+    /// The columns that some body reads from memory. Numbers that bodies name for something else are among them too, so what is not here is read by none.
+    /// </summary>
+    public HashSet<int> Read { get; } = [];
+
     /// <summary>What kind of number each column has.</summary>
     public IEnumerable<Primitive> Columns => storage.Select((_, i) => StoredAs(i));
 

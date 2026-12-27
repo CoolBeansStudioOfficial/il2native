@@ -782,21 +782,20 @@ static class TreeLines
     /// <summary>What a row gets after a climb that has solved all, or else after the rounds, which have run then.</summary>
     static SaidLine GiveRisen(Ref<TreeBody> t, int i)
     {
-        const int Rest = 11, Numbers = 40;
+        // One number for both, so that what the row gets is worked out once.
+        const int Number = 2, Rest = 9, Ends = Rest + 10, Numbers = 40;
         return i switch
         {
             0 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeLeft)),
             1 => Say.AreSame(0, Zero),
-            2 => Say.When(1),
-            3 => StateAt(t, Here),
-            4 => Say.Get(CellsOf(t), 3),
-            5 => OnlyState(t, 4),
-            6 => Say.StateOf(Found(t, Numbers, false), Start),
-            7 => PutValue(t, 0, 6),
-            8 => Say.ValueUnder(Result, Here, 6),
-            9 => PutValue(t, 1, 8),
-            10 => Say.End(),
-            >= Numbers and < Numbers + CodeLines => Find(t, i - Numbers, Numbers, 5, false),
+            Number => Say.Vary(Zero),
+            3 => Say.When(1),
+            4 => StateAt(t, Here),
+            5 => Say.Get(CellsOf(t), 4),
+            6 => OnlyState(t, 5),
+            7 => Say.Set(Number, Found(t, Numbers, false)),
+            8 => Say.End(),
+            >= Numbers and < Numbers + CodeLines => Find(t, i - Numbers, Numbers, 6, false),
             Rest => Say.Not(1),
             Rest + 1 => Say.When(Rest),
             < Rest + 2 + BeginLines => Begin(i - Rest - 2, Rest + 2),
@@ -804,11 +803,13 @@ static class TreeLines
             Rest + 5 => Say.IsRow(Rest + 4),
             Rest + 6 => Say.GetOrNothing(Tree.Up(t.Tree.Number), Rest + 4),
             Rest + 7 => Say.If(Rest + 5, Rest + 6, Rest + 3),
-            Rest + 8 => Say.StateOf(Rest + 7, Start),
-            Rest + 9 => PutValue(t, 0, Rest + 8),
-            Rest + 10 => Say.ValueUnder(Result, Here, Rest + 8),
-            Rest + 11 => PutValue(t, 1, Rest + 10),
-            Rest + 12 => Say.End(),
+            Rest + 8 => Say.Set(Number, Rest + 7),
+            Rest + 9 => Say.End(),
+            Ends => Say.Look(Number),
+            Ends + 1 => Say.StateOf(Ends, Start),
+            Ends + 2 => PutValue(t, 0, Ends + 1),
+            Ends + 3 => Say.ValueUnder(Result, Here, Ends + 1),
+            Ends + 4 => PutValue(t, 1, Ends + 3),
             _ => Say.Nothing(),
         };
     }

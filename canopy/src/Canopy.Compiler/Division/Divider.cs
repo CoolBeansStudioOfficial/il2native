@@ -137,6 +137,7 @@ sealed partial class Divider
         }
 
         recorder.Counts = counts;
+        EndSeveral();
 
         // What rules said of the plan holds every table of the runs that said it, and writing the kernels needs none of it.
         divided = null!;

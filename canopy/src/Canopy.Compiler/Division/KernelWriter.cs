@@ -142,6 +142,7 @@ sealed class KernelWriter
     Ref<SaidEffect> Do(Act act, Primitive kind = default, Primitive from = default, int x = 0, int y = 0, int z = 0, Ref<SaidBlock>? opens = null, int head = -1, params Ref<Recorded>?[] operands)
     {
         var number = effects++;
+        if (act != Act.Store) recorder.Read.UnionWith([x, y, z]);
         return bodies.Add(new SaidEffect(
             block, number, head < 0 ? number : head, act, kind, from, x, y, z, opens, operands.ElementAtOrDefault(0), operands.ElementAtOrDefault(1), operands.ElementAtOrDefault(2), operands.ElementAtOrDefault(3)));
     }
@@ -238,19 +239,57 @@ sealed class KernelWriter
     /// <summary>The columns that bodies before this one have stored at the row at hand, for a kernel of several.</summary>
     readonly HashSet<int> before = [];
 
+    /// <summary>
+    /// For a kernel of several bodies: what they give the row at hand whatever is so of it. The next body takes it from here, and it is only stored if anything
+    /// else reads it.
+    /// </summary>
+    Dictionary<int, Leaf>? passed;
+
     /// <summary>Whether a body asks for something that one before it stores at other rows, so that all rows have to be through with that first.</summary>
     public bool IsApart { get; private set; }
 
-    /// <summary>Goes on with the next body of the same rows. It reads what those before it have stored in these columns.</summary>
+    /// <summary>Begins a kernel of several bodies.</summary>
+    public void BeginSeveral() => passed = [];
+
+    /// <summary>Goes on with the next body of the same rows. It reads what those before it have given these columns.</summary>
     public void Follow(IEnumerable<int> stored)
     {
         before.UnionWith(stored);
         changes.UnionWith(before);
     }
 
+    /// <summary>Stores what the bodies have given a column, if that has not happened yet.</summary>
+    void StorePassed(int column)
+    {
+        if (passed is not null && passed.Remove(column, out var value)) StoreColumn(column, Current, value);
+    }
+
+    /// <summary>Ends a kernel of several bodies, once it is known of every column whether anything reads it.</summary>
+    /// <returns>The columns that are not stored.</returns>
+    public IReadOnlyList<int> EndSeveral(Func<int, bool> isRead)
+    {
+        foreach (var column in passed!.Keys.Where(isRead).ToList()) StorePassed(column);
+        IReadOnlyList<int> needless = [.. passed.Keys];
+        passed = null;
+        return needless;
+    }
+
+    /// <summary>What was given to a column, as a number of the kind that is asked for, if it is the same number that memory would give back.</summary>
+    Leaf? PassedOn(int column, Leaf row, Primitive kind)
+    {
+        if (passed is null || !passed.TryGetValue(column, out var value) || !row.Equals(Current)) return null;
+        if (value.Kind == kind) return value;
+        var isExact = value.Kind is not (Primitive.F32 or Primitive.F64) && kind is not (Primitive.F32 or Primitive.F64) && recorder.StoredAs(column) != Primitive.U8;
+        if (isExact && value.Kind == Primitive.Bool) return If(value, Constant(kind, "1"), Constant(kind, "0"));
+        if (isExact && kind != Primitive.Bool) return As(kind, value);
+        StorePassed(column);
+        return null;
+    }
+
     Ref<Kept> KeptIn(IReadOnlyList<int> columns, Storing form = Storing.Leaves)
     {
         IsApart |= columns.Any(before.Contains);
+        recorder.Read.UnionWith(columns);
         return KeptAs(columns, form);
     }
 
@@ -265,6 +304,8 @@ sealed class KernelWriter
     Leaf Load(int column, Leaf row, Primitive kind, bool mayBeMissing)
     {
         IsApart |= before.Contains(column) && !row.Equals(Current);
+        if (PassedOn(column, row, kind) is { } value) return value;
+        recorder.Read.Add(column);
         return LoadAny(column, row, kind, mayBeMissing);
     }
 
@@ -730,10 +771,27 @@ sealed class KernelWriter
 
     // What rows store.
 
+    // What is stored in a block of its own is not there for every row, and what is stored for the second time is another number.
+    void StoreOrPass(int column, Leaf place, Leaf value)
+    {
+        if (passed is null || !place.Equals(Current)) StoreColumn(column, place, value);
+        else if (bodies.Blocks[block].Outer is null && !before.Contains(column) && !given.Contains(column)) passed[column] = Keep(value);
+        else
+        {
+            StorePassed(column);
+            StoreColumn(column, place, value);
+        }
+
+        given.Add(column);
+    }
+
+    /// <summary>The columns that bodies of a kernel of several have given something.</summary>
+    readonly HashSet<int> given = [];
+
     void StoreColumn(int column, Leaf place, Leaf value) => Do(Act.Store, value.Kind, x: column, y: recorder.IsWide(column) ? 1 : 0, operands: [Of(place), Of(value)]);
 
     public void Store(int column, Leaf value, int scale = 1, int piece = 0) =>
-        StoreColumn(column, scale == 1 ? Current : Op(BinaryKind.Add, Op(BinaryKind.Multiply, Current, Int(scale)), Int(piece)), value);
+        StoreOrPass(column, scale == 1 ? Current : Op(BinaryKind.Add, Op(BinaryKind.Multiply, Current, Int(scale)), Int(piece)), value);
 
     /// <summary>Stores a value as <see cref="Layouts.Storage(PlanType)"/> says.</summary>
     public void Store(IReadOnlyList<int> columns, Value value) => StoreAt(columns, Parts(value), Current);
@@ -790,7 +848,7 @@ sealed class KernelWriter
 
         void StoreAll()
         {
-            for (var i = 0; i < columns.Count; i++) StoreColumn(columns[i], place, values[i]);
+            for (var i = 0; i < columns.Count; i++) StoreOrPass(columns[i], place, values[i]);
         }
     }
 

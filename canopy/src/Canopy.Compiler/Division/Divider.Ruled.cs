@@ -147,6 +147,37 @@ sealed partial class Divider
         }
     }
 
+    /// <summary>The kernels that several commands have become, and what each of them makes.</summary>
+    readonly List<(KernelWriter Kernel, Reads Writes)> several = [];
+
+    /// <summary>
+    /// Ends the kernels of several commands, once all others are there. What one of these commands handed only to the next is not stored, and has no column.
+    /// </summary>
+    void EndSeveral()
+    {
+        if (several.Count == 0) return;
+        var read = recorder.Read;
+        foreach (var record in recorder.Records) read.UnionWith([.. record.Columns, .. record.Values, .. record.Words, record.Depth]);
+        foreach (var layout in layouts.Tables.Values)
+            read.UnionWith([.. layout.Columns.SelectMany(c => c), layout.Index, layout.Nesting, layout.First, layout.Count, layout.Owners, layout.Next, layout.Slots, layout.Stamps, layout.Bits, layout.Words, layout.Direct?.IsThere ?? -1, .. layout.Direct?.Columns ?? []]);
+        foreach (var command in commands) Name(command);
+        foreach (var (kernel, writes) in several) writes.Leave(kernel.EndSeveral(read.Contains));
+
+        void Name(MadeCommand command)
+        {
+            foreach (var argument in command.Arguments) Numbers(argument);
+            foreach (var inner in command.Body ?? []) Name(inner);
+        }
+
+        // Which numbers are columns is not looked at: one that is none only keeps a column that nobody needs.
+        void Numbers(object? argument)
+        {
+            if (argument is int number) read.Add(number);
+            else if (argument is Reads reads) read.UnionWith(several.Any(s => ReferenceEquals(s.Writes, reads)) ? [] : reads.Said);
+            else if (argument is not (null or string)) foreach (var one in argument as System.Collections.IEnumerable ?? Array.Empty<object>()) Numbers(one);
+        }
+    }
+
     /// <summary>Adds the commands that rules made for a step.</summary>
     void Add(PlanDivision.Step step)
     {
@@ -173,6 +204,7 @@ sealed partial class Divider
         // Commands that go over the same rows one after the other are one kernel, if none asks for what another has stored at a row that is not its own.
         // On a card each command is started by itself and reads from memory what the one before it had in registers.
         var together = new List<(Action<KernelWriter> Store, IReadOnlyList<int> Writes)>();
+        KernelWriter? joined = null;
         var parted = step.Commands.SelectMany(PartsOf).ToList();
         for (var at = 0; at < parted.Count; at++)
         {
@@ -241,7 +273,9 @@ sealed partial class Divider
                 // What they make together, and what they read that none of them makes.
                 const int Reads = (int)Parameter.ApplyReads % 32, Writes = (int)Parameter.ApplyWrites % 32;
                 List<int> earlier = [.. together.SelectMany(t => t.Writes)];
-                (arguments[Reads], arguments[Writes]) = (reads.Columns.Without(earlier), (List<int>)[.. earlier, .. (List<int>)arguments[Writes]!]);
+                var writes = new Reads([], _ => [], [.. earlier, .. (List<int>)arguments[Writes]!]);
+                (arguments[Reads], arguments[Writes]) = (reads.Columns.Without(earlier), writes);
+                several.Add((joined!, writes));
                 together.Clear();
             }
 
@@ -300,8 +334,10 @@ sealed partial class Divider
             };
         }
 
-        static Action<KernelWriter> All(IReadOnlyList<(Action<KernelWriter> Store, IReadOnlyList<int> Writes)> bodies) => w =>
+        Action<KernelWriter> All(IReadOnlyList<(Action<KernelWriter> Store, IReadOnlyList<int> Writes)> bodies) => w =>
         {
+            joined = w;
+            w.BeginSeveral();
             foreach (var (store, writes) in bodies)
             {
                 store(w);

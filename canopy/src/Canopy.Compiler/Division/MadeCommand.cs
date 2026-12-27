@@ -10,10 +10,18 @@ sealed class Reads(IReadOnlyList<KernelWriter> bodies, Func<KernelWriter, IEnume
     readonly IReadOnlyList<int> others = [.. others];
     readonly IReadOnlyList<int> own = [.. own ?? []];
 
-    public IReadOnlyCollection<int> All => new SortedSet<int>(bodies.SelectMany(of).Concat(others).Except(own));
+    public IReadOnlyCollection<int> All => new SortedSet<int>(bodies.SelectMany(of).Concat(others).Except(own).Except(left));
 
     /// <summary>These and what another kernel reads.</summary>
     public Reads With(Reads more) => new([.. bodies.Concat(more.bodies).Distinct()], of, others.Concat(more.others), own.Concat(more.own));
+
+    /// <summary>What is said of these besides what bodies read.</summary>
+    public IReadOnlyList<int> Said => others;
+
+    /// <summary>Takes something out of these, for whoever has them already.</summary>
+    public void Leave(IEnumerable<int> needless) => left.UnionWith(needless);
+
+    readonly HashSet<int> left = [];
 
     public Reads With(IEnumerable<int> more) => new(bodies, of, others.Concat(more), own);
 
