@@ -154,6 +154,38 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
         List<Role> roles = [.. passes.Select(p => p.Pass).Distinct()];
         var reads = Add(() => Pass(roles[0]), [begin, moving, making], rows);
         foreach (var role in roles.Skip(1)) Add(() => Pass(role), []);
-        return (reads, roles.Count);
+        return (reads, roles.Count + InOnePass());
+
+        // If there is one state and rows are only counted, a card with subgroups can find each result in one pass, as it does what a rule leaves out. Which
+        // way it goes the run chooses.
+        int InOnePass()
+        {
+            if (states != 1 || wide > 0 || narrow == 0 || counted.Any(c => c < 0)) return 0;
+            foreach (var total in counted)
+            {
+                var columns = new List<int>();
+                recorder.Try(w => OnlyOne(w, total, columns));
+                if (columns.Sum(c => recorder.IsWide(c) ? 2 : 1) is not (> 0 and <= MostKeptWords)) return 0;
+            }
+
+            foreach (var total in counted)
+            {
+                var columns = new List<int>();
+                var kept = recorder.Record(w => OnlyOne(w, total, columns));
+                var words = columns.Sum(c => recorder.IsWide(c) ? 2 : 1);
+                Add(() => new(Role.Compact, rows) { Variant = words, Inner = [Fill.Body(kept), .. columns.Select(c => new Fill(Role.Kept, c) { Kind = RegisterOf(c) })] }, [kept]);
+            }
+
+            return counted.Count;
+        }
+
+        void OnlyOne(KernelWriter w, int total, List<int> columns)
+        {
+            var state = w.Named("0i", Primitive.I32);
+            List<Leaf> sums = [.. totals.Select((_, i) => w.Named($"sum{i}", Primitive.I32))];
+            w.OnlyAt = (sums[total], columns);
+            var (_, amounts) = finish(w, state, sums);
+            w.When(w.Op(BinaryKind.NotEqual, amounts[total], w.Int(0)), w.CountMade);
+        }
     }
 }

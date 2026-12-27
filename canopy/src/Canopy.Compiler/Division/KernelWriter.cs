@@ -701,9 +701,27 @@ sealed class KernelWriter
     /// <summary>If there is such, what would be stored waits in registers instead. It gets the columns, in their order, and the places.</summary>
     public IList<(int Column, Leaf Place)>? Delayed { get; set; }
 
+    /// <summary>
+    /// If there is such, only what would be stored at this place is kept, one word after another, as <see cref="KeepWords"/> does it, and nothing else is
+    /// stored. The columns are those that it is for, in the order of the words.
+    /// </summary>
+    public (Leaf Place, IList<int> Columns)? OnlyAt { get; set; }
+
     /// <summary>Stores a row of columns at a place.</summary>
     public void StoreAt(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values, Leaf place)
     {
+        if (OnlyAt is { } only)
+        {
+            if (!place.Equals(only.Place)) return;
+            foreach (var (column, value) in columns.Zip(values))
+            {
+                Do(Act.KeepRow, value.Kind, x: only.Columns.Sum(c => recorder.IsWide(c) ? 2 : 1), y: recorder.IsWide(column) ? 1 : 0, operands: Of(value));
+                only.Columns.Add(column);
+            }
+
+            return;
+        }
+
         if (Delayed is { } delayed)
         {
             foreach (var (column, value) in columns.Zip(values))
