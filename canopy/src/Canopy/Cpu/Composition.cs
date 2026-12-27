@@ -10,6 +10,10 @@ namespace Canopy.Cpu;
 /// leads to many has its own row of bits, and those rows are taken together many bits at a time, without looking at what is in them. Where a first number leads to few,
 /// they are put in order instead. Either way the pairs come in the order of their first numbers and then of their last ones, as numbers without a sign.
 /// </summary>
+/// <remarks>
+/// With totals this is the product of two sparse matrices, a row at a time (Gustavson, "Two Fast Algorithms for Sparse Matrices", 1978): each last number has a place
+/// for its total, which is cleared as it is given out.
+/// </remarks>
 /// <param name="firstStarts">Where the middle ones of each first number begin.</param>
 /// <param name="lastStarts">Where the last ones of each middle one begin.</param>
 /// <param name="lasts">How many last numbers there could be.</param>
@@ -19,6 +23,33 @@ namespace Canopy.Cpu;
 sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStarts, int[] ends, int firsts, int middleCount, long lasts, int[]? names, long meeting, int longest, Workers workers)
 {
     const int Line = 8;
+
+    /// <summary>What is added up for each pair, or null if only the pairs are wanted.</summary>
+    public Totals? Sums { get; init; }
+
+    /// <param name="From">What each middle one of a first number adds, as numbers of 32 or 64 bits, or null for 1.</param>
+    /// <param name="To">What that is multiplied by for each last one, in the same way.</param>
+    public sealed record Totals(Array? From, Array? To, long Each, bool IsWide);
+
+    interface IAmounts
+    {
+        long At(int i);
+    }
+
+    readonly struct One : IAmounts
+    {
+        public long At(int i) => 1;
+    }
+
+    readonly struct Narrow(int[] amounts) : IAmounts
+    {
+        public long At(int i) => amounts[i];
+    }
+
+    readonly struct Wide(long[] amounts) : IAmounts
+    {
+        public long At(int i) => amounts[i];
+    }
 
     /// <summary>Up to so many are put in order by hand, which takes less than a call that does it.</summary>
     const int Inserted = 8;
@@ -39,7 +70,7 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
     void MakeRows(int pairs)
     {
         // A row of bits is read about as quickly as one of 512 bits is set.
-        if (!hasBits || longest <= Math.Max(lasts / 512, 16)) return;
+        if (Sums is not null || !hasBits || longest <= Math.Max(lasts / 512, 16)) return;
         rows = new int[middleCount];
 
         // How many have more than so many, twice as many, four times as many and so on.
@@ -127,6 +158,21 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
 
     void Some(int from, int to, CpuRows made, long[]? before, uint leastFirst, uint leastLast)
     {
+        if (Sums is { } sums)
+        {
+            if (sums.From is int[] narrow) With(new Narrow(narrow));
+            else if (sums.From is long[] wide) With(new Wide(wide));
+            else With(new One());
+            return;
+
+            void With<F>(F amounts) where F : struct, IAmounts
+            {
+                if (sums.To is int[] narrow) Summed(from, to, made, before, leastFirst, leastLast, sums, amounts, new Narrow(narrow));
+                else if (sums.To is long[] wide) Summed(from, to, made, before, leastFirst, leastLast, sums, amounts, new Wide(wide));
+                else Summed(from, to, made, before, leastFirst, leastLast, sums, amounts, new One());
+            }
+        }
+
         var Few = workers.Bounds.CompositionFew;
         var (own, filled, found) = (Array.Empty<ulong>(), Array.Empty<ulong>(), new int[256]);
         var (firstColumn, lastColumn, count) = (made.Narrow(0), made.Narrow(1), 0);
@@ -211,6 +257,96 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
         }
 
         made.Count = count;
+    }
+
+    /// <summary>The same with a total for each pair.</summary>
+    void Summed<F, T>(int from, int to, CpuRows made, long[]? before, uint leastFirst, uint leastLast, Totals sums, F fromAmounts, T toAmounts) where F : struct, IAmounts where T : struct, IAmounts
+    {
+        // A core has a place for each last number where there are not many more of these than pairs that it finds. Otherwise what a first one leads to is sorted.
+        const int Always = 1 << 20;
+        var hasPlaces = lasts <= Math.Min(int.MaxValue / 2, Math.Max(Always, before is null ? meeting : before[to] - before[from]));
+        var (own, filled, totals) = (Array.Empty<ulong>(), Array.Empty<ulong>(), Array.Empty<long>());
+        var (found, adds) = (new uint[256], new long[256]);
+        var count = 0;
+        for (var f = from; f < to; f++)
+        {
+            var work = 0L;
+            if (before is not null) work = before[f + 1] - before[f];
+            else
+                for (var i = firstStarts[f]; i < firstStarts[f + 1]; i++) work += CountOf(middles[i]);
+            if (work == 0) continue;
+            var first = (int)((uint)(names is null ? f : names[f]) + leastFirst);
+            if (work <= workers.Bounds.CompositionFew || !hasPlaces)
+            {
+                if (found.Length < work) (found, adds) = (new uint[2 * work], new long[2 * work]);
+                var n = 0;
+                for (var i = firstStarts[f]; i < firstStarts[f + 1]; i++)
+                {
+                    var amount = sums.Each * fromAmounts.At(i);
+                    for (var j = lastStarts[middles[i]]; j < lastStarts[middles[i] + 1]; j++) (found[n], adds[n++]) = ((uint)ends[j], amount * toAmounts.At(j));
+                }
+
+                if (n > Inserted) MemoryExtensions.Sort(found.AsSpan(0, n), adds.AsSpan(0, n));
+                else
+                    for (var i = 1; i < n; i++)
+                    {
+                        var (one, add, at) = (found[i], adds[i], i);
+                        for (; at > 0 && found[at - 1] > one; at--) (found[at], adds[at]) = (found[at - 1], adds[at - 1]);
+                        (found[at], adds[at]) = (one, add);
+                    }
+
+                for (var i = 0; i < n;)
+                {
+                    var (last, total) = (found[i], 0L);
+                    for (; i < n && found[i] == last; i++) total += adds[i];
+                    Give(first, last, total);
+                }
+
+                continue;
+            }
+
+            if (own.Length == 0) (own, filled, totals) = (new ulong[words], new ulong[words / 64 + 1], new long[lasts]);
+            for (var i = firstStarts[f]; i < firstStarts[f + 1]; i++)
+            {
+                var amount = sums.Each * fromAmounts.At(i);
+                for (var j = lastStarts[middles[i]]; j < lastStarts[middles[i] + 1]; j++)
+                {
+                    var end = ends[j];
+                    totals[end] += amount * toAmounts.At(j);
+                    own[end >> 6] |= 1ul << end;
+                    filled[end >> 12] |= 1ul << (end >> 6);
+                }
+            }
+
+            for (var at = 0; at < filled.Length; at++)
+            {
+                for (var some = filled[at]; some != 0; some &= some - 1)
+                {
+                    var w = 64 * at + BitOperations.TrailingZeroCount(some);
+                    for (var word = own[w]; word != 0; word &= word - 1)
+                    {
+                        var end = 64 * w + BitOperations.TrailingZeroCount(word);
+                        Give(first, (uint)end, totals[end]);
+                        totals[end] = 0;
+                    }
+
+                    own[w] = 0;
+                }
+
+                filled[at] = 0;
+            }
+        }
+
+        made.Count = count;
+
+        void Give(int first, uint last, long total)
+        {
+            if (count == made.Size) made.Grow(count, 1);
+            (made.Narrow(0)[count], made.Narrow(1)[count]) = (first, (int)(last + leastLast));
+            if (sums.IsWide) made.Wide(2)[count] = total;
+            else made.Narrow(2)[count] = (int)total;
+            count++;
+        }
     }
 
     static void AddRow(ulong[] to, ReadOnlySpan<ulong> row)

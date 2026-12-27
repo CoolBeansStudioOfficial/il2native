@@ -72,7 +72,7 @@ public enum Parameter
     FlowKernel = 32 * (int)CommandKind.Flow, FlowReads, FlowCounts, FlowGiven, FlowControl, FlowTasks, FlowTaskWords, FlowFacts, FlowMade, FlowClosure,
     AdvanceKernel = 32 * (int)CommandKind.Advance, AdvanceReads, AdvanceCounts, AdvanceGiven, AdvanceUses, AdvanceParts, AdvanceRecordWords, AdvanceFacts, AdvanceMade, AdvanceClosure,
     LookupLeft = 32 * (int)CommandKind.Lookup, LookupWords, LookupRows, LookupStart, LookupMembers, LookupOrder, LookupValues,
-    ComposeFromWords = 32 * (int)CommandKind.Compose, ComposeFrom, ComposeFromRows, ComposeToWords, ComposeTo, ComposeToRows, ComposeMade, ComposeWrites,
+    ComposeFromWords = 32 * (int)CommandKind.Compose, ComposeFrom, ComposeFromRows, ComposeToWords, ComposeTo, ComposeToRows, ComposeMade, ComposeWrites, ComposeFromAmount, ComposeToAmount, ComposeEach,
     CloseBeforeRows = 32 * (int)CommandKind.Close, CloseClosure,
 
     // What there is that no command makes, or that is known by something else than the command that does. After these a label has the number of

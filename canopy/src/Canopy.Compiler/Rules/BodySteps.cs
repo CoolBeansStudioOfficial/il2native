@@ -1152,9 +1152,17 @@ public static class BodyTelling
     static Facts<Happens> GivesSideValue(Table<BodyTask> all, Table<Node> nodes, Table<Inside> parts) =>
         from one in all.Rows
         where one.Do == Task.GiveSide
-        join emit in nodes.Rows on one.Number / 4 equals emit.Number
+        join emit in nodes.Rows on one.Number / 8 equals emit.Number
         join part in parts.Rows on new { Of = emit, Place = one.Number / 2 % 2 } equals new { part.Of, part.Place }
         select new Happens(one.In, one.Body, new Moment(one.Place, 1, 0), Happening.GiveValue, 0, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), part.Part, null, Nowhere());
+
+    [Rule]
+    static Facts<Happens> GivesSideAmount(Table<BodyTask> all, Table<Node> nodes, Table<Inside> parts) =>
+        from one in all.Rows
+        where one.Do == Task.GiveSide && one.Number / 4 % 2 == 1
+        join emit in nodes.Rows on one.Number / 8 equals emit.Number
+        join part in parts.Rows on new { Of = emit, Place = 2 } equals new { part.Of, part.Place }
+        select new Happens(one.In, one.Body, new Moment(one.Place, 2, 0), Happening.GiveValue, 0, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), part.Part, null, Nowhere());
 
     // A row that an expression of a rule refers to, for each row of the leaf of the list. The names that it uses are those of the rule, but
     // what the leaf keeps is there already.

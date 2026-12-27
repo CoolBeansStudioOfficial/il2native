@@ -27,6 +27,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That a column of an output is the row of a side of the join that its rows come from.</summary>
 [Fact(Combine.Any)] public readonly partial record struct SaysRow(Ref<Node> Output);
 
+/// <summary>The side of the join that what a pair adds to its total comes from. If it comes from none, it is a number that is the same for all.</summary>
+[Fact(Combine.Min)] public readonly partial record struct AmountSide(Ref<Node> Output, int Side);
+
 /// <summary>That a rule is divided in this way.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsComposed(Ref<DividedRule> Rule);
 
@@ -63,6 +66,8 @@ public static class Pairing
     [Rule]
     static Facts<IsMixed> Mixed(Table<ColumnFrom> all, Table<ColumnFrom> others) =>
         from one in all join other in others on new { one.Output, one.Column } equals new { other.Output, other.Column } where one.Side != other.Side select new IsMixed(one.Output);
+
+    [Rule] static Facts<AmountSide> Amounts(Table<ColumnFrom> all) => from one in all where one.Column == 2 select new AmountSide(one.Output, one.Side);
 
     static int ColumnsThatTell(Ref<Declared> table) => table.Combine == Combining.Union ? table.Columns.Count : table.Keys;
 
@@ -107,8 +112,15 @@ public static class Pairing
         where given.First == column.Part
         select new SaysRow(one.Output);
 
+    /// <summary>Whether a fact has a total for each pair of what it is about.</summary>
+    internal static bool HasTotal(Ref<Declared> fact) =>
+        fact.Combine == Combining.Sum && fact.Columns.Count == 3 && fact.Columns.At(2) is { } total && total.Type.Form == TypeForm.Primitive
+        && total.Type.Primitive is Primitive.I32 or Primitive.U32 or Primitive.I64 or Primitive.U64;
+
+    internal static Stored TotalOf(Ref<Declared> fact) => fact.Columns.At(2) is { } total && total.Type.Primitive is Primitive.I64 or Primitive.U64 ? Stored.Wide : Stored.Narrow;
+
     static bool IsPair(Ref<Declared> fact) =>
-        fact.Combine == Combining.Any && fact.Nesting == 0 && fact.Keys == 2 && fact.Columns.Count == 2
+        (HasTotal(fact) || (fact.Combine == Combining.Any && fact.Columns.Count == 2)) && fact.Nesting == 0 && fact.Keys == 2
         && fact.Columns.At(0) is { } first && first.Type.HasOneWord && fact.Columns.At(1) is { } second && second.Type.HasOneWord;
 
     [Rule]
@@ -147,11 +159,15 @@ public static class Pairing
 /// <param name="Place">The place of its command.</param>
 /// <param name="Rows">How many rows it goes over: those of <paramref name="From"/>, which is what the route of the side begins with or the rows themselves.</param>
 /// <param name="Column">Which column of the output the side says.</param>
-[Fact(Combine.Any)] public readonly partial record struct PairSide(Ref<DividedRule> Rule, Ref<Node> Output, Ref<Node> Join, int Place, CommandKind Do, Ref<Node>? Route, Ref<Node> From, int Column, int Side);
+/// <param name="IsTotal">Whether each pair has a total.</param>
+/// <param name="HasAmount">Whether this side says what is added to it.</param>
+/// <param name="Total">How that is stored.</param>
+[Fact(Combine.Any)] public readonly partial record struct PairSide(
+    Ref<DividedRule> Rule, Ref<Node> Output, Ref<Node> Join, int Place, CommandKind Do, Ref<Node>? Route, Ref<Node> From, int Column, int Side, bool IsTotal, bool HasAmount, Stored Total);
 
 [Stage(Reads = [
     typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(RouteOf), typeof(RouteFrom),
-    typeof(LastOver), typeof(LeavesOut), typeof(ColumnFrom), typeof(IsComposed), typeof(Seek), typeof(WordsOfSide)])]
+    typeof(LastOver), typeof(LeavesOut), typeof(ColumnFrom), typeof(AmountSide), typeof(IsComposed), typeof(Seek), typeof(WordsOfSide)])]
 public static class Composing
 {
     // The numbers of the commands for an output, after those that others have for it.
@@ -170,19 +186,23 @@ public static class Composing
         where one.IsComposed
         from output in one.Rule.Root.Second
         from rows in one.Rule.Root.First
+        from fact in output.Declared
         join column in columns on output equals column.Output
+        where column.Column < 2
         join side in sides.Rows on new { Of = rows, Role = column.Side } equals new { side.Of, side.Role }
         from first in side.Part.RouteFrom
         let isStored = IsStored(side.Part, side.Role)
+        let isTotal = Pairing.HasTotal(fact)
         select new PairSide(
-            one, output, rows, Times.Of(output.Number, SideBy + side.Role), KindOf(side.Part, side.Role), isStored ? null : Shaping.RouteOrNone(side.Part), isStored ? side.Part : first, column.Column, side.Role);
+            one, output, rows, Times.Of(output.Number, SideBy + side.Role), KindOf(side.Part, side.Role), isStored ? null : Shaping.RouteOrNone(side.Part), isStored ? side.Part : first, column.Column, side.Role, isTotal,
+            isTotal && (output.AmountSide is { } from ? from == side.Role : column.Column == 0), Pairing.TotalOf(fact));
 
     [Rule]
     static Facts<Running> Runs(Table<PairSide> sides) =>
         from side in sides.Rows
         select new Running(
             side.Rule.In, new Time(side.Rule.Step, side.Place, 0), 0, side.Do, Routing.FormOf(side.Do), Routing.BodyAt(side.Place), Labels.RowsOf(side.From), null, side.Route, side.From, Purpose.Pairs, side.Join,
-            4 * side.Output.Number + 2 * side.Column + side.Side);
+            8 * side.Output.Number + (side.HasAmount ? 4 : 0) + 2 * side.Column + side.Side);
 
     /// <summary>What a side stores: the words of the key, and then its column.</summary>
     [Rule]
@@ -191,6 +211,25 @@ public static class Composing
         join key in keys.Rows on new { User = side.Join, Number = 0 } equals new { key.User, key.Number }
         from slot in side.Rule.In.Slots.Part(1, (int)key.WordsOfSide + 1).Rows
         select new Argument(side.Rule.In, new Time(side.Rule.Step, side.Place, 0), Routing.WritesOf(side.Do), 0, 0, slot.Number, Hand.NewColumn(Stored.Narrow), null);
+
+    /// <summary>And last what is added to the totals of its pairs.</summary>
+    [Rule]
+    static Facts<Argument> AmountsWritten(Table<PairSide> sides, Table<Seek> keys) =>
+        from side in sides.Rows
+        where side.HasAmount
+        join key in keys.Rows on new { User = side.Join, Number = 0 } equals new { key.User, key.Number }
+        select new Argument(side.Rule.In, new Time(side.Rule.Step, side.Place, 0), Routing.WritesOf(side.Do), 0, 0, (int)key.WordsOfSide + 2, Hand.NewColumn(side.Total), null);
+
+    [Rule]
+    static Facts<Argument> AmountsComposed(Table<PairSide> sides, Table<Seek> keys) =>
+        from side in sides.Rows
+        join key in keys.Rows on new { User = side.Join, Number = 0 } equals new { key.User, key.Number }
+        select new Argument(
+            side.Rule.In, TimeOf(side), side.Column == 0 ? Parameter.ComposeFromAmount : Parameter.ComposeToAmount, 0, 0, 0,
+            side.HasAmount ? Hand.Column(new Label(Routing.WritesOf(side.Do), side.Place, (int)key.WordsOfSide + 2)) : Hand.Number(-1), null);
+
+    [Rule]
+    static Facts<Argument> Each(Table<PairSide> sides) => from side in sides.Rows where side.Column == 0 select new Argument(side.Rule.In, TimeOf(side), Parameter.ComposeEach, 0, 0, 0, Hand.Number(1), null);
 
     static Parameter ParameterOf(Ref<PairSide> side, int number) => (side.Column == 0 ? Parameter.ComposeFromWords : Parameter.ComposeToWords) + number;
 
@@ -219,6 +258,12 @@ public static class Composing
     static Facts<Argument> Written(Table<PairSide> sides) =>
         from side in sides.Rows
         select new Argument(side.Rule.In, TimeOf(side), Parameter.ComposeWrites, 0, 0, Labels.PartOf(side.Column, 0), Hand.NewColumn(Stored.Narrow), null);
+
+    [Rule]
+    static Facts<Argument> TotalWritten(Table<PairSide> sides) =>
+        from side in sides.Rows
+        where side.Column == 0 && side.IsTotal
+        select new Argument(side.Rule.In, TimeOf(side), Parameter.ComposeWrites, 0, 0, Labels.PartOf(2, 0), Hand.NewColumn(side.Total), null);
 
     [Rule]
     static Facts<MadeFacts> Made(Table<PairSide> sides) =>

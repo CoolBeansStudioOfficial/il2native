@@ -1420,8 +1420,16 @@ partial class CpuRun
         var keys = Math.Max(shift > 0 ? toRows : places, 1);
         var (lastStarts, first, last) = (Narrow(keys + 1), Range(from, fromRows), Range(to, toRows));
         var lists = new List<int[]> { fromKeys, toKeys, lastStarts };
+        var isSummed = compose.Writes.Length > 2;
 
-        var ends = Lists.Make(new ByColumn(toKeys, to), toRows, keys, lastStarts, Listed, workers, arrays);
+        // With amounts the rows are listed first, and what they say and add is taken in that order.
+        var ends = Lists.Make(new ByColumn(toKeys, compose.ToAmount < 0 ? to : null), toRows, keys, lastStarts, Listed, workers, arrays);
+        var toAmounts = AmountsOf(compose.ToAmount, ends, lastStarts[keys]);
+        if (compose.ToAmount >= 0)
+            workers.For(lastStarts[keys], (_, begin, end) =>
+            {
+                for (var i = begin; i < end; i++) ends[i] = to[ends[i]];
+            });
         workers.For(toRows, (_, begin, end) =>
         {
             for (var i = begin; i < Math.Min(end, lastStarts[keys]); i++) ends[i] = (int)((uint)ends[i] - last.Least);
@@ -1431,6 +1439,7 @@ partial class CpuRun
         const int Spread = 16, Always = 1 << 20;
         var numbers = Narrow(fromRows);
         lists.Add(numbers);
+        var fromList = compose.FromAmount < 0 ? null : Listed(fromRows);
         var (meeting, longest) = (new long[workers.PartsOf(fromRows)], new int[workers.PartsOf(fromRows)]);
         workers.For(fromRows, (part, begin, end) =>
         {
@@ -1440,8 +1449,10 @@ partial class CpuRun
                 // What meets nothing is out of the way from here on. Where one core has all rows, the others come one after another.
                 var count = fromKeys[i] < 0 ? 0 : lastStarts[fromKeys[i] + 1] - lastStarts[fromKeys[i]];
                 (sum, most) = (sum + count, Math.Max(most, count));
-                if (count != 0) (fromKeys[at], numbers[at++]) = (fromKeys[i], (int)((uint)from[i] - first.Least));
-                else if (meeting.Length > 1) (fromKeys[at], numbers[at++]) = (-1, -1);
+                if (count == 0 && meeting.Length == 1) continue;
+                (fromKeys[at], numbers[at]) = count == 0 ? (-1, -1) : (fromKeys[i], (int)((uint)from[i] - first.Least));
+                if (fromList is not null) fromList[at] = i;
+                at++;
             }
 
             if (meeting.Length == 1) fromRows = at;
@@ -1452,10 +1463,46 @@ partial class CpuRun
         if (names is not null) firsts = names.Length;
         var firstStarts = Narrow((int)firsts + 1);
         lists.Add(firstStarts);
-        var middles = Lists.Make(new ByColumn(numbers, fromKeys), fromRows, (int)firsts, firstStarts, Listed, workers, arrays);
-        var all = new Composition(firstStarts, middles, lastStarts, ends, (int)firsts, keys, (long)last.Most - last.Least + 1, names, meeting.Sum(), longest.Max(), workers);
-        Collect(all.All(room => new("nn", arrays, room), first.Least, last.Least), compose.Made, compose.Writes);
+        var middles = Lists.Make(new ByColumn(numbers, fromList is null ? fromKeys : null), fromRows, (int)firsts, firstStarts, Listed, workers, arrays);
+        Array? fromAmounts = null;
+        if (fromList is not null)
+        {
+            var found = Listed(firstStarts[(int)firsts]);
+            workers.For(firstStarts[(int)firsts], (_, begin, end) =>
+            {
+                for (var i = begin; i < end; i++) (middles[i], found[i]) = (fromKeys[middles[i]], fromList[middles[i]]);
+            });
+            fromAmounts = AmountsOf(compose.FromAmount, found, firstStarts[(int)firsts]);
+        }
+
+        var all = new Composition(firstStarts, middles, lastStarts, ends, (int)firsts, keys, (long)last.Most - last.Least + 1, names, meeting.Sum(), longest.Max(), workers)
+        {
+            Sums = isSummed ? new(fromAmounts, toAmounts, compose.Each, schedule.Columns[compose.Writes[2]] == 'w') : null,
+        };
+        Collect(all.All(room => new(!isSummed ? "nn" : schedule.Columns[compose.Writes[2]] == 'w' ? "nnw" : "nnn", arrays, room), first.Least, last.Least), compose.Made, compose.Writes);
         foreach (var list in lists) Return(list);
+
+        // What some rows add, in the order of a list of them.
+        Array? AmountsOf(int column, int[] list, int count)
+        {
+            if (column < 0) return null;
+            if (schedule.Columns[column] != 'w')
+            {
+                var (amounts, inOrder) = (columns.Narrow(column), Listed(count));
+                workers.For(count, (_, begin, end) =>
+                {
+                    for (var i = begin; i < end; i++) inOrder[i] = amounts[list[i]];
+                });
+                return inOrder;
+            }
+
+            var (wide, wideInOrder) = (columns.Wide(column), new long[count]);
+            workers.For(count, (_, begin, end) =>
+            {
+                for (var i = begin; i < end; i++) wideInOrder[i] = wide[list[i]];
+            });
+            return wideInOrder;
+        }
 
         // Puts in place of each number how many smaller ones there are, and gives all that there are in their order.
         int[] Named(int[] numbers, int rows, long range)

@@ -198,7 +198,11 @@ public sealed record FoldResult(int Rows, int[] Columns, int Counted, int Flags,
 /// </summary>
 /// <param name="FromWords">The words of the keys of one side.</param>
 /// <param name="From">What its rows say, which is the first of a pair.</param>
-public sealed record Compose(int[] FromWords, int From, int FromRows, int[] ToWords, int To, int ToRows, int Made, int[] Writes) : Command;
+/// <param name="Writes">The two numbers of each pair, and a total if there is a third.</param>
+/// <param name="FromAmount">What each row of one side adds to the total of each pair that it is in, times what the row of the other side says, or -1 if that is 1.</param>
+/// <param name="Each">What both are multiplied by.</param>
+public sealed record Compose(
+    int[] FromWords, int From, int FromRows, int[] ToWords, int To, int ToRows, int Made, int[] Writes, int FromAmount = -1, int ToAmount = -1, int Each = 1) : Command;
 
 // Commands of the CPU back end's own division.
 
