@@ -1787,7 +1787,7 @@ sealed class CudaRecording
                 int RowsOfTile()
                 {
                     var words = fold.Results.Sum(r => r.Columns.Sum(c => (SizeOf(c) + 3) / 4));
-                    return fold.Results.Sum(r => r.Columns.Length) > 8 ? fold.GroupRows : 256 * (words <= 2 ? 8 : words <= 6 ? 4 : 2);
+                    return fold.Results.Sum(r => r.Columns.Length) > 8 ? fold.GroupRows : 256 * (words <= 4 ? 8 : words <= 6 ? 4 : 2);
                 }
 
                 // What is known at once of every tile: its map, and what is carried to the row after it.
