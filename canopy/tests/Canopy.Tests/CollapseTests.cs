@@ -107,11 +107,11 @@ public class CollapseTests
         Assert.Equal(one, several);
     }
 
-    // Where links are many, some of them are joined first, and rows that are in order of their lists need no lists to be made.
+    // Each row is named by the first one that it can be reached from, found by going over all links again and again. Rows that are in order of their lists need no lists to be made.
     [Theory]
     [InlineData(1)]
     [InlineData(8)]
-    public void Joining_some_links_first_and_lists_of_rows_in_order_change_nothing(int cores)
+    public void Joined_links_give_the_first_row_of_each_group_and_lists_of_rows_in_order_change_nothing(int cores)
     {
         const int Rows = 20_000;
         var random = new Random(2);
@@ -119,11 +119,22 @@ public class CollapseTests
         {
             var (from, to) = (new int[links], new int[links]);
             for (var i = 0; i < links; i++) (from[i], to[i]) = (random.Next(Rows / (1 + i % 3)), random.Next(Rows));
-            var (all, some) = (new int[Rows], new int[Rows]);
+            var (right, found) = (Enumerable.Range(0, Rows).ToArray(), new int[Rows]);
+            for (var isChanged = true; isChanged;)
+            {
+                isChanged = false;
+                for (var i = 0; i < links; i++)
+                {
+                    var least = Math.Min(right[from[i]], right[to[i]]);
+                    isChanged |= right[from[i]] != least || right[to[i]] != least;
+                    right[from[i]] = right[to[i]] = least;
+                }
+            }
+
+            // An end that is not a row belongs to nothing.
             var workers = new Canopy.Cpu.Workers(cores, 1 << 10);
-            Canopy.Cpu.Components.Unite(from, to, links, all, Rows, workers with { Bounds = new() { SampledLinks = int.MaxValue } });
-            Canopy.Cpu.Components.Unite(from, to, links, some, Rows, workers with { Bounds = new() { SampledLinks = 0 } });
-            Assert.Equal(all, some);
+            Canopy.Cpu.Components.Unite([.. from, -1, 3, Rows], [.. to, 5, Rows, -1], links + 3, found, Rows, workers);
+            Assert.Equal(right, found);
 
             Array.Sort(from);
             var (places, starts, sorted) = (Rows / 2, new int[Rows / 2 + 1], new int[Rows / 2 + 1]);

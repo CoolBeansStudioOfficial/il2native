@@ -363,7 +363,7 @@ partial class CpuRun
             case Prefer: break;
             case Cover cover: ((Grown)columns.Grown[cover.Fact]).Cover(); break;
             case Collapse { IsEitherWay: true } collapse:
-                Components.Unite(columns.Narrow(collapse.From), columns.Narrow(collapse.To), counts[collapse.Links], NewNarrow(collapse.Group, counts[collapse.Rows]), counts[collapse.Rows], workers, arrays);
+                Components.Unite(columns.Narrow(collapse.From), columns.Narrow(collapse.To), counts[collapse.Links], NewNarrow(collapse.Group, counts[collapse.Rows]), counts[collapse.Rows], workers);
                 break;
             case Collapse collapse:
                 Components.Find(

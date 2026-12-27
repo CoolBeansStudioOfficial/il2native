@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace Canopy.Cpu;
 
 /// <summary>
@@ -94,161 +97,87 @@ static class Components
     }
 
     /// <summary>
-    /// The same where each link leads both ways. Every row knows one before it that is in its group, or that it is the first. Each link has the first of
-    /// one end come after that of the other, and whoever looks for the first of a row halves the way there (Tarjan and van Leeuwen, "Worst-case Analysis of Set
-    /// Union Algorithms", 1984). No core waits for another. Where links are many for each row, some of them spread over all go first. After them most
-    /// rows know the first of their group, so for most of the other links both ends know the same one, which one look at each end says (Sutton,
-    /// Ben-Nun and Barak, "Optimizing Parallel Graph Connectivity Computation via Subgraph Sampling", 2018, who take some of each row's links).
-    /// Where half of the links or more begin in one group by then, a bit for each row says whether it is in that. The bits of a million rows are in a
-    /// core's own cache, what each row knows is not, and a link between two such rows is done with that.
+    /// The same where each link leads both ways. Every row knows one before it that is in its group, or that it is the first. A link is gone along by both of its ends at
+    /// once: whichever knows the later row goes on to that, until both know the same one, or one is a first row and gets to know what the other one does. On its
+    /// way each row gets to know what the one it knew does (Rem's way, in Dijkstra 1976; Patwary, Blair and Manne, "Experiments on Union-Find Algorithms for the
+    /// Disjoint-Set Data Structure", 2010, found it the fastest of all, and so did Dhulipala, Hong and Shun, "ConnectIt", VLDB 2021, for many cores with a
+    /// compare-and-swap for each change). No core waits for another. What a row knows is always before it, so the first row of a group is the first there is.
     /// </summary>
-    public static void Unite(int[] from, int[] to, int links, int[] group, int rows, Workers workers, Arrays? arrays = null)
+    public static void Unite(int[] from, int[] to, int links, int[] group, int rows, Workers workers)
     {
-        long[]? large = null;
         workers.For(rows, (_, start, end) =>
         {
             for (var i = start; i < end; i++) group[i] = i;
         });
-
-        // One link in so many goes first, about two for each row.
-        var apart = (long)links > (long)workers.Bounds.SampledLinks * rows ? Math.Max(links / Math.Max(2 * rows, 1), 2) : 1;
         if (workers.PartsOf(links) == 1)
         {
-            for (var i = 0; apart > 1 && i < links; i += apart) JoinAlone(i);
-            if (apart > 1)
-            {
-                for (var i = 0; i < rows; i++) group[i] = group[group[i]];
-                large = Largest();
-            }
-
-            if (large is { } known)
-            {
-                var (ones, others, count) = (from, to, rows);
-                for (var i = 0; i < links; i++)
-                    if (!AreBoth(known, ones[i], others[i], count)) JoinAlone(i);
-            }
-            else
-                for (var i = 0; i < links; i++) JoinAlone(i);
+            JoinAlone(from, to, links, group, rows);
 
             // Whatever a row knows comes before it, so in their order one look is enough.
             for (var i = 0; i < rows; i++) group[i] = group[group[i]];
-            if (large is not null) arrays?.Return(large);
             return;
-
-            void JoinAlone(int i)
-            {
-                var (a, b) = (from[i], to[i]);
-                if ((uint)a >= (uint)rows || (uint)b >= (uint)rows || group[a] == group[b]) return;
-                while (group[a] != a) a = group[a] = group[group[a]];
-                while (group[b] != b) b = group[b] = group[group[b]];
-                if (a < b) group[b] = a;
-                else group[a] = b;
-            }
         }
 
-        if (apart > 1)
-        {
-            workers.For((links - 1) / apart + 1, (_, start, end) =>
-            {
-                for (var i = start; i < end; i++) Join(i * apart);
-            });
-            Settle();
-            large = Largest();
-        }
+        workers.For(links, (_, start, end) => Join(from, to, start, end, group, rows));
 
-        workers.For(links, (_, start, end) =>
+        // Now that no links are joined, every row gets to know the first one of its group. What it finds on its way may be known better by then, but never wrong.
+        workers.For(rows, (_, start, end) =>
         {
-            if (large is not null)
+            for (var i = start; i < end; i++)
             {
-                // What the loop reads is its own, not that of whoever made it: then it stays in registers.
-                var (known, ones, others, count) = (large, from, to, rows);
-                for (var i = start; i < end; i++)
-                    if (!AreBoth(known, ones[i], others[i], count)) Join(i);
+                var first = Volatile.Read(ref group[i]);
+                for (var before = Volatile.Read(ref group[first]); before != first; before = Volatile.Read(ref group[first])) first = before;
+                Volatile.Write(ref group[i], first);
             }
-            else
-                for (var i = start; i < end; i++) Join(i);
         });
-        Settle();
-        if (large is not null) arrays?.Return(large);
+    }
 
-        // A row that is missing is in no group.
-        static bool AreBoth(long[] known, int a, int b, int rows) => (uint)a < (uint)rows && (uint)b < (uint)rows && (known[a >> 6] >> a & known[b >> 6] >> b & 1) != 0;
+    // What a row knows is a row, so only the ends of links have to be looked at. A link with an end that is not a row is left out.
 
-        // A bit for each row of the group that most links of a sample begin in, or nothing if that is less than half of them. All rows know their first.
-        // Rows without links say nothing: there may be as many as there are others.
-        long[]? Largest()
-        {
-            const int Sampled = 1024;
-            Span<int> firsts = stackalloc int[Sampled];
-            for (var i = 0; i < Sampled; i++)
-            {
-                var mixed = (uint)i * 0x85EBCA6Bu;
-                mixed = (mixed ^ (mixed >> 13)) * 0xC2B2AE35u;
-                firsts[i] = from[(int)((ulong)(mixed ^ (mixed >> 16)) * (ulong)links >> 32)] is var row && (uint)row < (uint)rows ? group[row] : -1;
-            }
-
-            // In their order, one that at least half of them are is in the middle.
-            firsts.Sort();
-            var middle = firsts[Sampled / 2];
-            if (middle < 0 || 2 * firsts.Count(middle) < Sampled) return null;
-            var words = (rows + 63) / 64;
-            var bits = arrays?.Rent<long>(words) ?? new long[words];
-            workers.For(words, (_, start, end) =>
-            {
-                for (var w = start; w < end; w++)
-                {
-                    var word = 0L;
-                    for (var i = w * 64; i < Math.Min(w * 64 + 64, rows); i++) word |= (group[i] == middle ? 1L : 0L) << i;
-                    bits[w] = word;
-                }
-            });
-            return bits;
-        }
-
-        void Join(int i)
+    static void JoinAlone(int[] from, int[] to, int links, int[] group, int rows)
+    {
+        ref var known = ref MemoryMarshal.GetArrayDataReference(group);
+        for (var i = 0; i < links; i++)
         {
             var (a, b) = (from[i], to[i]);
-            if ((uint)a >= (uint)rows || (uint)b >= (uint)rows || Volatile.Read(ref group[a]) == Volatile.Read(ref group[b])) return;
-            while (true)
+            if ((uint)a >= (uint)rows || (uint)b >= (uint)rows) continue;
+            var (ofA, ofB) = (Unsafe.Add(ref known, (nint)(uint)a), Unsafe.Add(ref known, (nint)(uint)b));
+            while (ofA != ofB)
             {
-                (a, b) = (First(a), First(b));
-                if (a == b) break;
-                var (low, high) = a < b ? (a, b) : (b, a);
-                if (Interlocked.CompareExchange(ref group[high], low, high) == high) break;
+                if (ofA < ofB) (a, b, ofA, ofB) = (b, a, ofB, ofA);
+                Unsafe.Add(ref known, (nint)(uint)a) = ofB;
+                if (a == ofA) break;
+                (a, ofA) = (ofA, Unsafe.Add(ref known, (nint)(uint)ofA));
             }
         }
+    }
 
-        // Lets every row know the first of its group, while no links are joined.
-        void Settle()
+    static void Join(int[] from, int[] to, int start, int end, int[] group, int rows)
+    {
+        ref var known = ref MemoryMarshal.GetArrayDataReference(group);
+        for (var i = start; i < end; i++)
         {
-            // At first every row comes near its first one, so that a long way is not gone again by every row behind it. After that no core changes a row of another, because
-            // that may have found its first already.
-            workers.For(rows, (_, start, end) =>
+            var (a, b) = (from[i], to[i]);
+            if ((uint)a >= (uint)rows || (uint)b >= (uint)rows) continue;
+            var (ofA, ofB) = (Volatile.Read(ref Unsafe.Add(ref known, (nint)(uint)a)), Volatile.Read(ref Unsafe.Add(ref known, (nint)(uint)b)));
+            while (ofA != ofB)
             {
-                for (var i = start; i < end; i++) Volatile.Write(ref group[i], First(i));
-            });
-            workers.For(rows, (_, start, end) =>
-            {
-                for (var i = start; i < end; i++)
+                if (ofA < ofB) (a, b, ofA, ofB) = (b, a, ofB, ofA);
+                ref var place = ref Unsafe.Add(ref known, (nint)(uint)a);
+                if (a == ofA)
                 {
-                    var first = Volatile.Read(ref group[i]);
-                    for (var before = Volatile.Read(ref group[first]); before != first; before = Volatile.Read(ref group[first])) first = before;
-                    Volatile.Write(ref group[i], first);
+                    // It was a first row. If it still is, both are in one group now.
+                    if (Interlocked.CompareExchange(ref place, ofB, a) == a) break;
                 }
-            });
-        }
+                else
+                {
+                    var further = Volatile.Read(ref Unsafe.Add(ref known, (nint)(uint)ofA));
+                    if (further != ofA) Interlocked.CompareExchange(ref place, further, ofA);
+                    a = ofA;
+                }
 
-        int First(int row)
-        {
-            var before = Volatile.Read(ref group[row]);
-            while (before != row)
-            {
-                var further = Volatile.Read(ref group[before]);
-                if (further != before) Volatile.Write(ref group[row], further);
-                (row, before) = (before, further);
+                (ofA, ofB) = (Volatile.Read(ref Unsafe.Add(ref known, (nint)(uint)a)), Volatile.Read(ref Unsafe.Add(ref known, (nint)(uint)b)));
             }
-
-            return row;
         }
     }
 
