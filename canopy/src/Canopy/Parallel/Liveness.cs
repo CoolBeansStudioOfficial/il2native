@@ -19,6 +19,12 @@ sealed class Liveness
     {
     }
 
+    /// <summary>Commands that end only some columns, which nobody else knows.</summary>
+    public Liveness(IReadOnlySet<int> own, IReadOnlyList<Command> commands)
+        : this(commands, column => !own.Contains(column))
+    {
+    }
+
     Liveness(IReadOnlyList<Command> commands, Func<int, bool> isKept)
     {
         ends = new List<int>[commands.Count];
@@ -83,6 +89,7 @@ sealed class Liveness
         Unpack c => [c.Index],
         Count c => [c.Numbers],
         Loop c => c.Body.SelectMany(WrittenBy),
+        Skip c => c.Body.SelectMany(WrittenBy),
         Flow c => [c.Control, .. c.Facts.SelectMany(f => f.All), .. c.Closure.Length > 0 ? c.Closure[10..] : []],
         Advance c => [.. c.Facts.SelectMany(f => f.All), .. c.Closure.Length > 0 ? c.Closure[10..] : []],
         WriteBytes c => [c.Output],
@@ -134,6 +141,7 @@ sealed class Liveness
         Unpack c => [c.Bits, c.Index],
         Count c => [.. c.Reads, c.Numbers],
         Loop c => c.Body.SelectMany(ColumnsOf),
+        Skip c => c.Body.SelectMany(ColumnsOf),
         Flow c => [.. c.Reads, .. WrittenBy(c), .. c.Closure.Length > 0 ? new[] { c.Closure[2], c.Closure[3], c.Closure[5], c.Closure[6] } : []],
         Advance c => [.. c.Reads, .. WrittenBy(c), .. c.Closure.Length > 0 ? new[] { c.Closure[2], c.Closure[3], c.Closure[5], c.Closure[6] } : []],
         Carry c => [.. c.From, .. c.To],

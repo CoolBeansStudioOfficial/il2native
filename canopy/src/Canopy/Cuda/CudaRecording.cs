@@ -71,27 +71,9 @@ sealed class CudaRecording
     {
         (this.schedule, this.bounds) = (schedule, bounds);
         (Blocks, Longest, Allowed) = (NewCount(), NewCount(), NewCount());
-        var levels = Levels.Of(isLarge ? Grouping.FoundIn(schedule.Commands) : schedule.Commands);
+        var levels = Levels.Of(Skip.FoundIn(isLarge ? Grouping.FoundIn(schedule.Commands) : schedule.Commands, schedule.Inputs.Select(t => t.Rows)));
         var liveness = new Liveness(schedule, capture, [.. levels.SelectMany(l => l)]);
-        var position = 0;
-        foreach (var level in levels)
-        {
-            var ended = Enumerable.Range(position, level.Count).SelectMany(liveness.LastUsedBy);
-            position += level.Count;
-            if (level is [Loop or Collapse or Flow])
-            {
-                if (level[0] is Loop loop) Record(loop);
-                else if (level[0] is Flow flow) Record(flow);
-                else Record((Collapse)level[0]);
-                finished.AddRange(ended.Select(Slot));
-                ReleaseFinished();
-            }
-            else
-            {
-                Record(level, ended);
-            }
-        }
-
+        Record(levels, liveness);
         rule = -1;
         foreach (var table in schedule.Facts.Where(f => f.IsOutput || capture))
         {
@@ -375,6 +357,63 @@ sealed class CudaRecording
 
     /// <summary>Where a command waits for the kernels it has added, before it adds more.</summary>
     readonly record struct Pause;
+
+    /// <summary>Records commands level by level.</summary>
+    void Record(IReadOnlyList<IReadOnlyList<Command>> levels, Liveness liveness)
+    {
+        var position = 0;
+        foreach (var level in levels)
+        {
+            IEnumerable<int> ended = [.. Enumerable.Range(position, level.Count).SelectMany(liveness.LastUsedBy)];
+            position += level.Count;
+            if (level is [Loop or Skip or Collapse or Flow])
+            {
+                if (level[0] is Loop loop) Record(loop);
+                else if (level[0] is Skip skip) ended = Record(skip, ended);
+                else if (level[0] is Flow flow) Record(flow);
+                else Record((Collapse)level[0]);
+                finished.AddRange(ended.Select(Slot));
+                ReleaseFinished();
+            }
+            else
+            {
+                Record(level, ended);
+            }
+
+            begun.UnionWith(level.SelectMany(Liveness.WrittenBy));
+        }
+    }
+
+    /// <summary>The columns that commands have written so far.</summary>
+    readonly HashSet<int> begun = [];
+
+    /// <summary>
+    /// Records commands as one branch of the graph. If they have nothing to do, nothing of it is launched, not even kernels without rows. Then the row
+    /// counts that they would have made are zero, and their columns have no place.
+    /// </summary>
+    /// <param name="ended">The columns that no later command needs.</param>
+    /// <returns>Those of them that may have a place even if nothing was launched.</returns>
+    IEnumerable<int> Record(Skip skip, IEnumerable<int> ended)
+    {
+        var own = ended.Intersect(Liveness.WrittenBy(skip)).Except(begun).ToHashSet();
+        if (waiting.Count > 0) Flush();
+        ReleaseFinished();
+        (rule, chain) = (skip.Rule, 0);
+        foreach (var count in skip.Made) Add(Step.Subtract, Rows(count), Rows(Schedule.One), Rows(Schedule.One));
+        Add(Step.Break, Rows(skip.Count));
+        Add(Step.EndRound, 0, NewCount());
+        Prepare([], isApart: true);
+        var around = nodes;
+        nodes = [];
+        var levels = Levels.Of(skip.Body);
+        Record(levels, new Liveness(own, [.. levels.SelectMany(l => l)]));
+        if (waiting.Count > 0) Flush();
+        ReleaseFinished();
+        Prepare([], isApart: true);
+        around.Add(new CudaLoop(nodes, IsDecidedBefore: true, IsOnce: true));
+        nodes = around;
+        return ended.Where(c => !own.Contains(c));
+    }
 
     /// <summary>
     /// Records commands that need nothing from each other. Each goes on to its next step together with the others, so
