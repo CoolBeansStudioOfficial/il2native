@@ -92,10 +92,10 @@ static class Tree
     // On a card, a tree whose children may come in any order and whose states only rise is climbed first. A walk from some rows says whether
     // all of it is near the roots. A climb that solves every row also says that no rows link in a circle. What it leaves open, the way below
     // solves whole, and looks for circles.
-    public const int FreeBegin = 16, FreeDeep = 17, FreeKids = 18, FreeClimb = 19, FreeLeft = 20, FreeRest = 21;
+    public const int FreeWalkers = 15, FreeBegin = 16, FreeDeep = 17, FreeKids = 18, FreeClimb = 19, FreeLeft = 20, FreeRest = 21;
 
-    /// <summary>How many rows walk up to see how far the roots are, how far they may, and how far a climb goes.</summary>
-    public const int Walkers = 1024, Walk = 128, Longest = 1024;
+    /// <summary>One row of how many walks up to see how far the roots are, how far they may be, and how far a climb goes.</summary>
+    public const int Apart = 1024, Walk = 128, Longest = 1024;
 
     /// <summary>
     /// How many words each row has for the climb. If one is enough it has the bits of the state of its children, then one that says whether there are
@@ -429,7 +429,7 @@ public static class Climbing
     {
         var kind = tree.Tree.Kind;
         var isWanted = tree.Tree.NeedsValue.Contains(0) || tree.Tree.NeedsValue.Contains(1);
-        if (number is >= Tree.FreeBegin and <= Tree.FreeRest) return IsRisingCard(tree);
+        if (number is >= Tree.FreeWalkers and <= Tree.FreeRest) return IsRisingCard(tree);
         if (kind == NodeKind.SolveSequence)
             return number is Tree.Ranges or Tree.Members || (number == Tree.HandedOn && tree.Tree.PassesAny)
                 || (isWanted && (number is Tree.Link or Tree.DownMaps or Tree.Give || Tree.RoundsOf(number) == Tree.DownSlow));
@@ -459,6 +459,7 @@ public static class Climbing
     /// <summary>What a command is, or Unsupported if there is none with that number.</summary>
     static CommandKind KindOf(Ref<TreeAt> tree, int number) => Tree.Role(number) switch
     {
+        Tree.FreeWalkers => CommandKind.Quotient,
         Tree.FreeBegin => CommandKind.Apply,
         Tree.FreeKids or Tree.FreeClimb => CommandKind.Update,
         Tree.FreeDeep or Tree.FreeLeft => CommandKind.Count,
@@ -524,7 +525,8 @@ public static class Climbing
         if (rounds >= 0)
             return rounds is Tree.FarRounds or Tree.DownRounds ? Tree.Kept(n, Tree.Pick) : rounds == Tree.EndsRounds ? Tree.Some(n, Tree.EndsRest) : rounds == Tree.DownSlow ? Tree.Some(n, Tree.DownRest)
                 : rounds == Tree.UpRounds ? Tree.AllRows(n) : Tree.Some(n, Tree.UpSlowRest);
-        if (IsRisingCard(tree) && number is >= Tree.FreeBegin and <= Tree.FreeRest) return RowsOfTree(tree.Tree);
+        if (IsRisingCard(tree) && number is >= Tree.FreeWalkers and <= Tree.FreeRest)
+            return number == Tree.FreeDeep ? new Label(Parameter.QuotientResult, Times.Of(n, Tree.FreeWalkers), 0) : RowsOfTree(tree.Tree);
 
         return Tree.Role(number) switch
         {
@@ -644,6 +646,7 @@ public static class Climbing
             },
             CommandKind.Take => number switch { 0 => Hand.Column(TakenBy(n, one.Number)), 1 => Hand.Count(RowsOf(tree, one.Number)), _ => Hand.Nothing() },
             CommandKind.Sort => number switch { 1 => Hand.Count(RowsOf(tree, one.Number)), 2 => Hand.NewColumn(Stored.Narrow), _ => Hand.Nothing() },
+            CommandKind.Quotient => number switch { 0 => Hand.Count(RowsOf(tree, one.Number)), 1 => Hand.Number(Tree.Apart), 2 => Hand.NewCount(), _ => Hand.Nothing() },
             CommandKind.Either => number switch
             {
                 0 => Hand.Count(RowsOf(tree, one.Number)), 1 => Hand.Count(one.Number == Tree.Left ? new Label(Parameter.ClimbLeft, Times.Of(n, Tree.Once), 0) : Tree.Counted(n, one.Number - 1)), 2 => Hand.NewCount(), _ => Hand.Nothing(),
