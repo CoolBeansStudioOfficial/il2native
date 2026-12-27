@@ -170,12 +170,23 @@ sealed partial class Divider
         var made = new Dictionary<Label, int>();
         var storingAt = new Dictionary<Label, int>();
         var (all, one, loops) = (commands, rule, new Dictionary<int, List<MadeCommand>>());
-        foreach (var (command, part) in step.Commands.SelectMany(PartsOf))
+        // Commands that go over the same rows one after the other are one kernel, if none asks for what another has stored at a row that is not its own.
+        // On a card each command is started by itself and reads from memory what the one before it had in registers.
+        var together = new List<(Action<KernelWriter> Store, IReadOnlyList<int> Writes)>();
+        var parted = step.Commands.SelectMany(PartsOf).ToList();
+        for (var at = 0; at < parted.Count; at++)
         {
+            var (command, part) = parted[at];
             if (step.Rules.Count > 0) rule = command.Rule is { } of ? costsOf.GetValueOrDefault(of.Index, -1) : -1;
             // Rules say what is part of a flow, and so is not a command of its own.
             if (divided.InFlows.Contains((partition, command.At))) continue;
             commands = command.At.Inside > 0 ? loops[command.At.At] : all;
+            if (at + 1 < parted.Count && GoesWith(command, part, parted[at + 1]))
+            {
+                together.Add((StoreOf(command, part), WritesOf(command)));
+                continue;
+            }
+
             var (_, count, lists) = CommandTables.Forms[(int)command.Do];
             var arguments = new object?[count];
             foreach (var list in lists) arguments[(int)list % 32] = new List<int>();
@@ -225,6 +236,15 @@ sealed partial class Divider
                 else arguments[place] = given;
             }
 
+            if (together.Count > 0)
+            {
+                // What they make together, and what they read that none of them makes.
+                const int Reads = (int)Parameter.ApplyReads % 32, Writes = (int)Parameter.ApplyWrites % 32;
+                List<int> earlier = [.. together.SelectMany(t => t.Writes)];
+                (arguments[Reads], arguments[Writes]) = (reads.Columns.Without(earlier), (List<int>)[.. earlier, .. (List<int>)arguments[Writes]!]);
+                together.Clear();
+            }
+
             if (command.Do == CommandKind.Loop)
             {
                 // On a processor whose rounds grow one fact, a closure can be found as bits before them.
@@ -240,6 +260,54 @@ sealed partial class Divider
         }
 
         (commands, rule) = (all, one);
+
+        // Whether a command and the next one, with those that are put together already, can be one.
+        bool GoesWith(Command command, int part, (Command Command, int Part) next)
+        {
+            var (isInside, isNextInside) = (command.At.Inside > 0, next.Command.At.Inside > 0);
+            if (!isMerged || target == Target.Cpu || !IsPlain(command) || !IsPlain(next.Command) || isInside != isNextInside || (isInside && command.At.At != next.Command.At.At)) return false;
+            if (command.Rule != next.Command.Rule || divided!.InFlows.Contains((partition, next.Command.At)) || RowsOf(command, part) != RowsOf(next.Command, next.Part)) return false;
+            if (step.Arguments.SelectMany(a => a).Any(a => a.Value.Is == Giving.KernelMade && a.Value.Label == KernelOf(command).Label)) return false;
+            var writer = recorder.Try(All([.. together, (StoreOf(command, part), WritesOf(command)), (StoreOf(next.Command, next.Part), [])]));
+            return !writer.IsApart && !writer.CanStop;
+        }
+
+        // A command that computes one entry of its columns for each row.
+        bool IsPlain(Command command) =>
+            command.Do == CommandKind.Apply && KernelOf(command) is var kernel && divided!.MadeAs[(partition, (KernelForm)kernel.Number)] == KernelForm.Each
+            && step.Arguments[command.At].All(a => a.As != Parameter.ApplyScales && (a.As != Parameter.ApplyScale || (a.Value.Is == Giving.Number && a.Value.Number == 1)));
+
+        Handed KernelOf(Command command) => step.Arguments[command.At].First(a => a.Value.Is == Giving.Kernel).Value;
+
+        IReadOnlyList<int> WritesOf(Command of) => [.. step.Arguments[of.At].Where(a => a.Value.Is == Giving.NewColumn && a.Place > 0).Select(a => named[NameOf(a)])];
+
+        int RowsOf(Command command, int part)
+        {
+            var rows = step.Arguments[command.At].Where(a => a.Value.Is == Giving.Count).Select(a => NumberOf(partition, a.Value.Label)).FirstOrDefault(-1);
+            return rows >= 0 ? rows : produced[TableOf(step.Arguments[command.At].First(a => a.Value.Is == Giving.Earlier)).Name][part].Rows;
+        }
+
+        Action<KernelWriter> StoreOf(Command command, int part)
+        {
+            var told = divided!.Tells.GetValueOrDefault((partition, KernelOf(command).Label));
+            var writes = WritesOf(command);
+            return w =>
+            {
+                atHand = part;
+
+                // What says itself where it stores something gives nothing.
+                if (Tell(w, partition, told!) is { Count: > 0 } given) w.StoreAt(writes, given, w.Current);
+            };
+        }
+
+        static Action<KernelWriter> All(IReadOnlyList<(Action<KernelWriter> Store, IReadOnlyList<int> Writes)> bodies) => w =>
+        {
+            foreach (var (store, writes) in bodies)
+            {
+                store(w);
+                w.Follow(writes);
+            }
+        };
 
         // Some commands are there once for each part of a fact that earlier rules have made.
         IEnumerable<(Command, int)> PartsOf(Command command) =>
@@ -270,16 +338,10 @@ sealed partial class Divider
             atHand = part;
             var inFold = 0;
             IReadOnlyList<Leaf> Give(KernelWriter w) => Tell(w, partition, told!);
-            IReadOnlyList<int> Writes(Command of) => [.. step.Arguments[of.At].Where(a => a.Value.Is == Giving.NewColumn && a.Place > 0).Select(a => named[NameOf(a)])];
-            var writes = Writes(command);
+            var writes = WritesOf(command);
             List<int> changes = [.. step.Arguments[command.At].Where(a => a.As is Parameter.ProduceChanges or Parameter.UpdateChanges).Select(a => NumberOf(partition, a.Value.Label))];
-            var rows = step.Arguments[command.At].Where(a => a.Value.Is == Giving.Count).Select(a => NumberOf(partition, a.Value.Label)).FirstOrDefault(-1);
-            if (rows < 0) rows = produced[TableOf(step.Arguments[command.At].First(a => a.Value.Is == Giving.Earlier)).Name][part].Rows;
-            void Store(KernelWriter w)
-            {
-                // What says itself where it stores something gives nothing.
-                if (Give(w) is { Count: > 0 } given) w.StoreAt(writes, given, w.Current);
-            }
+            var rows = RowsOf(command, part);
+            void Store(KernelWriter w) => StoreOf(command, part)(w);
 
             var form = divided.MadeAs[(partition, (KernelForm)kernel.Number)];
             var (columns, counts) = form switch
@@ -288,6 +350,7 @@ sealed partial class Divider
                 KernelForm.SpreadCount or KernelForm.SpreadFirst or KernelForm.Spread or KernelForm.SpreadInRounds or KernelForm.Link => AddSpread(step, command, kernel.Label, rows, form),
                 KernelForm.Fold => Folding(),
                 KernelForm.Along or KernelForm.Measure => Along(kernel.Number == (int)KernelForm.Measure),
+                KernelForm.Each when together.Count > 0 => own.Add(All([.. together, (Store, writes)]), [.. together.SelectMany(t => t.Writes), .. writes], rows),
                 KernelForm.Each => own.Add(Store, writes, rows),
                 KernelForm.Bytes => cpu.AddAlong([], _ => [], (w, _) =>
                 {
@@ -364,7 +427,7 @@ sealed partial class Divider
             KernelReads Emplace(int sizes)
             {
                 var other = step.Commands.First(c => step.Arguments[c.At].Any(a => a.Value.Is == Giving.Kernel && a.Value.Number == (int)KernelForm.Storing && a.Value.Label == kernel.Label));
-                var (counting, stores) = card.AddEmplace(w => Give(w), Writes(other), sizes, rows);
+                var (counting, stores) = card.AddEmplace(w => Give(w), WritesOf(other), sizes, rows);
                 storing.Add(kernel.Label, stores);
                 return counting;
             }

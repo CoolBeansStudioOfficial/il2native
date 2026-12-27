@@ -4,17 +4,21 @@ using Canopy.Parallel;
 namespace Canopy.Compiler.Division;
 
 /// <summary>Columns or row counts that a kernel reads. They are only known once the lines of its bodies are.</summary>
-sealed class Reads(IReadOnlyList<KernelWriter> bodies, Func<KernelWriter, IEnumerable<int>> of, IEnumerable<int> others)
+sealed class Reads(IReadOnlyList<KernelWriter> bodies, Func<KernelWriter, IEnumerable<int>> of, IEnumerable<int> others, IEnumerable<int>? own = null)
 {
     readonly IReadOnlyList<KernelWriter> bodies = bodies;
     readonly IReadOnlyList<int> others = [.. others];
+    readonly IReadOnlyList<int> own = [.. own ?? []];
 
-    public IReadOnlyCollection<int> All => new SortedSet<int>(bodies.SelectMany(of).Concat(others));
+    public IReadOnlyCollection<int> All => new SortedSet<int>(bodies.SelectMany(of).Concat(others).Except(own));
 
     /// <summary>These and what another kernel reads.</summary>
-    public Reads With(Reads more) => new([.. bodies.Concat(more.bodies).Distinct()], of, others.Concat(more.others));
+    public Reads With(Reads more) => new([.. bodies.Concat(more.bodies).Distinct()], of, others.Concat(more.others), own.Concat(more.own));
 
-    public Reads With(IEnumerable<int> more) => new(bodies, of, others.Concat(more));
+    public Reads With(IEnumerable<int> more) => new(bodies, of, others.Concat(more), own);
+
+    /// <summary>These without what the kernel itself has made before it reads it.</summary>
+    public Reads Without(IEnumerable<int> made) => new(bodies, of, others, own.Concat(made));
 }
 
 /// <summary>A command that the divider makes.</summary>

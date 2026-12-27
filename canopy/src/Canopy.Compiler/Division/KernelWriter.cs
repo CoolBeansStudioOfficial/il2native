@@ -235,7 +235,26 @@ sealed class KernelWriter
     /// <summary>A column at a row that may not exist. It then has no meaning.</summary>
     public Leaf ColumnAtOrNothing(int column, Leaf row) => Load(column, row, Primitive.I32, mayBeMissing: true);
 
-    Ref<Kept> KeptIn(IReadOnlyList<int> columns, Storing form = Storing.Leaves) => bodies.Kept(form, [.. columns.Select(c => new KeptColumn(c, recorder.StoredAs(c), recorder.IsText(c)))]);
+    /// <summary>The columns that bodies before this one have stored at the row at hand, for a kernel of several.</summary>
+    readonly HashSet<int> before = [];
+
+    /// <summary>Whether a body asks for something that one before it stores at other rows, so that all rows have to be through with that first.</summary>
+    public bool IsApart { get; private set; }
+
+    /// <summary>Goes on with the next body of the same rows. It reads what those before it have stored in these columns.</summary>
+    public void Follow(IEnumerable<int> stored)
+    {
+        before.UnionWith(stored);
+        changes.UnionWith(before);
+    }
+
+    Ref<Kept> KeptIn(IReadOnlyList<int> columns, Storing form = Storing.Leaves)
+    {
+        IsApart |= columns.Any(before.Contains);
+        return KeptAs(columns, form);
+    }
+
+    Ref<Kept> KeptAs(IReadOnlyList<int> columns, Storing form) => bodies.Kept(form, [.. columns.Select(c => new KeptColumn(c, recorder.StoredAs(c), recorder.IsText(c)))]);
 
     /// <summary>
     /// The columns of bits and of values of the fact whose row a kernel for searches has taken, if it has the value at hand. That row has its bit, or it would not
@@ -243,7 +262,13 @@ sealed class KernelWriter
     /// </summary>
     public (int Known, int Words)? Taken { get; set; }
 
-    Leaf Load(int column, Leaf row, Primitive kind, bool mayBeMissing) =>
+    Leaf Load(int column, Leaf row, Primitive kind, bool mayBeMissing)
+    {
+        IsApart |= before.Contains(column) && !row.Equals(Current);
+        return LoadAny(column, row, kind, mayBeMissing);
+    }
+
+    Leaf LoadAny(int column, Leaf row, Primitive kind, bool mayBeMissing) =>
         changes.Contains(column) ? Giving(Act.Load, kind, recorder.StoredAs(column), column, mayBeMissing || recorder.IsText(column) ? 1 : 0, Of(row))
         : new(Add(QuantityKind.Load, kind, mayBeMissing ? 1 : 0, kept: KeptIn([column]), a: Of(row)), 0, kind);
 
