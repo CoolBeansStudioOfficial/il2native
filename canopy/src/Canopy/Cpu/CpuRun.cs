@@ -922,15 +922,39 @@ partial class CpuRun
     /// </summary>
     int DirectionOf(int links, int rows)
     {
+        const int Look = 4096;
         var link = columns.Narrow(links);
-        var (areBefore, areAfter) = (true, true);
-        for (var i = 0; i < rows && (areBefore || areAfter); i++)
+        var (isBefore, isAfter) = (true, true);
+        workers.For(rows, (_, from, to) =>
         {
-            areBefore &= link[i] < i;
-            areAfter &= link[i] < 0 || link[i] > i;
-        }
+            for (var at = from; at < to && (Volatile.Read(ref isBefore) || Volatile.Read(ref isAfter)); at += Look)
+            {
+                var (i, end) = (at, Math.Min(at + Look, to));
+                var (areBefore, areAfter) = (true, true);
+                if (i <= end - Vector<int>.Count)
+                {
+                    var (before, after) = (Vector<int>.AllBitsSet, Vector<int>.AllBitsSet);
+                    for (; i <= end - Vector<int>.Count; i += Vector<int>.Count)
+                    {
+                        var (own, those) = (Vector.CreateSequence(i, 1), new Vector<int>(link, i));
+                        before &= Vector.LessThan(those, own);
+                        after &= Vector.LessThan(those, Vector<int>.Zero) | Vector.GreaterThan(those, own);
+                    }
 
-        return areBefore ? -1 : areAfter ? 1 : 0;
+                    (areBefore, areAfter) = (before == Vector<int>.AllBitsSet, after == Vector<int>.AllBitsSet);
+                }
+
+                for (; i < end; i++)
+                {
+                    areBefore &= link[i] < i;
+                    areAfter &= link[i] < 0 || link[i] > i;
+                }
+
+                if (!areBefore) Volatile.Write(ref isBefore, false);
+                if (!areAfter) Volatile.Write(ref isAfter, false);
+            }
+        });
+        return isBefore ? -1 : isAfter ? 1 : 0;
     }
 
     void Execute(Rise rise)
@@ -990,6 +1014,21 @@ partial class CpuRun
     {
         var rows = counts[walk.Rows];
         var (from, link, marks) = (columns.Narrow(walk.From), columns.Narrow(walk.Link), NewNarrow(walk.Marks, rows));
+
+        // If every row links to one before it, or every one to one after it, no way leads back to where it was. Then a mark is all that a row needs. If two
+        // cores come to a row at once, both go on, until one sees a mark of the other.
+        if (DirectionOf(walk.Link, rows) != 0)
+        {
+            counts[walk.Loops] = 0;
+            workers.For(rows, (_, begin, end) => Array.Clear(marks, begin, end - begin));
+            workers.For(rows, (_, begin, end) =>
+            {
+                for (var i = begin; i < end; i++)
+                    if (from[i] != 0)
+                        for (var row = i; row >= 0 && marks[row] == 0; row = link[row]) marks[row] = 1;
+            });
+            return;
+        }
 
         // The walk of each row, named after the row where it begins, plus one. And where each walk ends that is not known to
         // end at a root: only those that met one of another core before that was at its own end.
