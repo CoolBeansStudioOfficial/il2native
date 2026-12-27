@@ -21,7 +21,7 @@ namespace Canopy.Compiler.Rules;
 /// <summary>The partitions in which some of what is done for a row of a solution is not quick.</summary>
 [Fact(Combine.Union)] public readonly partial record struct HasSlowPart(Ref<Node> Solved, Ref<Partition> In);
 
-/// <summary>That all that is done for a row is quick, and only with what the row itself has, and that all results go after those of the row before it.</summary>
+/// <summary>That all that is done for a row is quick, and only with what the row itself has, and that all results go after those of the row before it, or that every row has one.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsQuickAlong(Ref<Partition> In, Ref<Node> Solved);
 
 /// <summary>Finds what is done along the rows of a solution, and whether all of it is quick.</summary>
@@ -52,7 +52,7 @@ public static class AlongRows
     [Rule]
     static Facts<HasSlowPart> ByResult(Table<ResultAlong> results) =>
         from one in results
-        where one.Goes != Landing.Next || (one.Result.First is { } condition && condition.IsSlow)
+        where one.Goes is not (Landing.Next or Landing.Every) || (one.Result.First is { } condition && condition.IsSlow)
         select new HasSlowPart(one.Result.Owner.Root, one.In);
 
     [Rule]
