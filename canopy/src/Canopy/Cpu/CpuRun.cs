@@ -245,9 +245,6 @@ partial class CpuRun
         return array;
     }
 
-    /// <summary>Whether a column has numbers of 64 bits.</summary>
-    protected bool IsWide(int column) => schedule.Columns[column] == 'w';
-
     protected long[] NewWide(int column, int rows)
     {
         columns[column] = Wide(rows);
