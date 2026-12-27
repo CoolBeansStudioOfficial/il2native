@@ -217,7 +217,7 @@ sealed class CudaRecording
         // One result gets all that is free, so that there is nothing to do again if that is too little: the run lacks room. So does one that has less
         // than was expected where there is room for all.
         var (bytes, isOnly) = (Math.Max(1, results.Sum(r => r.Scale * r.Columns.Sum(SizeOf))), results.Count == 1 || isAmple);
-        Add(Step.RoomFor, room, rows, bytes, isOnly ? 1 : 0);
+        Add(Step.RoomFor, room, rows, bytes, isOnly ? 1 : 0, results.Sum(r => r.Columns.Length));
         foreach (var result in results)
         {
             var entries = result.Scale == 1 ? room : Scaled(room, result.Scale);

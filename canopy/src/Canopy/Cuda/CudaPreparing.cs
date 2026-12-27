@@ -152,8 +152,8 @@ static class CudaPreparing
         // How many bytes are free next to each other. All that is free may be in many small places.
         Step.Gap => "w----",
 
-        // a = for how many rows of c bytes there is room next to each other, at most b if that is something, and none if there are few. If d is not zero and
-        // more is free elsewhere, the columns are pushed together first.
+        // a = for how many rows of c bytes in e columns there is room next to each other, at most b if that is something, and none if there are few. If d is
+        // not zero and more is free elsewhere, the columns are pushed together first.
         Step.RoomFor => "wr---",
 
         // A column that had as much room as there was gives back what it has beyond b rows of c bytes. If it has less the run lacks room, for rows of d bytes
@@ -736,9 +736,8 @@ static class CudaPreparing
                 if (tid == 0u) {
                     if (step == {{(int)Step.Gap}}u) { near[a] = widest; }
                     else {
-                        // Columns begin at multiples of 16 bytes, so a little is lost between them.
-                        var room = widest / c;
-                        room -= room / 64ul + 1ul < room ? room / 64ul + 1ul : room;
+                        // Columns begin at multiples of 16 bytes, so less than that is lost after each.
+                        var room = (widest - min(widest, 16ul * e)) / c;
                         near[a] = near[b] != 0ul && near[b] <= room ? near[b] : room <= 1024ul ? 0ul : room;
                     }
                 }
