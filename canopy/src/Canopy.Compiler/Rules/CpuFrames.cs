@@ -136,9 +136,9 @@ static class CpuFrames
                                 var at = row;
                                 o.Spread.Left--;
                             §else§
+                            o.Spread.Left -= §start§[row + 1] - §start§[row];
                             for (int at = §start§[row], end = §start§[row + 1]; at < end; at++)
                             {
-                                o.Spread.Left--;
                             §end§
                                 §if marks§
                                 o.Spread.Reach(c§#target§, n§#target§, §to§, §if itself§row§else§§members§[at]§end§);
