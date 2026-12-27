@@ -1063,7 +1063,8 @@ partial class CpuRun
         // Where nothing is carried and every row has every result, there is nothing to put together.
         if (along.Measure < 0 && along.Class < 0 && along.Totals == 0 && along.States is [[]] && along.Results.All(r => r.Every >= 0 && r.Bytes < 0))
         {
-            dividing.For(rows, (_, from, to) => Run(kernel, from, to, null!));
+            var told = new CpuRows("") { IsShared = parts > 1 };
+            dividing.For(rows, (_, from, to) => Run(kernel, from, to, told));
             return;
         }
 

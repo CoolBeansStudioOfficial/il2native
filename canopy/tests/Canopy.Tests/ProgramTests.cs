@@ -237,6 +237,45 @@ public class ProgramTests
         }
     }
 
+    /// <summary>Every row has a result, and several say the same one value of another row, which threads of the processor claim together.</summary>
+    [Fact]
+    public void A_value_that_several_rows_say_agrees_beside_a_result_for_each()
+    {
+        var program = Build.Load("""
+            using Canopy;
+            [Table] public readonly partial record struct Group(int Size);
+            [Table] public readonly partial record struct Member(Ref<Group> Of, int N);
+            [Fact(Combine.Any)] public readonly partial record struct Twice(int N, Ref<Member> Member);
+            [Fact(Combine.Only)] public readonly partial record struct Told(Ref<Group> Group, int Size);
+            static class Rules
+            {
+                [Rule] static Facts<Twice> Each(Table<Member> all) => from m in all.Rows select new Twice(m.N * 2, m);
+                [Rule] static Facts<Told> Say(Table<Member> all) => from m in all.Rows select new Told(m.Of, m.Of.Size + 1);
+            }
+            [Stage(Reads = [typeof(Group), typeof(Member)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(Group), typeof(Member)], Stages = [typeof(S)], Outputs = [typeof(Twice), typeof(Told)])] public static partial class P;
+            public static class Host
+            {
+                public static object Fill(int rows)
+                {
+                    var (input, random) = (new P.Input(), new System.Random(3));
+                    var groups = rows / 4 + 1;
+                    for (var i = 0; i < groups; i++) input.Group.Add(new(random.Next(100)));
+                    for (var i = 0; i < rows; i++) input.Member.Add(new(new(random.Next(groups)), random.Next(1000)));
+                    return input;
+                }
+            }
+            """);
+        var type = program.GetType("P")!;
+        foreach (var rows in (int[])[5, 1000, 70_000])
+        {
+            var input = program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [rows])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in Devices.For(rows).Append(Device.Cores).Append(new CpuDevice(new(16, 4096))))
+                Agreement.SameSolved(type, input, expected, device, $"{rows} rows, {device.Name}");
+        }
+    }
+
     /// <summary>
     /// On CUDA what is made of a sequence has whatever is free, until it is known how much it is. Here about half of the rows make something, and each
     /// run has a little less memory, until one says that it needs more. So before that some results find no room at first.
