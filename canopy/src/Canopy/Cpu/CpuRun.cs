@@ -749,6 +749,16 @@ partial class CpuRun
     /// <summary>Puts the rows that several cores made one after another.</summary>
     void Collect(CpuRows[] parts, int count, int[] writes)
     {
+        // Parts without rows have nothing to put anywhere, and what one part made is the result as it is.
+        if (parts.Length > 1 && parts.Count(p => p.Count > 0) <= 1)
+        {
+            var only = parts.FirstOrDefault(p => p.Count > 0) ?? parts[0];
+            foreach (var part in parts)
+                if (part != only)
+                    foreach (var column in part.Columns) arrays.Return(column);
+            parts = [only];
+        }
+
         if (parts.Length == 1)
         {
             counts[count] = parts[0].Count;
