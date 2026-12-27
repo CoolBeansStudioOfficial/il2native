@@ -80,13 +80,8 @@ static class CudaCommands
     public static readonly string Groups = CudaLibrary.Chain(
         "at(1u)",
         """
-        // The lanes of a warp have rows next to each other, so all but the first have the key before theirs from the lane before.
-        if (alone != (uint*)0ul) {
-            var mine = alone[row];
-            var left = shuffle(mine, lane - 1u);
-            if (lane == 0u) { left = row == 0u ? ~mine : alone[row - 1u]; }
-            return left != mine ? 1u : 0u;
-        }
+        // Nobody asks the lane before for its key: behind the last row lanes are left out, and whoever asks waits for all of them.
+        if (alone != (uint*)0ul) { return row == 0u || alone[row - 1u] != alone[row] ? 1u : 0u; }
         if (row == 0u) { return 1u; }
         var a = row - 1u;
         var b = row;

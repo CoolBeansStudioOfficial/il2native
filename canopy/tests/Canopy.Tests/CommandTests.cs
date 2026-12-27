@@ -456,7 +456,7 @@ public partial class CommandTests
     }
 
     /// <summary>Rows whose order nobody asks for are grouped with a table where the groups are few, and the groups come out in the order of their keys.</summary>
-    [Theory, InlineData(5000), InlineData(100_000), InlineData(1_000_000)]
+    [Theory, InlineData(5000), InlineData(5031), InlineData(100_000), InlineData(1_000_000), InlineData(1_000_017)]
     public void Groups_without_an_order(int size)
     {
         var random = new Random(size);
