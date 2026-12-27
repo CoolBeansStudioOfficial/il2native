@@ -161,23 +161,19 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
         int InOnePass()
         {
             if (states != 1 || wide > 0 || narrow == 0 || counted.Any(c => c < 0)) return 0;
-            foreach (var total in counted)
+            var all = counted.Select(total =>
             {
                 var columns = new List<int>();
-                recorder.Try(w => OnlyOne(w, total, columns));
-                if (columns.Sum(c => recorder.IsWide(c) ? 2 : 1) is not (> 0 and <= MostKeptWords)) return 0;
-            }
-
-            foreach (var total in counted)
-            {
-                var columns = new List<int>();
-                var kept = recorder.Record(w => OnlyOne(w, total, columns));
-                var words = columns.Sum(c => recorder.IsWide(c) ? 2 : 1);
-                Add(() => new(Role.Compact, rows) { Variant = words, Inner = [Fill.Body(kept), .. columns.Select(c => new Fill(Role.Kept, c) { Kind = RegisterOf(c) })] }, [kept]);
-            }
+                return (Kept: recorder.Record(w => OnlyOne(w, total, columns)), Columns: columns);
+            }).ToList();
+            if (all.Any(one => WordsOf(one.Columns) is not (> 0 and <= MostKeptWords))) return 0;
+            foreach (var (kept, columns) in all)
+                Add(() => new(Role.Compact, rows) { Variant = WordsOf(columns), Inner = [Fill.Body(kept), .. columns.Select(c => new Fill(Role.Kept, c) { Kind = RegisterOf(c) })] }, [kept]);
 
             return counted.Count;
         }
+
+        int WordsOf(IEnumerable<int> columns) => columns.Sum(c => recorder.IsWide(c) ? 2 : 1);
 
         void OnlyOne(KernelWriter w, int total, List<int> columns)
         {
