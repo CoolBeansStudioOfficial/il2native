@@ -20,8 +20,8 @@ static class Say
     /// <summary>The row that the kernel is at, and the line itself.</summary>
     public const int Here = -1, Itself = -2;
 
-    /// <summary>From here on lines are numbers: this one is 0.</summary>
-    const int Numbers = 1 << 20;
+    /// <summary>From here on lines are numbers: this one is 0, and those before it are the numbers below it, down to this many.</summary>
+    const int Numbers = 1 << 20, Negative = 1 << 10;
 
     public const int None = Numbers - 1, Zero = Numbers, One = Numbers + 1;
 
@@ -34,7 +34,7 @@ static class Say
     public static int Number(int value) => Numbers + value;
 
     public static Mark MarkOf(int of, int line, int own) =>
-        line == Here ? Marks.Kernel() : line == Itself ? new Mark(of, Lines + own) : line >= Numbers - 16 ? new Mark(Marks.Literal, line - Numbers) : new Mark(of, Lines + line);
+        line == Here ? Marks.Kernel() : line == Itself ? new Mark(of, Lines + own) : line >= Numbers - Negative ? new Mark(Marks.Literal, line - Numbers) : new Mark(of, Lines + line);
 
     static Label Nowhere() => new(Parameter.RowNumber, 0, 0);
 
