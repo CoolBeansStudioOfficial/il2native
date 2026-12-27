@@ -21,11 +21,12 @@ static class CudaLibrary
 
     /// <summary>The kernel that calls <c>each</c> for every row.</summary>
     /// <param name="before">What each thread does first, and what it does after its last row.</param>
-    public static string RowsOf(string rows, string after = "", string before = "") => $$"""
+    /// <param name="shares">How many shares a warp takes on average, at least.</param>
+    public static string RowsOf(string rows, string after = "", string before = "", string shares = "4u") => $$"""
         kernel(256) {
             var rows = (uint)({{rows}});
             if (is_idle()) { rows = 0u; }
-            var size = share_size(rows);
+            var size = share_size(rows, {{shares}});
             {{before}}
             while (true) {
                 var first = next_share((ulong)rows / size + 1ul) * size;
@@ -489,9 +490,10 @@ static class CudaLibrary
 
         // Each warp takes a share of the rows and then another one. The first is its own, without asking. So nobody may wait for
         // the shares of others, whose blocks perhaps cannot begin before this one ends. Shares are small, so that rows are done nearly in
-        // their order: where rows ask others what they know, as those of a tree do, most ask rows before them, and find them done.
+        // their order: where rows ask others what they know, as those of a tree do, most ask rows before them, and find them done. There, more
+        // shares are worth it for fewer rows too.
         own uint shares;
-        uint share_size(uint rows) { return min(max((rows / (blocks * 32u) + 31u) & ~31u, 32u), 256u); }
+        uint share_size(uint rows, uint each_) { return min(max((rows / (blocks * 8u * each_) + 31u) & ~31u, 32u), 256u); }
         ulong next_share(ulong all_) {
             if (shares == 0u) {
                 shares = 1u;

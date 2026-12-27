@@ -93,7 +93,7 @@ static class CudaFrames
             §lines body§
         }
 
-        """ + CudaLibrary.RowsOf("§rows§", before: Find);
+        """ + CudaLibrary.RowsOf("§rows§", before: Find, shares: "§if atomic§32u§else§4u§end§");
 
     /// <summary>Counts how many rows each makes, and says at once where those begin. Its script says where the total goes, and where the places are.</summary>
     static readonly string Sizes = Columns + "own uint made;\n" + Called + """
