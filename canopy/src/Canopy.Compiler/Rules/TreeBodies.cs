@@ -546,12 +546,46 @@ static class TreeLines
     };
 
     // The state of the last child has all children in it.
-    // The climb on a card. Each row has the state of its children so far, minus how many they are, and minus how many of them have come.
+    // The climb on a card. What each row has for it is told at Tree.CellsOf.
 
     static Label CellsOf(Ref<TreeBody> t) => Tree.Column(t.Tree.Number, Tree.FreeBegin, 1);
 
-    /// <summary>The place of one of what a row has for the climb: its state, its children or those that have come.</summary>
-    static SaidLine Cell(int row, int which) => Say.Entry(row, Tree.Cells, which);
+    static bool IsPacked(Ref<TreeBody> t) => Tree.CellsOf(t.Tree) == 1;
+
+    /// <summary>How many bits the word with the children that are still to come has before the one that says whether there are any.</summary>
+    static int BitsBefore(Ref<TreeBody> t) => IsPacked(t) && t.Tree.CanRise is { } rise ? rise.Bits : 0;
+
+    static int HasAny(Ref<TreeBody> t) => 1 << BitsBefore(t);
+
+    /// <summary>The places of the state of a row's children, and of how many are still to come.</summary>
+    static SaidLine StateAt(Ref<TreeBody> t, int row) => Say.Entry(row, Tree.CellsOf(t.Tree), Zero);
+
+    static SaidLine ToComeAt(Ref<TreeBody> t, int row) => Say.Entry(row, Tree.CellsOf(t.Tree), Say.Number(Tree.CellsOf(t.Tree) - 1));
+
+    static SaidLine ToCome(Ref<TreeBody> t, int word) => Say.Op(BinaryKind.ShiftRightUnsigned, word, Say.Number(BitsBefore(t) + 1));
+
+    /// <summary>The bits of the state in a word that may have others after them.</summary>
+    static SaidLine OnlyState(Ref<TreeBody> t, int word) => Say.And(word, Say.Number(IsPacked(t) ? HasAny(t) - 1 : 255));
+
+    /// <summary>The bits of a state.</summary>
+    static int Code(Ref<TreeBody> t, int state) => t.Tree.CanRise is { } rise ? (int)(rise.Codes >> (8 * state)) & 255 : 0;
+
+    static int StatesOf(Ref<TreeBody> t) => t.Tree.CanRise is { } rise ? rise.States : 1;
+
+    /// <summary>How many lines it takes to find the number of a state by its bits, or its bits by its number.</summary>
+    const int CodeLines = 2 * (Tree.Few - 1);
+
+    /// <summary>The line that has what these lines find, which begin at another.</summary>
+    static int Found(Ref<TreeBody> t, int at, bool isCode) => StatesOf(t) < 2 ? Say.Number(isCode ? Code(t, 0) : 0) : at + 2 * (StatesOf(t) - 2) + 1;
+
+    /// <summary>Compares with one state after another. The first needs no look: it is what is not any other.</summary>
+    static SaidLine Find(Ref<TreeBody> t, int i, int at, int from, bool isCode)
+    {
+        var state = i / 2 + 1;
+        if (state >= StatesOf(t)) return Say.Nothing();
+        if (i % 2 == 0) return Say.AreSame(from, Say.Number(isCode ? state : Code(t, state)));
+        return Say.If(at + i - 1, Say.Number(isCode ? Code(t, state) : state), i == 1 ? Say.Number(isCode ? Code(t, 0) : 0) : at + i - 2);
+    }
 
     static SaidLine Climbed(Ref<TreeBody> t, int i) => t.Number switch
     {
@@ -559,18 +593,17 @@ static class TreeLines
         Tree.FreeDeep => FreeDeep(t, i),
         Tree.FreeKids => FreeKids(t, i),
         Tree.FreeClimb => FreeClimb(t, i),
-        _ => i switch { 0 => Cell(Here, Say.Number(2)), 1 => Say.Get(CellsOf(t), 0), 2 => Say.Differ(1, One), 3 => Say.Give(2), _ => Say.Nothing() },
+        // Whoever comes to a row last goes on with it, or else its parent waits for it for ever.
+        _ => i switch { 0 => ToComeAt(t, Here), 1 => Say.Get(CellsOf(t), 0), 2 => ToCome(t, 1), 3 => Say.Differ(2, Zero), 4 => Say.Give(3), _ => Say.Nothing() },
     };
 
+    /// <summary>The state of no children has no bits.</summary>
     static SaidLine FreeBegin(Ref<TreeBody> t, int i) => i switch
     {
-        < BeginLines => Begin(i, 0),
-        2 => Cell(Here, Zero),
-        3 => Say.Put(CellsOf(t), 1, 2),
-        4 => Cell(Here, One),
-        5 => Say.Put(CellsOf(t), Zero, 4),
-        6 => Cell(Here, Say.Number(2)),
-        7 => Say.Put(CellsOf(t), Zero, 6),
+        0 => StateAt(t, Here),
+        1 => Say.Put(CellsOf(t), Zero, 0),
+        2 => ToComeAt(t, Here),
+        3 => IsPacked(t) ? Say.Nothing() : Say.Put(CellsOf(t), Zero, 2),
         _ => Say.Nothing(),
     };
 
@@ -599,7 +632,11 @@ static class TreeLines
         19 => Say.Look(4),
         20 => Say.IsRow(19),
         21 => Say.And(3, 20),
-        22 => Say.Give(21),
+        // Or whether a parent may have more children than can be counted.
+        22 => Say.Op(BinaryKind.ShiftRightUnsigned, 0, Say.Number(31 - BitsBefore(t))),
+        23 => Say.Differ(22, Zero),
+        24 => Say.Op(BinaryKind.Or, 21, 23),
+        25 => Say.Give(24),
         _ => Say.Nothing(),
     };
 
@@ -611,81 +648,82 @@ static class TreeLines
         3 => Say.Get(Link(t), Here),
         4 => Say.IsRow(3),
         5 => Say.When(4),
-        6 => Cell(3, One),
-        7 => Say.TakeOne(CellsOf(t), 6),
-        8 => Say.End(),
+        6 => ToComeAt(t, 3),
+        7 => Say.Gain(CellsOf(t), 6, Say.Number(2 * HasAny(t)), false),
+        8 => Say.See(CellsOf(t), 6),
+        9 => Say.And(8, Say.Number(HasAny(t))),
+        10 => Say.AreSame(9, Zero),
+        11 => Say.When(10),
+        12 => Say.Unite(CellsOf(t), 6, Say.Number(HasAny(t))),
+        13 => Say.End(),
+        14 => Say.End(),
         _ => Say.Nothing(),
     };
 
+    const int ClimbNumbers = 60, ClimbCodes = ClimbNumbers + CodeLines, ClimbLines = ClimbCodes + CodeLines;
+
     /// <summary>
-    /// From each row without children upward: the row's state goes into its parent's, which changes only if that makes a difference, and the last
+    /// From each row without children upward: the bits of the row's state are added to its parent's if one of them is missing there, and the last
     /// child to come goes on with the parent.
     /// </summary>
     static SaidLine FreeClimb(Ref<TreeBody> t, int i)
     {
         var cells = CellsOf(t);
-        const int At = 8, Turns = 9, Going = 10, Held = 14, Mine = 16, Up = 22, Trying = 25, Theirs = 29, Old = 30, New = 34;
+        const int At = 8, Turns = 9, Going = 11, Known = 12, Held = 16, Mine = 17, Up = 21, Seen = 25, Left = 32;
+        var bits = Found(t, ClimbCodes, true);
         return i switch
         {
             0 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeDeep)),
             1 => Say.AreSame(0, Zero),
             2 => Say.Require(1),
-            3 => Cell(Here, One),
+            3 => ToComeAt(t, Here),
             4 => Say.See(cells, 3),
-            5 => Say.AreSame(4, Zero),
-            6 => Say.Require(5),
-            7 => Say.AreSame(Zero, Zero),
+            5 => Say.And(4, Say.Number(HasAny(t))),
+            6 => Say.AreSame(5, Zero),
+            7 => Say.Require(6),
             At => Say.Vary(Here),
             Turns => Say.Vary(Zero),
-            Going => Say.Vary(7),
-            11 => Say.Loop(),
-            12 => Say.Look(Going),
-            13 => Say.While(12),
+            10 => Say.AreSame(Zero, Zero),
+            Going => Say.Vary(10),
+            Known => Say.Vary(Zero),
+            13 => Say.Loop(),
+            14 => Say.Look(Going),
+            15 => Say.While(14),
             Held => Say.Look(At),
-            15 => Cell(Held, Zero),
-            Mine => Say.See(cells, 15),
-            > Mine and <= Mine + NextLines => Next(i - Mine - 1, Mine + 1, Held, Mine),
-            20 => Cell(Held, Say.Number(2)),
-            21 => Say.Put(cells, One, 20),
+            Mine => Say.Look(Known),
+            > Mine and <= Mine + NextLines => Next(i - Mine - 1, Mine + 1, Held, Found(t, ClimbNumbers, false)),
             Up => Say.Get(Link(t), Held),
-            23 => Say.IsRow(Up),
-            24 => Say.When(23),
-            Trying => Say.Vary(7),
-            26 => Say.Loop(),
-            27 => Say.Look(Trying),
-            28 => Say.While(27),
-            Theirs => Cell(Up, Zero),
-            Old => Say.See(cells, Theirs),
-            31 => Say.StateOf(Old, Start),
-            32 => Say.StateOf(Mine + NextLines, Start),
-            33 => Say.ValueUnder(Combined, 31, 32),
-            New => Say.NumberOf(33),
-            35 => Say.Differ(New, Old),
-            36 => Say.Set(Trying, 35),
-            37 => Say.When(35),
-            38 => Say.Swap(cells, Theirs, Old, New),
-            39 => Say.End(),
-            40 => Say.End(),
-            41 => Cell(Up, Say.Number(2)),
-            // What the states have become is seen by the one that comes last.
-            42 => Say.TakeOrdered(cells, 41),
-            43 => Cell(Up, One),
-            44 => Say.See(cells, 43),
-            45 => Say.Add(44, One),
-            46 => Say.AreSame(42, 45),
-            47 => Say.Set(At, Up),
-            48 => Say.Look(Turns),
-            49 => Say.Add(48, One),
-            50 => Say.Set(Turns, 49),
-            51 => Say.Less(49, Say.Number(Tree.Longest)),
-            52 => Say.And(46, 51),
-            53 => Say.Set(Going, 52),
-            54 => Say.End(),
-            55 => Say.Not(23),
-            56 => Say.When(55),
-            57 => Say.Set(Going, Zero),
-            58 => Say.End(),
-            59 => Say.End(),
+            22 => Say.IsRow(Up),
+            23 => Say.When(22),
+            24 => StateAt(t, Up),
+            Seen => Say.See(cells, 24),
+            26 => Say.Op(BinaryKind.Or, Seen, bits),
+            27 => Say.Differ(26, Seen),
+            28 => Say.When(27),
+            29 => Say.Unite(cells, 24, bits),
+            30 => Say.End(),
+            31 => ToComeAt(t, Up),
+            // What is in one word is changed in one order for all. If the state has its own, what it has become is seen by the one that comes last.
+            Left => Say.Gain(cells, 31, Say.Number(-2 * HasAny(t)), !IsPacked(t)),
+            33 => IsPacked(t) ? OnlyState(t, Left) : Say.See(cells, 24),
+            34 => ToCome(t, Left),
+            35 => Say.AreSame(34, One),
+            36 => Say.Set(At, Up),
+            37 => Say.Set(Known, 33),
+            38 => Say.Look(Turns),
+            39 => Say.Add(38, One),
+            40 => Say.Set(Turns, 39),
+            41 => Say.Less(39, Say.Number(Tree.Longest)),
+            42 => Say.And(35, 41),
+            43 => Say.Set(Going, 42),
+            44 => Say.End(),
+            45 => Say.Not(22),
+            46 => Say.When(45),
+            47 => Say.Set(Going, Zero),
+            48 => Say.End(),
+            49 => Say.End(),
+            >= ClimbNumbers and < ClimbNumbers + CodeLines => Find(t, i - ClimbNumbers, ClimbNumbers, Mine, false),
+            >= ClimbCodes and < ClimbCodes + CodeLines => Find(t, i - ClimbCodes, ClimbCodes, Mine + NextLines, true),
             _ => Say.Nothing(),
         };
     }
@@ -693,19 +731,21 @@ static class TreeLines
     /// <summary>What a row gets after a climb that has solved all, or else after the rounds, which have run then.</summary>
     static SaidLine GiveRisen(Ref<TreeBody> t, int i)
     {
-        const int Rest = 10;
+        const int Rest = 11, Numbers = 40;
         return i switch
         {
             0 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeLeft)),
             1 => Say.AreSame(0, Zero),
             2 => Say.When(1),
-            3 => Cell(Here, Zero),
+            3 => StateAt(t, Here),
             4 => Say.Get(CellsOf(t), 3),
-            5 => Say.StateOf(4, Start),
-            6 => PutValue(t, 0, 5),
-            7 => Say.ValueUnder(Result, Here, 5),
-            8 => PutValue(t, 1, 7),
-            9 => Say.End(),
+            5 => OnlyState(t, 4),
+            6 => Say.StateOf(Found(t, Numbers, false), Start),
+            7 => PutValue(t, 0, 6),
+            8 => Say.ValueUnder(Result, Here, 6),
+            9 => PutValue(t, 1, 8),
+            10 => Say.End(),
+            >= Numbers and < Numbers + CodeLines => Find(t, i - Numbers, Numbers, 5, false),
             Rest => Say.Not(1),
             Rest + 1 => Say.When(Rest),
             < Rest + 2 + BeginLines => Begin(i - Rest - 2, Rest + 2),
@@ -1368,6 +1408,7 @@ static class TreeLines
             Tree.WaitMaps => 2 + 5 * states,
             Tree.WaitNextMaps => KnowsLines + 4 + states * (NodeLines + 10),
             Tree.Once => Parts * PartLines,
+            Tree.FreeClimb => ClimbLines,
             _ => 80,
         };
 

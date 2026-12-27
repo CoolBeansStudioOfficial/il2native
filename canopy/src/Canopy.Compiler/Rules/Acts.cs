@@ -73,7 +73,7 @@ public enum Act
     Word,
 
     /// <summary>A is the column.</summary>
-    HasBit, Await, TakeOne, TakeOrdered,
+    HasBit, Await, TakeOne, Gain,
 
     /// <summary>A is the column of starts that rows are found by, and B that of the members.</summary>
     RowOf,
@@ -135,7 +135,7 @@ public enum Act
     /// <summary>A search begins: the operands are whether it does, the parameter, the row and the word.</summary>
     Start,
 
-    AddTo, CountRow, Swap,
+    AddTo, CountRow, Unite,
 
     /// <summary>A is the number of the result, or -1 if there is only one. B is that of its column.</summary>
     Grow, GrowColumn, EndOfGrow, StoreMade, CountMade,

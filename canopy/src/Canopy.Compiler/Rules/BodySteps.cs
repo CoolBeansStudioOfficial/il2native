@@ -239,8 +239,11 @@ public enum Happening
     /// <summary>What a column has as soon as there is something, or after some time. And what it had before one was taken from it.</summary>
     Await, TakeOne,
 
-    /// <summary>A number is put where another one is if that is still there, and one is taken in order with what was written. Only cards do these.</summary>
-    Swap, TakeOrdered,
+    /// <summary>
+    /// Bits are added to those that a column has, and a number is added to what it has, which is given as it was. If the number of the line is 1, that
+    /// is in order with what was written. Only CUDA does these.
+    /// </summary>
+    Unite, Gain,
 
     /// <summary>
     /// A list to be met: the number says which, the column has the values of its rows, the first two marks where it begins and ends, and the third

@@ -772,13 +772,13 @@ sealed class KernelWriter
         Do(Act.EndOfDiffers, head: head, operands: said);
     }
 
+    /// <summary>Adds bits to those that a place has.</summary>
+    public void Unite(int column, Leaf row, Leaf bits) => Do(Act.Unite, x: column, operands: [Of(row), Of(bits)]);
+
+    /// <summary>Adds to the number at a place, and gives what it was. It may come after what this thread wrote, and before what it reads next.</summary>
+    public Leaf Gain(int column, Leaf row, Leaf amount, bool isOrdered) => Giving(Act.Gain, Primitive.I32, x: column, y: isOrdered ? 1 : 0, a: Of(row), b: Of(amount));
+
     /// <summary>Adds to the 64-bit sum at a place.</summary>
-    /// <summary>Puts a number at a place if another is still there.</summary>
-    public void Swap(int column, Leaf row, Leaf expected, Leaf value) => Do(Act.Swap, x: column, operands: [Of(row), Of(expected), Of(value)]);
-
-    /// <summary>The same, after what this thread wrote and before what it reads next.</summary>
-    public Leaf TakeOrdered(int column, Leaf row) => Giving(Act.TakeOrdered, Primitive.I32, x: column, a: Of(row));
-
     public void AddTo(int column, Leaf row, Leaf amount) => Do(Act.AddTo, x: column, operands: [Of(row), Of(amount)]);
 
     /// <summary>Stores the words of a key, and gives their hash.</summary>

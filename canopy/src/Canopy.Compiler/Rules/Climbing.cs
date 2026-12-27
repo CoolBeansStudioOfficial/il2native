@@ -60,9 +60,12 @@ namespace Canopy.Compiler.Rules;
 
 /// <summary>
 /// That a graphics card solves a tree from its leaves by climbing: each child puts its state into its parent's, and the last one to come goes on
-/// with that. A state changes only so often, so however many children a parent has they do not wait long for each other.
+/// with that. States are written as sets of bits, so that two together are the bits of both. Then a child puts its state there at once, however
+/// many others do, and not at all if its bits are there.
 /// </summary>
-[Fact(Combine.Only)] public readonly partial record struct CanRise(Ref<Node> Tree, int States);
+/// <param name="Bits">How many bits that takes.</param>
+/// <param name="Codes">The bits of each state, a byte for each.</param>
+[Fact(Combine.Only)] public readonly partial record struct CanRise(Ref<Node> Tree, int States, int Bits, long Codes);
 
 /// <summary>That a solution uses a tree.</summary>
 /// <param name="Climbed">The part that says so.</param>
@@ -90,8 +93,11 @@ static class Tree
     /// <summary>How many rows walk up to see how far the roots are, how far they may, and how far a climb goes.</summary>
     public const int Walkers = 1024, Walk = 128, Longest = 1024;
 
-    /// <summary>What each row has for the climb, next to each other: the state of its children, minus how many they are, and minus how many have come.</summary>
-    public const int Cells = 3;
+    /// <summary>
+    /// How many words each row has for the climb. If one is enough it has the bits of the state of its children, then one that says whether there are
+    /// any, and above that how many are still to come. If the state takes more bits, it has a word of its own before that.
+    /// </summary>
+    public static int CellsOf(Ref<Node> tree) => tree.CanRise is { } rise && rise.Bits > 3 ? 2 : 1;
 
     // Picks rows, and lets each climb to the next.
     public const int PickFlags = 32, Pick = 33, PickPlaces = 34, Climb = 35;
@@ -334,7 +340,70 @@ public static class Climbing
         return true;
     }
 
-    [Rule] static Facts<CanRise> Rising(Table<ChildrenOf> all) => from one in all.Rows where IsAnyOrder(one) && OnlyRises(one) select new CanRise(one.Tree, one.States);
+    /// <summary>Whether one state put together with another is that other one, and so nothing that this one does not have.</summary>
+    static bool IsWithin(Ref<ChildrenOf> all, int one, int other) => Together(all, one, other) == other;
+
+    /// <summary>
+    /// Whether a state gets a bit, which all states have that are not within it. Two states together have the bits of both, because they are within
+    /// one if and only if each of them is. A state gets none if those that it is within tell as much, as the largest one always does.
+    /// </summary>
+    static bool HasOwnBit(Ref<ChildrenOf> all, int state)
+    {
+        for (var a = 0; a < Tree.Few; a++)
+        {
+            if (a >= all.States) break;
+            var isToldByOthers = IsWithin(all, a, state);
+            for (var b = 0; b < Tree.Few; b++)
+            {
+                if (b >= all.States) break;
+                if (b != state && IsWithin(all, state, b) && !IsWithin(all, a, b)) isToldByOthers = true;
+            }
+
+            if (!isToldByOthers) return true;
+        }
+
+        return false;
+    }
+
+    static int BitsOf(Ref<ChildrenOf> all)
+    {
+        var bits = 0;
+        for (var a = 0; a < Tree.Few; a++)
+        {
+            if (a >= all.States) break;
+            if (HasOwnBit(all, a)) bits++;
+        }
+
+        return bits;
+    }
+
+    static long CodesOf(Ref<ChildrenOf> all)
+    {
+        var codes = 0L;
+        var bit = 0;
+        for (var a = 0; a < Tree.Few; a++)
+        {
+            if (a >= all.States) break;
+            if (HasOwnBit(all, a))
+            {
+                for (var b = 0; b < Tree.Few; b++)
+                {
+                    if (b >= all.States) break;
+                    if (!IsWithin(all, b, a)) codes |= 1L << (8 * b + bit);
+                }
+
+                bit++;
+            }
+        }
+
+        return codes;
+    }
+
+    [Rule]
+    static Facts<CanRise> Rising(Table<ChildrenOf> all) =>
+        from one in all.Rows
+        where IsAnyOrder(one) && OnlyRises(one)
+        select new CanRise(one.Tree, one.States, BitsOf(one), CodesOf(one));
 
     internal static bool IsRisingCard(Ref<TreeAt> tree) => tree.In.Target == Target.Cuda && tree.Tree.Kind == NodeKind.SolveUp && tree.Tree.CanRise is not null;
 
@@ -494,7 +563,7 @@ public static class Climbing
     static bool IsMap(int number) =>
         Tree.Role(number) is Tree.DownMaps or Tree.UpMaps or Tree.WaitMaps or Tree.WaitNextMaps || (Tree.Role(number) == Tree.FollowJoin && Tree.RoundsOf(number) is Tree.DownRounds or Tree.DownSlow);
 
-    static int ScaleOf(Ref<Node> tree, int number) => number == Tree.FreeBegin ? Tree.Cells
+    static int ScaleOf(Ref<Node> tree, int number) => number == Tree.FreeBegin ? Tree.CellsOf(tree)
         : IsMap(number) || (number == Tree.Climb && tree.Kind == NodeKind.SolveDown) ? tree.StatesOf ?? 1 : 1;
 
     /// <summary>What a command with a kernel is given after the rows that it goes over.</summary>

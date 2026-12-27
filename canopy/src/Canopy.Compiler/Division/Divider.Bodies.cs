@@ -121,8 +121,8 @@ sealed partial class Divider
                     known[one.C] = one.Number switch { 0 => w.ColumnAt(column, row), 1 => w.ColumnAtOrNothing(column, row), _ => w.ColumnAt(column, row, Primitive.Bool) };
                     break;
                 case Happening.Await: known[one.C] = w.Await(NumberOf(partition, one.Column), Of(one.A)); break;
-                case Happening.Swap: w.Swap(NumberOf(partition, one.Column), Of(one.A), Of(one.B), Of(one.C)); break;
-                case Happening.TakeOrdered: known[one.C] = w.TakeOrdered(NumberOf(partition, one.Column), Of(one.A)); break;
+                case Happening.Unite: w.Unite(NumberOf(partition, one.Column), Of(one.A), Of(one.B)); break;
+                case Happening.Gain: known[one.C] = w.Gain(NumberOf(partition, one.Column), Of(one.A), Of(one.B), isOrdered: one.Number == 1); break;
                 case Happening.TakeOne: known[one.C] = w.TakeOne(NumberOf(partition, one.Column), Of(one.A)); break;
                 case Happening.Vary: known[one.C] = w.Declare(Of(one.A)); break;
                 case Happening.Set: w.Assign(Of(one.A), Of(one.B)); break;
