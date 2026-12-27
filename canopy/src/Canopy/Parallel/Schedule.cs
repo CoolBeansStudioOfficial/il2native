@@ -240,17 +240,12 @@ public sealed record AlongResult(int Rows, int[] Columns, int Bytes, int Every, 
 
 /// <summary>
 /// Solves a tree from its roots down. From each row it climbs to the first one above that is solved, and solves everything
-/// on the way back, so each row is solved once however deep the tree is. One core finishes what lies under very long
-/// chains, because several would all do the same work there.
+/// on the way back, so one core solves each row once however deep the tree is.
 /// </summary>
 /// <param name="Link">The parent of each row, or -1.</param>
 /// <param name="Done">Whether each row is solved. A column of its own.</param>
 /// <param name="Loops">The row count that is not zero if links form a loop.</param>
-/// <param name="Left">
-/// The row count that is not zero if a chain is so long that several cores should divide it, which other commands then do.
-/// Without one, one core solves it.
-/// </param>
-public sealed record Climb(int Kernel, int Rows, int[] Reads, int[] Counts, int Link, int Done, int[] Writes, int Loops, int Left) : Command;
+public sealed record Climb(int Kernel, int Rows, int[] Reads, int[] Counts, int Link, int Done, int[] Writes, int Loops) : Command;
 
 /// <summary>
 /// Solves a tree from its leaves up. Whoever solves the last child of a row goes on with that row, so cores never wait.

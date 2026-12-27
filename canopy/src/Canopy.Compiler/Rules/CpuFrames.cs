@@ -327,29 +327,37 @@ static class CpuFrames
                         return;
                     }
 
-                    var path = new int[64];
+                    var path = new int[global::System.Math.Min(64, o.Remembered)];
+                    global::System.Collections.Generic.Stack<int> parts = new();
                     for (var start = from; start < to; start++)
                     {
                         var above = start;
+                    climb:
                         var length = 0;
                         byte mark = 0;
                         while (above >= 0 && (mark = global::System.Threading.Volatile.Read(ref §done§[above])) == 0)
                         {
                             if (length == path.Length)
                             {
-                                if (length > §done§.Length) { o.Count = 1; return; }
-                                global::System.Array.Resize(ref path, 2 * length);
+                                if (length < o.Remembered) global::System.Array.Resize(ref path, (int)global::System.Math.Min(2L * length, o.Remembered));
+                                else
+                                {
+                                    // Of a longer way only where each part begins is remembered. The rows of a part are met again once those above it are done.
+                                    if ((long)parts.Count * length > §done§.Length) { o.Count = 1; return; }
+                                    parts.Push(path[0]);
+                                    length = 0;
+                                }
                             }
 
                             path[length++] = above;
                             above = §link§[above];
-                            if (length < o.Furthest) continue;
-
-                            o.IsLeft = true;
-                            return;
                         }
 
-                        if (length == 0) continue;
+                        if (length == 0)
+                        {
+                            if (!parts.TryPop(out above)) continue;
+                            goto climb;
+                        }
 
                         // A small state is in the mark, so that the row above is not looked up in another column as well.
                         §for state§
@@ -370,6 +378,8 @@ static class CpuFrames
                             §end§
                             global::System.Threading.Volatile.Write(ref §done§[i], mark);
                         }
+
+                        if (parts.TryPop(out above)) goto climb;
                     }
         """ + End;
 

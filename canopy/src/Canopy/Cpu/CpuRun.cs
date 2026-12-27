@@ -880,61 +880,37 @@ partial class CpuRun
         }
     }
 
+    /// <summary>
+    /// Every core climbs from its rows to the first one above that is done, and comes back. Cores that begin at different places divide a long chain by that:
+    /// whoever began nearest to its root is back first, and is met by the next one. If they all meet nobody, they take as long as one alone.
+    /// </summary>
     void Execute(Climb climb)
     {
         var rows = counts[climb.Rows];
         foreach (var column in climb.Writes) New(column, rows);
         NewCleared(climb.Done, rows);
         var kernel = program.Cpu[climb.Kernel];
-        if (workers.PartsOf(rows) == 1 && Sweep()) return;
+        counts[climb.Loops] = 0;
 
-        var isLeft = workers.PartsOf(rows) == 1;
-        if (!isLeft)
+        // If every row comes after its parent, or every one before it, one core that goes over them in order needs no way back.
+        if (workers.PartsOf(rows) == 1 && DirectionOf(climb.Link, rows) is var direction and not 0)
         {
-            // Cores that climb the same long chain would all do the same work.
-            var furthest = climb.Left < 0 ? workers.Bounds.ClimbFurthest : FurthestOf(rows);
-            workers.For(rows, (_, from, to) =>
-            {
-                var result = new CpuRows("") { Furthest = furthest };
-                kernel(columns, from, to, result);
-                if (result.IsLeft) Volatile.Write(ref isLeft, true);
-            });
-            if (isLeft && Sweep()) return;
-            if (climb.Left >= 0)
-            {
-                Finish();
-                (counts[climb.Loops], counts[climb.Left]) = (0, isLeft ? 1 : 0);
-                return;
-            }
-        }
-
-        var last = new CpuRows("");
-        if (isLeft) kernel(columns, 0, rows, last);
-        counts[climb.Loops] = last.Count;
-        if (climb.Left >= 0) counts[climb.Left] = 0;
-        Finish();
-
-        void Finish() => workers.For(rows, (_, from, to) => kernel(columns, from, to, new("") { IsLast = true }));
-
-        // If every row comes after its parent, or every one before it, one core that goes over them in order is faster than
-        // all of them on a long chain.
-        bool Sweep()
-        {
-            var direction = DirectionOf(climb.Link, rows);
-            if (direction == 0) return false;
             kernel(columns, 0, rows, new("") { Direction = -direction });
-            counts[climb.Loops] = 0;
-            if (climb.Left >= 0) counts[climb.Left] = 0;
-            return true;
+            return;
         }
-    }
 
-    /// <summary>
-    /// How far one core may climb. What is left then is solved by dividing chains, which takes about as long as a climb over a quarter of the rows, or longer.
-    /// Whoever climbs that far before giving up takes at most about twice as long as whoever knows from the start what is better (Karlin, Manasse, Rudolph
-    /// and Sleator, 1988).
-    /// </summary>
-    int FurthestOf(int rows) => Math.Max(workers.Bounds.ClimbFurthest, rows / 4);
+        // All that cores remember together is no more than a quarter of the rows, however long their ways are.
+        var remembered = Math.Max(workers.Bounds.ClimbRemembered, rows / (4 * workers.Count));
+        var loops = 0;
+        workers.For(rows, (_, from, to) =>
+        {
+            var result = new CpuRows("") { Remembered = remembered };
+            kernel(columns, from, to, result);
+            if (result.Count > 0) Volatile.Write(ref loops, 1);
+        });
+        counts[climb.Loops] = loops;
+        workers.For(rows, (_, from, to) => kernel(columns, from, to, new("") { IsLast = true }));
+    }
 
     /// <summary>
     /// Which way to go over rows once to see children before their parents, or zero if there is no such way.

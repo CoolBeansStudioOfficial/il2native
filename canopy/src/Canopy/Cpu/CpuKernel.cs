@@ -40,8 +40,8 @@ public sealed class CpuRows
     /// <summary>For facts that spread: what is still to go on with.</summary>
     public CpuSpread Spread { get; internal init; } = null!;
 
-    /// <summary>For climbing a tree: how many rows to go up before leaving the rest for later.</summary>
-    public int Furthest { get; internal init; } = int.MaxValue;
+    /// <summary>For climbing a tree: how many rows of its way a core remembers at once.</summary>
+    public int Remembered { get; internal init; } = 1 << 10;
 
     /// <summary>
     /// For a tree where every row comes after its parent, or every row before it: which way to go over the rows once. If not
@@ -51,9 +51,6 @@ public sealed class CpuRows
 
     /// <summary>For a climb: all rows are done, and what is only in their marks goes to its column.</summary>
     public bool IsLast { get; internal init; }
-
-    /// <summary>For climbing a tree: whether rows were left.</summary>
-    public bool IsLeft { get; set; }
 
     /// <summary>Whether other cores change the same places.</summary>
     public bool IsShared { get; internal init; }
