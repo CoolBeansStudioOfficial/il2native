@@ -282,7 +282,41 @@ sealed unsafe class NativeGpu : GpuApi
 
     public override void Write(nint buffer, ulong offset, ReadOnlySpan<byte> bytes)
     {
-        fixed (byte* data = bytes) native.QueueWriteBuffer(queue, buffer, offset, data, (nuint)bytes.Length);
+        fixed (byte* data = bytes)
+        {
+            if (bytes.Length < StagingSize) native.QueueWriteBuffer(queue, buffer, offset, data, (nuint)bytes.Length);
+            else WriteInTurns(buffer, offset, data, bytes.Length);
+        }
+    }
+
+    /// <summary>How large each of the buffers is that much goes to the card through, and how many there are: one is filled while the card copies the others.</summary>
+    const int StagingSize = 1 << 24, StagingCount = 3;
+
+    readonly nint[] staging = new nint[StagingCount];
+
+    /// <summary>
+    /// Writes much through a few buffers that are used again and again. Asked to write it at once, Dawn copies all of it into new memory first, and
+    /// frees that while the first kernels of the run are to follow each other: for 400 MB the card then waits 16 ms.
+    /// </summary>
+    void WriteInTurns(nint buffer, ulong offset, byte* data, int length)
+    {
+        const ulong MapWrite = 0x2, CopySource = 0x4;
+        const int Slice = 1 << 21;
+        for (var (at, turn) = (0, 0); at < length; at += StagingSize, turn = (turn + 1) % StagingCount)
+        {
+            if (staging[turn] == 0) staging[turn] = NewBuffer(StagingSize, MapWrite | CopySource);
+            var size = Math.Min(length - at, StagingSize);
+
+            // That the card has copied what was in it before is what this waits for.
+            var completions = library.Complete(1, handle => library.Wait(native.BufferMapAsync(staging[turn], 2, 0, (nuint)size, Native.Finishes(handle))));
+            ThrowIfLost();
+            if (completions[0].Status != Native.Success) throw new DeviceLostException($"The device took no input. {completions[0].Message}");
+            var (from, to) = ((nint)(data + at), (nint)native.BufferGetMappedRange(staging[turn], 0, (nuint)size));
+            System.Threading.Tasks.Parallel.For(0, (size + Slice - 1) / Slice, i =>
+                System.Buffer.MemoryCopy((byte*)from + ((long)i * Slice), (byte*)to + ((long)i * Slice), size - ((long)i * Slice), Math.Min(Slice, size - ((long)i * Slice))));
+            native.BufferUnmap(staging[turn]);
+            Submit([(nint)GpuOp.Copy, staging[turn], 0, buffer, (nint)((offset + (ulong)at) / 4), size / 4]);
+        }
     }
 
     public override nint Group(nint layout, ReadOnlySpan<(nint Buffer, ulong Offset, ulong Size)> buffers)
@@ -415,6 +449,8 @@ sealed unsafe class NativeGpu : GpuApi
             DestroyBuffer(taken);
         }
 
+        foreach (var one in staging)
+            if (one != 0) DestroyBuffer(one);
         native.QueueRelease(queue);
         native.DeviceDestroy(device);
         native.DeviceRelease(device);

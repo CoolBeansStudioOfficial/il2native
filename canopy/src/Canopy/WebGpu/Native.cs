@@ -52,6 +52,7 @@ sealed unsafe class Native : IDisposable
         QueueOnSubmittedWorkDone = (delegate* unmanaged<nint, CallbackInfo, ulong>)Find("wgpuQueueOnSubmittedWorkDone");
         BufferMapAsync = (delegate* unmanaged<nint, ulong, nuint, nuint, CallbackInfo, ulong>)Find("wgpuBufferMapAsync");
         BufferGetConstMappedRange = (delegate* unmanaged<nint, nuint, nuint, void*>)Find("wgpuBufferGetConstMappedRange");
+        BufferGetMappedRange = (delegate* unmanaged<nint, nuint, nuint, void*>)Find("wgpuBufferGetMappedRange");
         BufferUnmap = Release("Buffer", "Unmap");
         BufferDestroy = Release("Buffer", "Destroy");
         BufferRelease = Release("Buffer");
@@ -103,6 +104,7 @@ sealed unsafe class Native : IDisposable
     public readonly delegate* unmanaged<nint, ulong, nuint, nuint, CallbackInfo, ulong> BufferMapAsync;
     public readonly delegate* unmanaged<nint, CallbackInfo, ulong> QueueOnSubmittedWorkDone;
     public readonly delegate* unmanaged<nint, nuint, nuint, void*> BufferGetConstMappedRange;
+    public readonly delegate* unmanaged<nint, nuint, nuint, void*> BufferGetMappedRange;
     public readonly delegate* unmanaged<nint, void> BufferUnmap;
     public readonly delegate* unmanaged<nint, void> BufferDestroy;
     public readonly delegate* unmanaged<nint, void> BufferRelease;
