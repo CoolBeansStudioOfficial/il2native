@@ -80,23 +80,43 @@ static class CudaCommands
     public static readonly string Groups = CudaLibrary.Chain(
         "at(1u)",
         """
+        // The lanes of a warp have rows next to each other, so all but the first have the key before theirs from the lane before.
+        if (alone != (uint*)0ul) {
+            var mine = alone[row];
+            var left = shuffle(mine, lane - 1u);
+            if (lane == 0u) { left = row == 0u ? ~mine : alone[row - 1u]; }
+            return left != mine ? 1u : 0u;
+        }
         if (row == 0u) { return 1u; }
         var a = row - 1u;
         var b = row;
-        if (arg(2u) != 0u) {
-            a = words(2u)[a];
-            b = words(2u)[b];
+        if (sorted != (uint*)0ul) {
+            a = sorted[a];
+            b = sorted[b];
         }
-        // Keys that the sort has left in order are read one after another, and most groups differ in them. If they are one word, equal keys are equal rows.
-        if ((uint)at(7u + arg(5u)) != 0u) {
-            if (words(6u + arg(5u))[row - 1u] != words(6u + arg(5u))[row]) { return 1u; }
-            if (arg(5u) == 1u) { return 0u; }
-        }
-        for (uint i = 0u; i < arg(5u); i++) { if (words(6u + i)[a] != words(6u + i)[b]) { return 1u; } }
+        // Keys that the sort has left in order are read one after another, and most groups differ in them.
+        if (keys_ != (uint*)0ul && keys_[row - 1u] != keys_[row]) { return 1u; }
+        for (uint i = 0u; i < count_; i++) { if (words(6u + i)[a] != words(6u + i)[b]) { return 1u; } }
         return 0u;
         """,
-        "if (value != 0u) { words(3u)[place] = row; }",
-        "words(3u)[total] = rows; state[arg(4u)] = total;", isFlag: true, each: 8);
+        "if (value != 0u) { starts_[place] = row; }",
+        "words(3u)[total] = rows; state[arg(4u)] = total;", isFlag: true, each: 16,
+        helpers: """
+        own uint count_;
+        own uint* sorted;
+        own uint* keys_;
+        own uint* alone;
+        own uint* starts_;
+
+        """,
+        before: """
+        // Where everything is, is read once. If keys are one word and in order, equal keys are equal rows.
+        count_ = arg(5u);
+        sorted = arg(2u) != 0u ? words(2u) : (uint*)0ul;
+        keys_ = (uint)at(7u + count_) != 0u ? words(6u + count_) : (uint*)0ul;
+        alone = count_ != 1u ? (uint*)0ul : sorted == (uint*)0ul ? words(6u) : keys_;
+        starts_ = words(3u);
+        """);
 
     /// <summary>Its part of an epoch, words, bits, result, how many. Finds the bits that are set.</summary>
     public static readonly string Unpack = CudaLibrary.Chain(
