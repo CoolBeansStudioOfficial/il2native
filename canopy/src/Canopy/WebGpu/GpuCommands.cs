@@ -598,8 +598,8 @@ static class GpuCommands
         }
         """;
 
-    // Rows, ranges, how many words, words. Before it, all bits of the ranges are set. Whether any row should come before the one that is before
-    // it is only looked for until one is found.
+    // Rows, ranges, how many words, words. Before it, all bits of the ranges are set, or none if it is not worth it to look. Whether any row should
+    // come before the one that is before it is only looked for until one is found.
     public static readonly string SortRange = (Common + """
         // Memory of a group begins as zero, so that the largest is found of both, the least with its bits turned around.
         var<workgroup> lows: array<atomic<u32>, 32>;
@@ -607,7 +607,8 @@ static class GpuCommands
         @compute @workgroup_size(256)
         fn main(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_index) member: u32) {
             let first = (id.y * 32768u + id.x) * 1024u + member * 4u;
-            let end = min(first + 4u, at(0u));
+            let is_worth = atomicLoad(&heap[at(1u) + 2u * script[2] + 2u]) != 0u;
+            let end = select(first, min(first + 4u, at(0u)), is_worth);
             for (var base = 0u; base < script[2]; base += 32u) {
                 for (var i = base; i < min(base + 32u, script[2]); i++) {
                     if (first >= end) { break; }
@@ -876,7 +877,7 @@ static class GpuCommands
         @compute @workgroup_size(256)
         fn main(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_index) member: u32) {
             let first = (id.y * 32768u + id.x) * 4096u;
-            let rows = at(0u);
+            var rows = at(0u);
             var low = 0u;
             var wanted = 0u;
             if (script[3] == 0u) {
@@ -886,6 +887,9 @@ static class GpuCommands
                 low = heap[at(4u)];
                 let size = 32u - countLeadingZeros(~heap[at(4u) + 1u] - low);
                 wanted = (1u << ((size + 7u) / 8u)) - 1u;
+
+                // Rows that are in order already are not sorted by any digit.
+                if (heap[at(4u) + 2u] != 0u) { rows = 0u; }
             }
             let keys = at(1u);
             for (var row = first + member; row < min(first + 4096u, rows); row += 256u) {

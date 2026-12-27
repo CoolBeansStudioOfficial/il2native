@@ -368,13 +368,12 @@ sealed class GpuRecording
         // Keys that are one column are read there by the first pass, which then also says where a row was.
         var isColumn = digits.IsSwept && words.Count == 1;
         if (!isColumn) Run(GpuCommands.Number, many, [many, order]);
-        yield return default;
-        var (isWorth, looked) = (NewCount(), NewCount());
-        Add(Step.Hear, isWorth, ranges, known - 1);
-        Add(Step.If, looked, many, isWorth);
-        Run(GpuCommands.SortRange, looked, [looked, ranges, .. list], group: GpuCommands.RowsInRun);
-        yield return default;
+        Run(GpuCommands.SortRange, many, [many, ranges, .. list], group: GpuCommands.RowsInRun);
         var (isSorted, active, blocks, values) = (NewCount(), NewCount(), NewCount(), 1 << digits.Bits);
+        var (keys, nextKeys, counts_) = (NewSlot(), NewSlot(), NewSlot());
+        if (digits.IsSwept) Place(counts_, one, 4 * values);
+        if (isColumn) CountDigits(many, many);
+        yield return default;
         Add(Step.Hear, isSorted, ranges, known - 3);
         Add(Step.IfNot, active, many, isSorted);
         Add(Step.Divide, blocks, active, digits.Rows);
@@ -386,11 +385,9 @@ sealed class GpuRecording
             Run(GpuCommands.Number, staying, [staying, order]);
         }
 
-        var (keys, nextKeys, counts_) = (NewSlot(), NewSlot(), NewSlot());
         Place(keys, active);
         Place(nextKeys, active);
-        if (digits.IsSwept) Place(counts_, Rows(Schedule.One), 4 * values);
-        else Place(counts_, blocks, values);
+        if (!digits.IsSwept) Place(counts_, blocks, values);
         for (var part = 0; part < words.Count; part++)
         {
             var (differs, isMore, next) = (NewCount(), NewCount(), NewCount());
@@ -401,24 +398,9 @@ sealed class GpuRecording
                 Add(Step.Hear, differs, difference);
                 Add(Step.Hear, isMore, ranges, known - 2);
                 Add(Step.If, next, active, isMore);
+                if (digits.IsSwept) CountDigits(active, differs);
             }
-
-            if (digits.IsSwept)
-            {
-                // How many keys have each digit is the same however they are ordered, so it is counted once for all four passes.
-                var all = NewCount();
-                Add(Step.Scale, all, Rows(Schedule.One), 1024);
-                Run(GpuCommands.ClearSaid, all, [all]);
-                // Of keys made before, only the digits that differ are counted, since there is no pass over the others.
-                Run(GpuCommands.SweepCount, active, [active, isColumn ? words[0] : keys, differs, isColumn ? 1 : 0, ranges], group: digits.Rows);
-                Run(GpuCommands.SweepStarts, Rows(Schedule.One), [Rows(Schedule.One), counts_, difference, isColumn ? 1 : 0, active], group: values);
-            }
-
-            if (isColumn)
-            {
-                yield return default;
-                Add(Step.Hear, differs, difference);
-            }
+            else Add(Step.Hear, differs, difference);
 
             if (digits.IsSwept)
             {
@@ -448,6 +430,17 @@ sealed class GpuRecording
         }
 
         finished.AddRange([spare, ranges, difference, keys, nextKeys, counts_]);
+
+        // How many keys have each digit is the same however they are ordered, so it is counted once for all four passes. Of keys made before, only the
+        // digits that differ are counted, since there is no pass over the others.
+        void CountDigits(int rows, int differs)
+        {
+            var all = NewCount();
+            Add(Step.Scale, all, one, 4 * values);
+            Run(GpuCommands.ClearSaid, all, [all]);
+            Run(GpuCommands.SweepCount, rows, [rows, isColumn ? words[0] : keys, differs, isColumn ? 1 : 0, ranges], group: digits.Rows);
+            Run(GpuCommands.SweepStarts, one, [one, counts_, difference, isColumn ? 1 : 0, rows], group: values);
+        }
 
         // All passes over a word at once: which digits differ is known, so it is known too where each pass finds what the one before it wrote. The
         // places change hands only after the last.
