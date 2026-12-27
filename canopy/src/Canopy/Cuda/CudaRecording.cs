@@ -1555,7 +1555,7 @@ sealed class CudaRecording
         Place(digits, large, 2 * 4 * 1024);
         var numbers = NewCount();
         for (var i = 1; i < CudaSorting.NumbersFor(words.Count); i++) NewCount();
-        RunChain(CudaSorting.Sort, [rows, order, spare, keys, nextKeys, digits, numbers, words.Count, .. areSlots ? words : words.Select(Slot)], total: numbers, each: 2048, phases: CudaSorting.PhasesFor(words.Count));
+        RunChain(CudaSorting.Sort, [rows, order, spare, keys, nextKeys, digits, numbers, words.Count, isDivided ? 1 : 0, .. areSlots ? words : words.Select(Slot)], total: numbers, each: 2048, phases: CudaSorting.PhasesFor(words.Count));
         yield return default;
         Add(Step.Exchange, order, spare, numbers);
         finished.AddRange([spare, nextKeys, digits]);

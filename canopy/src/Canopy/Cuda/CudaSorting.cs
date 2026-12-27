@@ -99,10 +99,10 @@ static class CudaSorting
 
     /// <summary>
     /// Its part of an epoch, rows, order, other order, keys, other keys, how often each digit occurs, for two parts, then its numbers
-    /// in the state, how many words, words.
+    /// in the state, how many words, whether anybody reads the keys in the end, words.
     /// </summary>
     public static readonly string Sort = $$"""
-        const uint WORDS = 9u;
+        const uint WORDS = 10u;
         shared uint counts[2048];
         shared uint items[{{RowsInBlock}}];
         shared uint starts[256];
@@ -154,7 +154,13 @@ static class CudaSorting
             sync();
         }
 
-        // How many rows of the tiles before this one have the thread's digit. It is like chained(), but all tiles of a pass come here at about the
+        // Says how many rows of this tile have the thread's digit, for the tiles after it.
+        void announce(uint tile, uint mine) {
+            var known = tile == 0u ? 0x8000000000000000ul : 0x4000000000000000ul | (1ul << 32);
+            write(status + tid + (ulong)tile * 256ul, known | places[5] | mine);
+        }
+
+        // How many rows of the tiles before this one have the thread's digit, after that is said. It is like chained(), but all tiles of a pass come here at about the
         // same time, when hardly any knows what is before it. If each went back one by one they would read far more than the rows are. So
         // whenever a tile knows more it says so, with how many tiles that is about, and whoever reads it goes on before all of those.
         uint rows_before(uint tile, uint mine) {
@@ -163,7 +169,6 @@ static class CudaSorting
             uint before = 0u;
             if (tile != 0u) {
                 uint covered = 1u;
-                write(own_status + (ulong)tile * 256ul, 0x4000000000000000ul | epoch | (1ul << 32) | mine);
                 while (true) {
                     var status_ = read(own_status + (ulong)(tile - covered) * 256ul);
                     if ((status_ & EPOCH) != epoch || (status_ >> 62) == 0ul) { continue; }
@@ -172,8 +177,8 @@ static class CudaSorting
                     covered += (uint)(status_ >> 32) & 255u;
                     if (covered < 256u) { write(own_status + (ulong)tile * 256ul, 0x4000000000000000ul | epoch | ((ulong)covered << 32) | (before + mine)); }
                 }
+                write(own_status + (ulong)tile * 256ul, 0x8000000000000000ul | epoch | (before + mine));
             }
-            write(own_status + (ulong)tile * 256ul, 0x8000000000000000ul | epoch | (before + mine));
             return before;
         }
 
@@ -439,6 +444,10 @@ static class CudaSorting
                 finish(phase + 1u, done, 1u);
                 for (uint digit = 0u; digit < 4u; digit++) {
                     if (state[differs(part, digit)] == 0ul) { continue; }
+
+                    // After the last pass over 32 bits their keys are only written if somebody asks for them. The bits before get keys of their own.
+                    var writes_keys = arg(9u) != 0u && part + 32u >= size;
+                    for (uint later = digit + 1u; later < 4u; later++) { if (state[differs(part, later)] != 0ul) { writes_keys = true; } }
                     var pass = part / 32u * 6u + 4u + digit;
                     var tiles_ = (rows + {{RowsInBlock - 1}}u) / {{RowsInBlock}}u;
                     var shift = 8u * digit;
@@ -462,19 +471,23 @@ static class CudaSorting
                         var least = isMade ? low_of(0u) : 0u;
                         {{Rank(Each, load: j => $"uint k{j} = none; if (row + {32 * j}u < rows) {{ k{j} = keys[row + {32 * j}u] - least; }}\n")}}
                         if (tid == 255u && first + {{RowsInBlock}}u > rows) { mine -= first + {{RowsInBlock}}u - rows; }
-                        starts[tid] = place_of(4u)[tid] + rows_before(tile, mine) - place;
+                        announce(tile, mine);
                         sync();
+
+                        // The keys in their order and the places of their rows are at hand before the block asks what the tiles before this one have,
+                        // so that they have the time to say it.
                         {{CudaLibrary.Each(Each, j => $"r{j} += counts[{DigitOf(j)}]; items[r{j}] = k{j};\n")}}
+                        var order = place_of(2u);
+                        {{CudaLibrary.Each(Each, j => $"var from{j} = row + {32 * j}u;\n")}}
+                        if (!isFirst) { {{CudaLibrary.Each(Each, j => $"if (from{j} < rows) {{ from{j} = order[from{j}]; }}\n")}} }
+                        starts[tid] = place_of(4u)[tid] + rows_before(tile, mine) - place;
                         sync();
                         var here = min(rows - first, {{RowsInBlock}}u);
                         var nextKeys = place_of(1u);
 
                         // The digit of the key that is written is kept in the same register as the place of the row that was read.
-                        {{CudaLibrary.Each(Each, j => $"if (tid + {256 * j}u < here) {{ var key = items[tid + {256 * j}u]; var digit_ = (key >> shift) & 255u; nextKeys[starts[digit_] + tid + {256 * j}u] = key; r{j} = r{j} | (digit_ << 16); }}\n")}}
+                        {{CudaLibrary.Each(Each, j => $"if (tid + {256 * j}u < here) {{ var key = items[tid + {256 * j}u]; var digit_ = (key >> shift) & 255u; if (writes_keys) {{ nextKeys[starts[digit_] + tid + {256 * j}u] = key; }} r{j} = r{j} | (digit_ << 16); }}\n")}}
                         sync();
-                        var order = place_of(2u);
-                        {{CudaLibrary.Each(Each, j => $"var from{j} = row + {32 * j}u;\n")}}
-                        if (!isFirst) { {{CudaLibrary.Each(Each, j => $"if (from{j} < rows) {{ from{j} = order[from{j}]; }}\n")}} }
                         {{CudaLibrary.Each(Each, j => $"if (row + {32 * j}u < rows) {{ items[r{j} & 0xffffu] = from{j}; }}\n")}}
                         sync();
                         var nextOrder = place_of(3u);
