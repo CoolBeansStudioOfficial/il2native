@@ -1433,7 +1433,12 @@ partial class CpuRun
         lists.Add(numbers);
         workers.For(fromRows, (_, begin, end) =>
         {
-            for (var i = begin; i < end; i++) numbers[i] = fromKeys[i] < 0 ? -1 : (int)((uint)from[i] - first.Least);
+            for (var i = begin; i < end; i++)
+            {
+                // What meets nothing is out of the way from here on.
+                if (fromKeys[i] >= 0 && lastStarts[fromKeys[i]] == lastStarts[fromKeys[i] + 1]) fromKeys[i] = -1;
+                numbers[i] = fromKeys[i] < 0 ? -1 : (int)((uint)from[i] - first.Least);
+            }
         });
         var firsts = (long)first.Most - first.Least + 1;
         var names = firsts > Math.Max(Always, (long)Spread * fromRows) ? Named(numbers, fromRows, firsts) : null;

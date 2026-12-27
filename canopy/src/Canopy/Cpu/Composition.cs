@@ -34,20 +34,27 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
     void MakeRows(int pairs)
     {
         // A row of bits is read about as quickly as one of 512 bits is set.
+        if (!hasBits) return;
         rows = new int[middleCount];
-        if (!hasBits)
-        {
-            Array.Fill(rows, -1);
-            return;
-        }
 
+        // How many have more than so many, twice as many, four times as many and so on.
         var many = Math.Max(lasts / 512, 16);
-        while (true)
+        var parted = new int[workers.PartsOf(middleCount)][];
+        workers.For(middleCount, (part, from, to) =>
         {
-            var most = many;
-            var count = Enumerable.Range(0, middleCount).Count(m => CountOf(m) > most);
-            if ((long)count * words * sizeof(ulong) <= Math.Max(8L * pairs, Sorting.LastCache / 4)) break;
-            many *= 2;
+            var own = parted[part] = new int[33];
+            for (var m = from; m < to; m++)
+                if (CountOf(m) is var count && count > many) own[BitOperations.Log2((ulong)((count - 1) / many))]++;
+        });
+        var having = new int[33];
+        for (var k = 32; k >= 0; k--) having[k] = parted.Sum(p => p[k]) + (k < 32 ? having[k + 1] : 0);
+        var level = 0;
+        while ((long)having[level] * words * sizeof(ulong) > Math.Max(8L * pairs, Sorting.LastCache / 4)) level++;
+        many <<= level;
+        if (having[level] == 0)
+        {
+            rows = [];
+            return;
         }
 
         var made = 0;
@@ -70,12 +77,23 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
     {
         // Each part has about as much to look at as every other one.
         var before = new long[firsts + 1];
-        for (var f = 0; f < firsts; f++)
+        var sums = new long[workers.PartsOf(firsts)];
+        workers.For(firsts, (part, from, to) =>
         {
             var work = 0L;
-            for (var i = firstStarts[f]; i < firstStarts[f + 1]; i++) work += CountOf(middles[i]);
-            before[f + 1] = before[f] + work;
-        }
+            for (var f = from; f < to; f++)
+            {
+                for (var i = firstStarts[f]; i < firstStarts[f + 1]; i++) work += CountOf(middles[i]);
+                before[f + 1] = work;
+            }
+
+            sums[part] = work;
+        });
+        Workers.Accumulate(sums);
+        workers.For(firsts, (part, from, to) =>
+        {
+            for (var f = from; f < to; f++) before[f + 1] += sums[part];
+        });
 
         MakeRows(lastStarts[middleCount]);
         var parts = (int)Math.Min(workers.PartsOf((int)Math.Min(before[firsts], int.MaxValue)), Math.Max(firsts, 1));
@@ -98,7 +116,7 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
     void Some(int from, int to, CpuRows made, long[] before, uint leastFirst, uint leastLast)
     {
         var Few = workers.Bounds.CompositionFew;
-        var (own, found) = (Array.Empty<ulong>(), new int[256]);
+        var (own, filled, found) = (Array.Empty<ulong>(), Array.Empty<ulong>(), new int[256]);
         var (firstColumn, lastColumn, count) = (made.Narrow(0), made.Narrow(1), 0);
         void Room(int more)
         {
@@ -113,8 +131,8 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
             if (work == 0) continue;
             var first = (int)((uint)(names is null ? f : names[f]) + leastFirst);
 
-            // Few are put in order. Looking for bits takes as long as there could be any.
-            if (work <= Math.Max(Few, words / 128) || !hasBits)
+            // Few are put in order. Others get a bit each, and each line of bits that has any gets one too, so that looking for them takes little more than there are.
+            if (work <= Math.Max(Few, words / 8192) || !hasBits)
             {
                 if (found.Length < work) found = new int[2 * work];
                 var n = 0;
@@ -131,24 +149,41 @@ sealed unsafe class Composition(int[] firstStarts, int[] middles, int[] lastStar
                 continue;
             }
 
-            if (own.Length == 0) own = new ulong[words];
+            if (own.Length == 0) (own, filled) = (new ulong[words], new ulong[words / Line / 64 + 1]);
             for (var i = firstStarts[f]; i < firstStarts[f + 1]; i++)
             {
                 var middle = middles[i];
-                if (rows[middle] >= 0) AddRow(own, bits.AsSpan(rows[middle] * words, words));
+                if (rows.Length > 0 && rows[middle] >= 0)
+                {
+                    AddRow(own, bits.AsSpan(rows[middle] * words, words));
+                    filled.AsSpan().Fill(ulong.MaxValue);
+                }
                 else
-                    for (var j = lastStarts[middle]; j < lastStarts[middle + 1]; j++) own[ends[j] >> 6] |= 1ul << ends[j];
+                    for (var j = lastStarts[middle]; j < lastStarts[middle + 1]; j++)
+                    {
+                        var end = ends[j];
+                        own[end >> 6] |= 1ul << end;
+                        filled[end >> 15] |= 1ul << (end >> 9);
+                    }
             }
 
-            for (var w = 0; w < own.Length; w += Line)
+            for (var at = 0; at < filled.Length; at++)
             {
-                if (Vector512.LoadUnsafe(ref own[w]) == Vector512<ulong>.Zero) continue;
-                Room(Line * 64 + Vector512<int>.Count);
-                for (var k = w; k < w + Line; k++)
+                for (var lines = filled[at]; lines != 0; lines &= lines - 1)
                 {
-                    count = Compacting.Unpack(own[k], 64 * k + (int)leastLast, first, firstColumn, lastColumn, count);
-                    own[k] = 0;
+                    var w = (64 * at + BitOperations.TrailingZeroCount(lines)) * Line;
+                    if (w >= own.Length) break;
+                    if (Vector512.LoadUnsafe(ref own[w]) == Vector512<ulong>.Zero) continue;
+                    Room(Line * 64 + Vector512<int>.Count);
+                    for (var k = w; k < w + Line; k++)
+                    {
+                        if (own[k] == 0) continue;
+                        count = Compacting.Unpack(own[k], 64 * k + (int)leastLast, first, firstColumn, lastColumn, count);
+                        own[k] = 0;
+                    }
                 }
+
+                filled[at] = 0;
             }
         }
 
