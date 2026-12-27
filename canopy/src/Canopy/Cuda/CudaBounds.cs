@@ -27,6 +27,9 @@ sealed record CudaBounds
         init => field = value >= 0 && value <= CudaSorting.RowsInBlock ? value : throw new ArgumentOutOfRangeException(nameof(value), value, "One block sorts no more rows than that.");
     } = CudaSorting.RowsInBlock;
 
+    /// <summary>How many rounds of a loop with few commands the card does each time it goes round. With more commands these are fewer.</summary>
+    public int RoundsAtOnce { get; init; } = 4;
+
     /// <summary>Whether the heap is pushed together after every preparation, not only when a column finds no stretch, so that tests find whatever keeps an address.</summary>
     public bool PushesAlways { get; init; }
 
@@ -50,7 +53,7 @@ sealed record CudaBounds
             HashRows = (uint)One(1 << 22, 0), CloseAfter = !isLowest && random.Next(4) == 0 ? int.MaxValue : One(CudaClosing.After, 0),
             ComponentsFew = One(CudaComponents.Few, 0), SortBlockRows = Math.Min(CudaSorting.RowsInBlock, One(CudaSorting.RowsInBlock, 0)),
             CarriesOutFew = !isLowest && random.Next(2) == 0, SlotsFrom = isLowest || random.Next(3) == 0 ? 70_000 : 0, LongestKernel = !isLowest && random.Next(3) == 0 ? 1_000_000UL : 200_000_000,
-            PushesAlways = !isLowest && random.Next(4) == 0,
+            PushesAlways = !isLowest && random.Next(4) == 0, RoundsAtOnce = One(4, 1),
         };
     }
 }
