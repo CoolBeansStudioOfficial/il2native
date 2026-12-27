@@ -142,8 +142,9 @@ static class Limits
                 "m/512, where m is the most that one row leads to, because its bits are put together 512 at a time and by one thread",
                 "look at each row of both sides once, and give each pair once",
                 "all that one row leads to is found together, as bits, so no pair is stored more often than it is given. Keys that lead to many have rows of bits, which are taken together 512 at a time. "
-                + "In steps that is as many as there are rows that meet, divided by up to 512 where they are many. A method with fewer steps in the worst case is proven. It was not built here. Timed on a Ryzen 7 7800X3D, 2026-12-24, the pairs two links apart, 1 M links among 100,000 rows, on 16 threads and on one: "
-                + "SuiteSparse:GraphBLAS took 28 and 239 ms, Canopy 60 and 326, of which finding the pairs was 17 and 126 and the rest sorting and taking them again, though they are distinct already. So GraphBLAS has a faster method, which is not used here",
+                + "Which 512 of them have any says a bit for each, so few are found as quickly as many, and the pairs come in order, so that nothing sorts them again. "
+                + "In steps that is as many as there are rows that meet, divided by up to 512 where they are many. A method with fewer steps in the worst case is proven. It was not built here. Timed on a Ryzen 7 7800X3D, the pairs two links apart, 1 M links among 100,000 rows, on 16 threads and on one: "
+                + "SuiteSparse:GraphBLAS took 28 and 239 ms (2026-12-24), Canopy 21.5 and 158 (2026-12-27, nothing else running, least of 8 runs)",
                 "Hu, arXiv 2406.05536, for the fewest steps. Deep, Hu and Koutris, SIGMOD 2020, for keys with many rows as matrices. Huang and Chen, PVLDB 15, 2022, for bits in place of numbers, which was faster"),
             Lookup => BestKnown(
                 "2 lg(places) for the totals. Rows of one place add to its count one after another, so at most the rows of the fullest place, which for keys that a hash spreads evenly is lg n / lg lg n with high probability (Pagh, Pagh and Ruzic)",
