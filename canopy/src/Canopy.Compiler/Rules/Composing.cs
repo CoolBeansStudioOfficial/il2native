@@ -6,7 +6,8 @@ namespace Canopy.Compiler.Rules;
 // Joins whose results leave out what rows were joined by: x and z are a pair if some y is with both. Many y can lead to one pair, so going over
 // all rows that meet may take far longer than there are pairs. Where each side says one column of a set, what both sides say goes to one command,
 // which finds all that one x leads to together. That each side has its own column follows from the variables that the columns use. A side whose
-// keys are all that tell its rows apart meets each row of the other side once at most, so there is nothing to gain.
+// keys are all that tell its rows apart meets each row of the other side once at most, so there is nothing to gain. Neither is there where x or z is
+// the row itself of a side: a row has one y, so no two of them lead from it to anything.
 
 /// <summary>That a column of an output uses a variable of one side of the join that its rows come from.</summary>
 [Fact(Combine.Any)] public readonly partial record struct ColumnFrom(Ref<Node> Output, int Column, int Side);
@@ -22,6 +23,9 @@ namespace Canopy.Compiler.Rules;
 
 /// <summary>That each key finds at most one row of one side.</summary>
 [Fact(Combine.Any)] public readonly partial record struct HasSingleSide(Ref<Node> Join);
+
+/// <summary>That a column of an output is the row of a side of the join that its rows come from.</summary>
+[Fact(Combine.Any)] public readonly partial record struct SaysRow(Ref<Node> Output);
 
 /// <summary>That a rule is divided in this way.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsComposed(Ref<DividedRule> Rule);
@@ -87,6 +91,19 @@ public static class Pairing
         where one.Number == ColumnsThatTell(table)
         select new HasSingleSide(one.Join);
 
+    [Rule]
+    static Facts<SaysRow> Rows(Table<ColumnFrom> all, Table<Inside> columns, Table<Inside> sides) =>
+        from one in all
+        from rows in one.Output.Owner.Root.First
+        where rows.Kind == NodeKind.Join
+        join side in sides.Rows on new { Of = rows, Role = one.Side } equals new { side.Of, side.Role }
+        let scan = side.Part.Kind == NodeKind.Filter ? side.Part.First : side.Part
+        from given in scan
+        where given.Kind == NodeKind.Scan
+        join column in columns.Rows on new { Of = one.Output, Place = one.Column } equals new { column.Of, column.Place }
+        where given.First == column.Part
+        select new SaysRow(one.Output);
+
     static bool IsPair(Ref<Declared> fact) =>
         fact.Combine == Combining.Any && fact.Nesting == 0 && fact.Keys == 2 && fact.Columns.Count == 2
         && fact.Columns.At(0) is { } first && first.Type.HasOneWord && fact.Columns.At(1) is { } second && second.Type.HasOneWord;
@@ -98,7 +115,7 @@ public static class Pairing
         from rows in one.Rule.Root.First
         where !rows.HasSingleSide && !MetJoins.Meets(rows)
         from output in one.Rule.Root.Second
-        where !output.IsMixed
+        where !output.IsMixed && !output.SaysRow
         from fact in output.Declared
         where IsPair(fact)
         join first in firsts on new { Output = output, Column = 0 } equals new { first.Output, first.Column }
