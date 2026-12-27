@@ -537,6 +537,18 @@ static class TreeLines
     static SaidLine GiveDown(Ref<TreeBody> t, int i)
     {
         const int Lines = 9, Rest = 6 + Lines;
+
+        // A sequence has no climb, and only the rounds.
+        if (t.Tree.Kind != NodeKind.SolveDown)
+            return i switch
+            {
+                < BeginLines => Begin(i, 0),
+                2 => Say.Get(Link(t), Here),
+                3 => Say.IsRow(2),
+                4 => Say.AreSame(Zero, Zero),
+                < 5 + Lines => GiveFrom(t, i - 5, 5, 4, Tree.Down(t.Tree.Number)),
+                _ => Say.Nothing(),
+            };
         return i switch
         {
             < BeginLines => Begin(i, 0),
