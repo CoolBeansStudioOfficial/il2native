@@ -23,7 +23,7 @@ sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow);
 /// </summary>
 sealed class GpuRecording
 {
-    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Lengthen, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part, Cut }
+    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Lengthen, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part, Cut, IsOdd }
 
     readonly Schedule schedule;
     readonly int alignment;
@@ -363,12 +363,16 @@ sealed class GpuRecording
         Run(GpuCommands.SortRuns, few, [few, order, spare, .. list], group: GpuCommands.RowsInRun);
         Add(Step.If, some, one, many);
         Run(GpuCommands.SortSample, some, [many, ranges, digits.Bits, .. list], group: 1);
-        Run(GpuCommands.Fill, one, [one, difference, 0]);
 
         // Keys that are one column are read there by the first pass, which then also says where a row was.
         var isColumn = digits.IsSwept && words.Count == 1;
-        if (!isColumn) Run(GpuCommands.Number, many, [many, order]);
-        Run(GpuCommands.SortRange, many, [many, ranges, .. list], group: GpuCommands.RowsInRun);
+        if (!isColumn)
+        {
+            Run(GpuCommands.Fill, one, [one, difference, 0]);
+            Run(GpuCommands.Number, many, [many, order]);
+        }
+
+        Run(GpuCommands.SortRange, many, [many, ranges, .. list], group: 4096);
         var (isSorted, active, blocks, values) = (NewCount(), NewCount(), NewCount(), 1 << digits.Bits);
         var (keys, nextKeys, counts_) = (NewSlot(), NewSlot(), NewSlot());
         if (digits.IsSwept) Place(counts_, one, 4 * values);
@@ -404,9 +408,12 @@ sealed class GpuRecording
 
             if (digits.IsSwept)
             {
-                Sweep(active, blocks, differs, isColumn ? 1 : 0);
+                Sweep(active, blocks, differs);
                 yield return default;
-                HandOver(differs);
+                var isOdd = NewCount();
+                Add(Step.IsOdd, isOdd, differs);
+                Add(Step.Exchange, keys, nextKeys, isOdd, -1);
+                Add(Step.Exchange, order, spare, isOdd, -1);
                 active = next;
                 Add(Step.Divide, blocks, active, digits.Rows);
                 continue;
@@ -442,39 +449,20 @@ sealed class GpuRecording
             Run(GpuCommands.SweepStarts, one, [one, counts_, difference, isColumn ? 1 : 0, rows], group: values);
         }
 
-        // All passes over a word at once: which digits differ is known, so it is known too where each pass finds what the one before it wrote. The
-        // places change hands only after the last.
-        void Sweep(int rows, int blocks, int differs, int isColumn)
+        // All passes over a word at once: which digits differ is known, so each kernel knows where the one before it wrote. Places change hands after
+        // the last. Beyond so many rows a word has no room for the pass that it is of, so what is said is cleared before each.
+        void Sweep(int rows, int blocks, int differs)
         {
-            var (first, second) = (NewCount(), NewCount());
-            // What the tiles say in the first pass is cleared here, since other commands may have used it. Each pass clears it for the next one.
-            Add(Step.Scale, first, Rows(Schedule.One), 0);
-            Add(Step.Scale, second, blocks, values, 1);
-            Run(GpuCommands.ClearSaid, second, [second]);
-            (int Now, int Next)[] pairs = [(keys, nextKeys), (order, spare), (first, second)];
+            var said = NewCount();
+            Add(Step.Scale, said, blocks, values, 4);
+            var isClearedOnce = room / 4 < 1L << bounds.SweptRowsInAPass;
             for (var shift = 0; shift < 32; shift += digits.Bits)
             {
                 var moved = NewCount();
                 Add(Step.Digit, moved, rows, differs, shift, values - 1);
+                if (shift == 0 || !isClearedOnce) Run(GpuCommands.ClearSaid, said, [said]);
                 Run(digits.Scatter, moved,
-                    [moved, pairs[0].Now, pairs[1].Now, counts_, pairs[0].Next, pairs[1].Next, shift, differs, words[0], ranges, isColumn, pairs[2].Now, pairs[2].Next], group: digits.Rows);
-                if (shift + digits.Bits == 32) break;
-                foreach (ref var pair in pairs.AsSpan())
-                {
-                    var (now, then) = (NewCount(), NewCount());
-                    Add(Step.If, now, pair.Next, moved, pair.Now);
-                    Add(Step.If, then, pair.Now, moved, pair.Next);
-                    pair = (now, then);
-                }
-            }
-        }
-
-        void HandOver(int differs)
-        {
-            for (var shift = 0; shift < 32; shift += digits.Bits)
-            {
-                Add(Step.Exchange, keys, nextKeys, differs, shift, values - 1);
-                Add(Step.Exchange, order, spare, differs, shift, values - 1);
+                    [moved, keys, order, counts_, nextKeys, spare, shift, differs, words[0], ranges, isColumn ? 1 : 0, isClearedOnce ? 28 : 30], group: digits.Rows);
             }
         }
     }

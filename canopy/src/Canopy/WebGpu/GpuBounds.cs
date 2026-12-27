@@ -40,6 +40,12 @@ sealed record GpuBounds
     /// </summary>
     public int SortsBucketsFrom { get; init; }
 
+    /// <summary>
+    /// Up to how many rows, as a power of two, the sort in one sweep tells its passes apart by what their tiles say, for which 28 bits are left to count.
+    /// With more rows it clears that before each pass.
+    /// </summary>
+    public int SweptRowsInAPass { get; init; } = 28;
+
     /// <summary>The most words of the heap that a kernel may see through one binding, as a power of two.</summary>
     public int WindowBits
     {
@@ -79,7 +85,7 @@ sealed record GpuBounds
             isLowest ? lowest : random.Next(3) switch { 0 => value, 1 => lowest, _ => random.Next(lowest, 2 * value + 2) };
         return new()
         {
-            FirstRounds = One(usual.FirstRounds, 1), DigitsFrom = One(usual.DigitsFrom, 0), AtOnceFrom = One(17, 0), SortsBucketsFrom = isLowest || random.Next(2) == 0 ? 0 : 64,
+            FirstRounds = One(usual.FirstRounds, 1), DigitsFrom = One(usual.DigitsFrom, 0), AtOnceFrom = One(17, 0), SweptRowsInAPass = One(usual.SweptRowsInAPass, 0), SortsBucketsFrom = isLowest || random.Next(2) == 0 ? 0 : 64,
             WindowBits = !isLowest && random.Next(2) == 0 ? usual.WindowBits : NarrowWindow, HashRows = 1u << Math.Min(30, One(GpuHashing.LeastRows, 0)),
             RoundsBeforePeeling = One(usual.RoundsBeforePeeling, 1), RoundsBeforeShortcuts = One(usual.RoundsBeforeShortcuts, 1),
             SlotsFrom = isLowest || random.Next(3) == 0 ? 70_000 : 0, Parts = isLowest || random.Next(4) == 0 ? 3 : 0,
