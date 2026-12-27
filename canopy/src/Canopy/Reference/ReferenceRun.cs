@@ -173,16 +173,18 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 IEnumerable<int> Meeting(int row) =>
                     Enumerable.Range(starts[PlaceOf(fromWords, row)], starts[PlaceOf(fromWords, row) + 1] - starts[PlaceOf(fromWords, row)]).Select(at => members[at]).Where(other => fromWords.Zip(toWords).All(w => w.First[row] == w.Second[other]));
                 var (from, to) = (Columns.Narrow(compose.From), Columns.Narrow(compose.To));
-                var pairs = new SortedSet<(uint, uint)>(Enumerable.Range(0, fromRows).SelectMany(i => Meeting(i).Select(row => ((uint)from[i], (uint)to[row]))));
+                // Numbers with a sign are moved up by half of all there are, so that their order is that of numbers without one.
+                var (up, upLast) = (compose.IsFromSigned ? 1u << 31 : 0, compose.IsToSigned ? 1u << 31 : 0);
+                var pairs = new SortedSet<(uint, uint)>(Enumerable.Range(0, fromRows).SelectMany(i => Meeting(i).Select(row => (unchecked((uint)from[i] + up), unchecked((uint)to[row] + upLast)))));
                 var made = Counts[compose.Made] = Rows(pairs.Count, 8);
                 var (one, other) = (NewNarrow(compose.Writes[0], made), NewNarrow(compose.Writes[1], made));
-                foreach (var (at, (first, last)) in pairs.Index()) (one[at], other[at]) = ((int)first, (int)last);
+                foreach (var (at, (first, last)) in pairs.Index()) (one[at], other[at]) = unchecked(((int)(first - up), (int)(last - upLast)));
                 if (compose.Writes.Length < 3) break;
                 var totals = pairs.ToDictionary(p => p, _ => 0L);
                 long Amount(int column, int row) => column < 0 ? 1 : IsWide(column) ? Columns.Wide(column)[row] : Columns.Narrow(column)[row];
                 for (var i = 0; i < fromRows; i++)
                     foreach (var row in Meeting(i))
-                        totals[((uint)from[i], (uint)to[row])] += compose.Each * Amount(compose.FromAmount, i) * Amount(compose.ToAmount, row);
+                        totals[unchecked(((uint)from[i] + up, (uint)to[row] + upLast))] += compose.Each * Amount(compose.FromAmount, i) * Amount(compose.ToAmount, row);
                 if (IsWide(compose.Writes[2]))
                 {
                     var wide = NewWide(compose.Writes[2], made);

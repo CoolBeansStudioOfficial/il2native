@@ -363,8 +363,8 @@ public partial class CommandTests
             if ((long)size * size / keys > 1 << 20) continue;
             var bench = new Bench();
             var random = new Random(size + keys);
-            var (fromWords, fromSays, fromAdds) = (Numbers(random, size, 0, keys), Numbers(random, size, 0, size + 1), Numbers(random, size, -5, 100));
-            var (toWords, toSays, toAdds) = (Numbers(random, size, 0, keys), Numbers(random, size, 0, size + 1), Numbers(random, size, -3, 1000));
+            var (fromWords, fromSays, fromAdds) = (Numbers(random, size, 0, keys), Numbers(random, size, -size / 2, size / 2 + 1), Numbers(random, size, -5, 100));
+            var (toWords, toSays, toAdds) = (Numbers(random, size, 0, keys), Numbers(random, size, -size / 2, size / 2 + 1), Numbers(random, size, -3, 1000));
             if (keys % 2 == 0) fromSays = [.. fromSays.Select(f => f * (int.MaxValue / (size + 1)))];
             if (keys % 4 < 2) toSays = [.. toSays.Select(t => t * (int.MaxValue / (size + 1)))];
 
@@ -377,13 +377,17 @@ public partial class CommandTests
             int[] writes = [bench.Column(), bench.Column(), bench.Column(isWide ? 'w' : 'n')];
             bench.Output(made, writes);
             const int Each = 3;
+
+            // The order of numbers with a sign on one side, and without one on the other, or both the same.
+            var (isFromSigned, isToSigned) = (size % 2 == 0, size % 3 == 0);
+            uint Placed(int number, bool isSigned) => (uint)number ^ (isSigned ? 1u << 31 : 0);
             var others = Enumerable.Range(0, size).ToLookup(i => toWords[i]);
             var expected = Enumerable.Range(0, size)
                 .SelectMany(i => others[fromWords[i]].Select(row => (First: fromSays[i], Last: toSays[row], Add: unchecked(Each * Of(fromKind, fromAdds, i) * Of(toKind, toAdds, row)))))
-                .GroupBy(p => (p.First, p.Last)).OrderBy(g => g.Key).Select(g => (g.Key.First, g.Key.Last, Total: g.Aggregate(0L, (sum, p) => unchecked(sum + p.Add)))).ToList();
+                .GroupBy(p => (p.First, p.Last)).OrderBy(g => (Placed(g.Key.First, isFromSigned), Placed(g.Key.Last, isToSigned))).Select(g => (g.Key.First, g.Key.Last, Total: g.Aggregate(0L, (sum, p) => unchecked(sum + p.Add)))).ToList();
             Array totals = isWide ? expected.Select(e => e.Total).ToArray() : expected.Select(e => unchecked((int)e.Total)).ToArray();
             bench.Check(
-                [new Compose([from[0]], from[1], fromRows, [to[0]], to[1], toRows, made, writes, fromKind == 0 ? -1 : from[2], toKind == 0 ? -1 : to[2], Each)],
+                [new Compose([from[0]], from[1], fromRows, [to[0]], to[1], toRows, made, writes, fromKind == 0 ? -1 : from[2], toKind == 0 ? -1 : to[2], Each, isFromSigned, isToSigned)],
                 [[expected.Select(e => e.First).ToArray(), expected.Select(e => e.Last).ToArray(), totals]], devices: Processors(size));
         }
     }

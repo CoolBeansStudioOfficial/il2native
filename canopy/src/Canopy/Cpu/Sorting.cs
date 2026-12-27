@@ -60,7 +60,7 @@ static unsafe class Sorting
     public static bool IsFar(int keys) => 2L * sizeof(long) * keys > LastCache;
 
     /// <summary>The smallest and the largest of some words.</summary>
-    public static (uint Least, uint Most) RangeOf(ReadOnlySpan<int> words)
+    public static (uint Least, uint Most) RangeOf(ReadOnlySpan<int> words, uint flip = 0)
     {
         var all = MemoryMarshal.Cast<int, uint>(words);
         var (least, most, i) = (uint.MaxValue, 0u, 0);
@@ -69,14 +69,14 @@ static unsafe class Sorting
             var (low, high) = (new Vector<uint>(uint.MaxValue), Vector<uint>.Zero);
             for (; i <= all.Length - Vector<uint>.Count; i += Vector<uint>.Count)
             {
-                var some = new Vector<uint>(all[i..]);
+                var some = new Vector<uint>(all[i..]) ^ new Vector<uint>(flip);
                 (low, high) = (Vector.Min(low, some), Vector.Max(high, some));
             }
 
             for (var j = 0; j < Vector<uint>.Count; j++) (least, most) = (Math.Min(least, low[j]), Math.Max(most, high[j]));
         }
 
-        for (; i < all.Length; i++) (least, most) = (Math.Min(least, all[i]), Math.Max(most, all[i]));
+        for (; i < all.Length; i++) (least, most) = (Math.Min(least, (all[i] ^ flip)), Math.Max(most, (all[i] ^ flip)));
         return (least, most);
     }
 

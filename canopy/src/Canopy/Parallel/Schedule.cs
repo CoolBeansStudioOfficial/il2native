@@ -194,15 +194,17 @@ public sealed record FoldResult(int Rows, int[] Columns, int Counted, int Flags,
 
 /// <summary>
 /// Joins rows by a key and gives each pair of what both sides say, but not the key. A pair that several keys lead to is there once, and the pairs come in
-/// the order of what the first side says and then of the other, as numbers without a sign.
+/// the order of what the first side says and then of the other, as numbers without a sign or with one.
 /// </summary>
 /// <param name="FromWords">The words of the keys of one side.</param>
 /// <param name="From">What its rows say, which is the first of a pair.</param>
 /// <param name="Writes">The two numbers of each pair, and a total if there is a third.</param>
 /// <param name="FromAmount">What each row of one side adds to the total of each pair that it is in, times what the row of the other side says, or -1 if that is 1.</param>
 /// <param name="Each">What both are multiplied by.</param>
+/// <param name="IsFromSigned">Whether what one side says is in the order of numbers with a sign.</param>
 public sealed record Compose(
-    int[] FromWords, int From, int FromRows, int[] ToWords, int To, int ToRows, int Made, int[] Writes, int FromAmount = -1, int ToAmount = -1, int Each = 1) : Command;
+    int[] FromWords, int From, int FromRows, int[] ToWords, int To, int ToRows, int Made, int[] Writes, int FromAmount = -1, int ToAmount = -1, int Each = 1,
+    bool IsFromSigned = false, bool IsToSigned = false) : Command;
 
 // Commands of the CPU back end's own division.
 

@@ -188,16 +188,21 @@ public static class Pairing
         where first.Side != second.Side
         select new IsComposed(one);
 
-    static bool IsOfRows(Ref<Declared> fact) => fact.Columns.At(0) is { } first && first.Type.Form == TypeForm.Ref && fact.Columns.At(1) is { } second && second.Type.Form == TypeForm.Ref;
+    /// <summary>Whether a type is a row or a number, and no struct around one.</summary>
+    static bool IsBare(Ref<Typed> type) => type.Form == TypeForm.Ref || type.Fields.Count == 0;
 
-    // The command gives pairs in the order of numbers without a sign, which is that of a fact whose columns are rows.
+    internal static bool IsSigned(Ref<Typed> type) => type.Form != TypeForm.Ref && type.Fields.Count == 0 && type.Primitive is Primitive.I8 or Primitive.I16 or Primitive.I32;
+
+    static bool AreBare(Ref<Declared> fact) => fact.Columns.At(0) is { } first && IsBare(first.Type) && fact.Columns.At(1) is { } second && IsBare(second.Type);
+
+    // The command gives pairs in the order of such numbers, with or without a sign, which is that of the fact.
     [Rule]
     static Facts<IsComposedInOrder> InOrder(Table<DividedRule> rules, Table<FactIn> facts) =>
         from one in rules.Rows
         where one.IsComposed
         from output in one.Rule.Root.Second
         join fact in facts.Rows on new { one.In, Fact = output.Declared } equals new { fact.In, Fact = (Ref<Declared>?)fact.Fact }
-        where fact.Way == FinishingWay.Sorted && !fact.IsRead && fact.HasTable && fact.Fact.Limit == 0 && IsOfRows(fact.Fact)
+        where fact.Way == FinishingWay.Sorted && !fact.IsRead && fact.HasTable && fact.Fact.Limit == 0 && AreBare(fact.Fact)
         select new IsComposedInOrder(fact);
 
     [Rule]
@@ -280,6 +285,14 @@ public static class Composing
 
     [Rule]
     static Facts<Argument> Each(Table<PairSide> sides) => from side in sides.Rows where side.Column == 0 select new Argument(side.Rule.In, TimeOf(side), Parameter.ComposeEach, 0, 0, 0, Hand.Number(1), null);
+
+    [Rule]
+    static Facts<Argument> Signs(Table<PairSide> sides) =>
+        from side in sides.Rows
+        from fact in side.Output.Declared
+        from column in fact.Columns.At(side.Column)
+        select new Argument(
+            side.Rule.In, TimeOf(side), side.Column == 0 ? Parameter.ComposeIsFromSigned : Parameter.ComposeIsToSigned, 0, 0, 0, Hand.Flag(Pairing.IsSigned(column.Type)), null);
 
     static Parameter ParameterOf(Ref<PairSide> side, int number) => (side.Column == 0 ? Parameter.ComposeFromWords : Parameter.ComposeToWords) + number;
 

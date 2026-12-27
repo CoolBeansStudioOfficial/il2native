@@ -1421,7 +1421,7 @@ partial class CpuRun
 
         var (from, to) = (columns.Narrow(compose.From), columns.Narrow(compose.To));
         var keys = Math.Max(shift > 0 ? toRows : places, 1);
-        var (lastStarts, first, last) = (Narrow(keys + 1), Range(from, fromRows), Range(to, toRows));
+        var (lastStarts, first, last) = (Narrow(keys + 1), Range(from, fromRows, compose.IsFromSigned), Range(to, toRows, compose.IsToSigned));
         var lists = new List<int[]> { fromKeys, toKeys, lastStarts };
         var isSummed = compose.Writes.Length > 2;
 
@@ -1461,7 +1461,7 @@ partial class CpuRun
             if (meeting.Length == 1) fromRows = at;
             (meeting[part], longest[part]) = (sum, most);
         });
-        var firsts = (long)first.Most - first.Least + 1;
+        var firsts = first.Count;
         var names = firsts > Math.Max(Always, (long)Spread * fromRows) ? Named(numbers, fromRows, firsts) : null;
         if (names is not null) firsts = names.Length;
         var firstStarts = Narrow((int)firsts + 1);
@@ -1478,7 +1478,7 @@ partial class CpuRun
             fromAmounts = AmountsOf(compose.FromAmount, found, firstStarts[(int)firsts]);
         }
 
-        var all = new Composition(firstStarts, middles, lastStarts, ends, (int)firsts, keys, (long)last.Most - last.Least + 1, names, meeting.Sum(), longest.Max(), workers)
+        var all = new Composition(firstStarts, middles, lastStarts, ends, (int)firsts, keys, last.Count, names, meeting.Sum(), longest.Max(), workers)
         {
             Sums = isSummed ? new(fromAmounts, toAmounts, compose.Each, schedule.Columns[compose.Writes[2]] == 'w') : null,
         };
@@ -1544,12 +1544,15 @@ partial class CpuRun
             return list;
         }
 
-        (uint Least, uint Most) Range(int[] numbers, int rows)
+        // The least number, and how many there could be from there on. Counted from the least, numbers with a sign are in the order of those without one too.
+        (uint Least, long Count) Range(int[] numbers, int rows, bool isSigned)
         {
-            if (rows == 0) return (0, 0);
+            if (rows == 0) return (0, 1);
+            var flip = isSigned ? 1u << 31 : 0;
             var ranges = new (uint Least, uint Most)[workers.PartsOf(rows)];
-            workers.For(rows, (part, begin, end) => ranges[part] = Sorting.RangeOf(numbers.AsSpan(begin, end - begin)));
-            return (ranges.Min(r => r.Least), ranges.Max(r => r.Most));
+            workers.For(rows, (part, begin, end) => ranges[part] = Sorting.RangeOf(numbers.AsSpan(begin, end - begin), flip));
+            var least = ranges.Min(r => r.Least);
+            return (least ^ flip, (long)ranges.Max(r => r.Most) - least + 1);
         }
 
         void Number(int[] numbers, int[][] words, int rows) => workers.For(rows, (_, begin, end) =>
