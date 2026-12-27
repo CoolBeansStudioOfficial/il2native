@@ -1003,6 +1003,9 @@ static class GpuCommands
             var turns = 0u;
             for (var s = 0u; s < shift; s += 8u) { if (((at(7u) >> s) & 255u) != 0u) { turns++; } }
             let is_odd = (turns & 1u) != 0u;
+
+            // Nobody asks for the keys after the last pass, only for the order.
+            let is_last = shift == 24u || (at(7u) >> (shift + 8u)) == 0u;
             let bits = script[11];
             let turn = select(turns, 0u, bits == 30u);
             let one_tile = (2u * turn + 1u) << bits;
@@ -1123,7 +1126,7 @@ static class GpuCommands
                 if (place >= present) { break; }
                 let key = atomicLoad(&shared_[place]);
                 digits[i] = (key >> shift) & 255u;
-                heap[newKeysAt + goes[digits[i]] + place] = key;
+                if (!is_last) { heap[newKeysAt + goes[digits[i]] + place] = key; }
             }
             workgroupBarrier();
             for (var i = 0u; i < 16u; i++) {
