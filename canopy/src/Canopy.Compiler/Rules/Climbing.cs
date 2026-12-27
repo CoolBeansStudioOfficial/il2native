@@ -99,9 +99,10 @@ static class Tree
 
     /// <summary>
     /// How many words each row has for the climb. If one is enough it has the bits of the state of its children, then one that says whether there are
-    /// any, and above that how many are still to come. If the state takes more bits, it has a word of its own before that.
+    /// any, and above that how many are still to come. If the state takes more bits, it has a word of its own before that on CUDA. WebGPU cannot say that
+    /// what was written to one word is seen by those that see another, so there it is one word always, and a parent may have fewer children.
     /// </summary>
-    public static int CellsOf(Ref<Node> tree) => (tree.CodeBits ?? 0) > 3 ? 2 : 1;
+    public static int CellsOf(Ref<Node> tree, Target target) => target == Target.Cuda && (tree.CodeBits ?? 0) > 3 ? 2 : 1;
 
     // Picks rows, and lets each climb to the next.
     public const int PickFlags = 32, Pick = 33, PickPlaces = 34, Climb = 35;
@@ -409,7 +410,7 @@ public static class Climbing
 
     [Rule] static Facts<StateCodes> Codes(Table<ChildrenOf> all) => from one in all.Rows where IsAnyOrder(one) && OnlyRises(one) select new StateCodes(one.Tree, CodesOf(one));
 
-    internal static bool IsRisingCard(Ref<TreeAt> tree) => tree.In.Target == Target.Cuda && tree.Tree.Kind == NodeKind.SolveUp && tree.Tree.CanRise is not null;
+    internal static bool IsRisingCard(Ref<TreeAt> tree) => tree.In.Target != Target.Cpu && tree.Tree.Kind == NodeKind.SolveUp && tree.Tree.CanRise is not null;
 
     // Commands.
 
@@ -567,7 +568,7 @@ public static class Climbing
     static bool IsMap(int number) =>
         Tree.Role(number) is Tree.DownMaps or Tree.UpMaps or Tree.WaitMaps or Tree.WaitNextMaps || (Tree.Role(number) == Tree.FollowJoin && Tree.RoundsOf(number) is Tree.DownRounds or Tree.DownSlow);
 
-    static int ScaleOf(Ref<Node> tree, int number) => number == Tree.FreeBegin ? Tree.CellsOf(tree)
+    static int ScaleOf(Ref<Node> tree, Target target, int number) => number == Tree.FreeBegin ? Tree.CellsOf(tree, target)
         : IsMap(number) || (number == Tree.Climb && tree.Kind == NodeKind.SolveDown) ? tree.StatesOf ?? 1 : 1;
 
     /// <summary>What a command with a kernel is given after the rows that it goes over.</summary>
@@ -577,7 +578,7 @@ public static class Climbing
         var place = number - 2 - (one.Do == CommandKind.Apply ? 1 : 0);
         if (number == 0) return Hand.Kernel(FormOf(one.Do, one.Number), new Label(Parameter.ApplyKernel, Times.Of(tree.Tree.Number, one.Number), 0));
         if (number == 1) return Hand.Count(RowsOf(tree, one.Number));
-        if (place < 0) return Hand.Number(ScaleOf(tree.Tree, one.Number));
+        if (place < 0) return Hand.Number(ScaleOf(tree.Tree, tree.In.Target, one.Number));
         if (place == 0) return Hand.ColumnsRead();
         if (place == 1) return Hand.CountsRead();
         return one.Do switch

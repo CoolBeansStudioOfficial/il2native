@@ -158,6 +158,7 @@ static class WgslCode
         Act.Word => OrderedWord(line),
         Act.HasBit => Write.Text("bit_at(") + Place(line) + Write.Text(", ") + Size(line) + Write.Text(", ") + Of(line, 0) + Write.Text(")"),
         Act.TakeOne => Write.Text("bitcast<i32>(atomicSub(&heap[") + Row(line, 0) + Write.Text("], 1u))"),
+        Act.Gain => Write.Text("bitcast<i32>(atomicAdd(&heap[") + Row(line, 0) + Write.Text("], ") + Word(line, 1) + Write.Text("))"),
         Act.IsSampled => Write.Text("is_sampled(") + Of(line, 0) + Write.Text(")"),
         Act.LoadArray => Of(line, 0) + Write.Text("[") + Of(line, 1) + Write.Text("]"),
         Act.Leb => (line.A == 1 ? Write.Text("leb_signed(") : Write.Text("leb_unsigned(")) + Of(line, 0) + Write.Text(")"),
@@ -381,6 +382,7 @@ static class WgslCode
         Act.Await => Write.Text("var ") + Write.Bytes(line.Result) + Write.Text(" = -1i; for (var i_ = 0u; i_ < 65536u && ") + Of(line, 0) + Write.Text(" >= 0i && ") + Write.Bytes(line.Result) + Write.Text(" < 0i; i_++) { ")
             + Write.Bytes(line.Result) + Write.Text(" = bitcast<i32>(") + Read(isShared) + Row(line, 0) + EndOfRead(isShared) + Write.Text("); }"),
         Act.Mark => StoreAt(isShared) + Row(line, 0) + StoreValue(isShared) + Write.Text("1u") + EndOfStore(isShared),
+        Act.Unite => Write.Text("atomicOr(&heap[") + Row(line, 0) + Write.Text("], ") + Word(line, 1) + Write.Text(");"),
         Act.Lower => Write.Text("atomicMin(&heap[") + Row(line, 0) + Write.Text("], ") + Word(line, 1) + Write.Text(");"),
         Act.Raise => Write.Text("atomicMax(&heap[") + Row(line, 0) + Write.Text("], ") + Word(line, 1) + Write.Text(");"),
 

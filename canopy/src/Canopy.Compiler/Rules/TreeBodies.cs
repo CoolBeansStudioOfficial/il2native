@@ -550,7 +550,7 @@ static class TreeLines
 
     static Label CellsOf(Ref<TreeBody> t) => Tree.Column(t.Tree.Number, Tree.FreeBegin, 1);
 
-    static bool IsPacked(Ref<TreeBody> t) => Tree.CellsOf(t.Tree) == 1;
+    static bool IsPacked(Ref<TreeBody> t) => Tree.CellsOf(t.Tree, t.In.Target) == 1;
 
     /// <summary>How many bits the word with the children that are still to come has before the one that says whether there are any.</summary>
     static int BitsBefore(Ref<TreeBody> t) => IsPacked(t) ? t.Tree.CodeBits ?? 0 : 0;
@@ -558,9 +558,9 @@ static class TreeLines
     static int HasAny(Ref<TreeBody> t) => 1 << BitsBefore(t);
 
     /// <summary>The places of the state of a row's children, and of how many are still to come.</summary>
-    static SaidLine StateAt(Ref<TreeBody> t, int row) => Say.Entry(row, Tree.CellsOf(t.Tree), Zero);
+    static SaidLine StateAt(Ref<TreeBody> t, int row) => Say.Entry(row, Tree.CellsOf(t.Tree, t.In.Target), Zero);
 
-    static SaidLine ToComeAt(Ref<TreeBody> t, int row) => Say.Entry(row, Tree.CellsOf(t.Tree), Say.Number(Tree.CellsOf(t.Tree) - 1));
+    static SaidLine ToComeAt(Ref<TreeBody> t, int row) => Say.Entry(row, Tree.CellsOf(t.Tree, t.In.Target), Say.Number(Tree.CellsOf(t.Tree, t.In.Target) - 1));
 
     static SaidLine ToCome(Ref<TreeBody> t, int word) => Say.Op(BinaryKind.ShiftRightUnsigned, word, Say.Number(BitsBefore(t) + 1));
 
@@ -735,7 +735,7 @@ static class TreeLines
             44 => Say.End(),
             45 => Say.Not(22),
             46 => Say.When(45),
-            47 => Say.Set(Going, Zero),
+            47 => Say.Set(Going, 22),
             48 => Say.End(),
             49 => Say.End(),
             >= ClimbNumbers and < ClimbNumbers + CodeLines => Find(t, i - ClimbNumbers, ClimbNumbers, Mine, false),
@@ -778,7 +778,7 @@ static class TreeLines
         };
     }
 
-    static SaidLine GiveUp(Ref<TreeBody> t, int i) => t.Tree.CanRise is not null && t.In.Target == Target.Cuda ? GiveRisen(t, i) : i switch
+    static SaidLine GiveUp(Ref<TreeBody> t, int i) => t.Tree.CanRise is not null && !IsCpu(t) ? GiveRisen(t, i) : i switch
     {
         < BeginLines => Begin(i, 0),
         2 => Say.Get(Put(t, Tree.Child), Here),
