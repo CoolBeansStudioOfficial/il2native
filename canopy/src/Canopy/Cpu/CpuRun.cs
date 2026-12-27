@@ -1061,8 +1061,10 @@ partial class CpuRun
         }
 
         // What a part makes before the state is known whatever came before it, and what it makes from there on. Without totals nothing of
-        // the second depends on the parts before, so it is made as soon as the state is known, and no row is gone over twice from there on.
-        var made = new CpuRows[2 * parts];
+        // the second depends on the parts before, so it is made as soon as the state is known, and no row is gone over twice from there on. Where nothing
+        // is carried there is only the first.
+        var halves = along.Measure >= 0 || along.Class >= 0 ? 2 : 1;
+        var made = new CpuRows[halves * parts];
         var known = new int[parts];
         for (var part = 0; part < parts; part++) known[part] = Workers.FirstOf(part + 1, parts, rows);
         CpuRows Some(long[] carried, bool isEmpty = false) => new("")
@@ -1073,7 +1075,10 @@ partial class CpuRun
             Written = [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())],
         };
         // Rows that are only added up keep a few of each key in a small table, as those of Produce do.
-        var seen = along.Results.Select(r => r.Folds != 0 && workers.Count > 1 && parts > 1 ? new SeenTogether(rows, workers) : null).ToArray();
+        var seen = new SeenTogether?[along.Results.Length];
+        if (workers.Count > 1 && parts > 1)
+            for (var i = 0; i < seen.Length; i++)
+                if (along.Results[i].Folds != 0) seen[i] = new(rows, workers);
         CpuRows Room(AlongResult result, int i, bool isEmpty)
         {
             var room = isEmpty ? 0 : arrays.RoomFor(kernel, i, rows) / parts;
@@ -1094,8 +1099,8 @@ partial class CpuRun
             });
         dividing.For(rows, (part, from, to) =>
         {
-            Go(from, known[part], made[2 * part] = Some(starts[part] ?? []));
-            made[2 * part + 1] ??= Some([], true);
+            Go(from, known[part], made[halves * part] = Some(starts[part] ?? []));
+            if (halves > 1) made[2 * part + 1] ??= Some([], true);
         });
         for (var i = 0; i < along.Results.Length; i++)
         {
@@ -1103,8 +1108,10 @@ partial class CpuRun
             if (result.Every >= 0) continue;
             if (result.Bytes < 0)
             {
-                arrays.Learn(kernel, i, rows, made.Sum(m => (long)m.Results[at].Count));
-                CpuRows[] given = [.. made.Select(m => m.Results[at])];
+                var given = new CpuRows[made.Length];
+                var all = 0L;
+                for (var m = 0; m < made.Length; m++) all += (given[m] = made[m].Results[at]).Count;
+                arrays.Learn(kernel, i, rows, all);
                 if (result.Folds != 0)
                 {
                     given = CpuRows.Together(given, workers);
