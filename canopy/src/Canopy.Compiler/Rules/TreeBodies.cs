@@ -407,9 +407,8 @@ static class TreeLines
     /// <summary>
     /// Goes along a way of so many links that begins at a row, from its upper end down, and gives each row its state. It stops above that row.
     /// </summary>
-    static SaidLine Fill(Ref<TreeBody> t, int i, int at, int row, int length, int above)
+    static SaidLine Fill(Ref<TreeBody> t, int i, int at, int row, int length, int above, Label known)
     {
-        var known = Tree.Down(t.Tree.Number);
         var state = at + 1;
         var path = at + 2;
         var left = at + 3;
@@ -472,46 +471,50 @@ static class TreeLines
     const int FillLines = 46;
 
     static SaidLine DownWays(Ref<TreeBody> t, int i) =>
-        i < WayLines ? Way(t, i, Tree.Down(t.Tree.Number)) : i < WayLines + FillLines ? Fill(t, i - WayLines, WayLines, WayRow, WayLength, WayAbove) : Say.Nothing();
+        i < WayLines ? Way(t, i, Tree.Down(t.Tree.Number)) : i < WayLines + FillLines ? Fill(t, i - WayLines, WayLines, WayRow, WayLength, WayAbove, Tree.Down(t.Tree.Number)) : Say.Nothing();
 
-    // Each row that is still open solves those from it up to the first that is solved.
-    static SaidLine DownRows(Ref<TreeBody> t, int i)
+    /// <summary>Each row that is still open solves those from it up to the first that is solved.</summary>
+    /// <param name="at">Where the lines begin.</param>
+    /// <param name="known">The states after rows, less than 0 where there is none yet.</param>
+    static SaidLine DownRows(Ref<TreeBody> t, int i, int at, Label known)
     {
-        const int Above = 4, Length = 5, Filled = 27, Own = Filled + FillLines;
-        var known = Tree.Down(t.Tree.Number);
+        const int FillFrom = 27, OwnFrom = FillFrom + FillLines;
+        var above = at + 4;
+        var length = at + 5;
+        var own = at + OwnFrom;
         return i switch
         {
             0 => Say.See(known, Here),
-            1 => Say.Less(0, Zero),
-            2 => Say.Require(1),
+            1 => Say.Less(at, Zero),
+            2 => Say.Require(at + 1),
             3 => Say.Get(Link(t), Here),
-            Above => Say.Vary(3),
-            Length => Say.Vary(Zero),
+            4 => Say.Vary(at + 3),
+            5 => Say.Vary(Zero),
             6 => Say.Loop(),
-            7 => Say.Look(Above),
-            8 => Say.IsRow(7),
-            9 => Say.Look(Length),
-            10 => Say.Less(9, Say.Number(Furthest)),
-            11 => Say.SeeOrNothing(known, 7),
-            12 => Say.Less(11, Zero),
-            13 => Say.And(10, 12),
-            14 => Say.And(8, 13),
-            15 => Say.While(14),
-            16 => Say.Get(Link(t), 7),
-            17 => Say.Set(Above, 16),
-            18 => Say.Add(9, One),
-            19 => Say.Set(Length, 18),
+            7 => Say.Look(above),
+            8 => Say.IsRow(at + 7),
+            9 => Say.Look(length),
+            10 => Say.Less(at + 9, Say.Number(Furthest)),
+            11 => Say.SeeOrNothing(known, at + 7),
+            12 => Say.Less(at + 11, Zero),
+            13 => Say.And(at + 10, at + 12),
+            14 => Say.And(at + 8, at + 13),
+            15 => Say.While(at + 14),
+            16 => Say.Get(Link(t), at + 7),
+            17 => Say.Set(above, at + 16),
+            18 => Say.Add(at + 9, One),
+            19 => Say.Set(length, at + 18),
             20 => Say.End(),
-            21 => Say.Look(Above),
-            22 => Say.IsRow(21),
-            23 => Say.Look(Length),
-            24 => Say.Less(23, Say.Number(Furthest)),
-            25 => Say.And(22, 24),
-            26 => Say.Require(25),
-            < Own => Fill(t, i - Filled, Filled, Here, 23, 21),
-            Own => Say.Look(Filled + 1),
-            < Own + 1 + NextLines => Next(i - Own - 1, Own + 1, Here, Own),
-            Own + 1 + NextLines => Say.Put(known, Own + NextLines, Here),
+            21 => Say.Look(above),
+            22 => Say.IsRow(at + 21),
+            23 => Say.Look(length),
+            24 => Say.Less(at + 23, Say.Number(Furthest)),
+            25 => Say.And(at + 22, at + 24),
+            26 => Say.Require(at + 25),
+            < OwnFrom => Fill(t, i - FillFrom, at + FillFrom, Here, at + 23, at + 21, known),
+            OwnFrom => Say.Look(at + FillFrom + 1),
+            < OwnFrom + 1 + NextLines => Next(i - OwnFrom - 1, own + 1, Here, own),
+            OwnFrom + 1 + NextLines => Say.Put(known, own + NextLines, Here),
             _ => Say.Nothing(),
         };
     }
@@ -530,19 +533,62 @@ static class TreeLines
         0 => Say.Get(Made(t, Tree.Ends, 1), Here), 1 => Say.Put(Value(t, 0), 0, Here), 2 => Say.Get(Made(t, Tree.Ends, 2), Here), 3 => Say.Put(Value(t, 1), 2, Here), _ => Say.Nothing(),
     };
 
-    static SaidLine GiveDown(Ref<TreeBody> t, int i) => i switch
+    /// <summary>What a row gets from the states after rows in one of two columns: that of a climb that has solved all, or that of the rounds, which have run otherwise.</summary>
+    static SaidLine GiveDown(Ref<TreeBody> t, int i)
     {
-        < BeginLines => Begin(i, 0),
-        2 => Say.Get(Link(t), Here),
-        3 => Say.IsRow(2),
-        4 => Say.GetOrNothing(Tree.Down(t.Tree.Number), 2),
-        5 => Say.If(3, 4, 1),
-        6 => Say.StateOf(5, Start),
-        7 => PutValue(t, 0, 6),
-        8 => Say.Get(Tree.Down(t.Tree.Number), Here),
-        9 => Say.StateOf(8, Start),
-        10 => PutValue(t, 1, 9),
-        _ => Say.Nothing(),
+        const int Lines = 9, Rest = 6 + Lines;
+        return i switch
+        {
+            < BeginLines => Begin(i, 0),
+            2 => Say.Get(Link(t), Here),
+            3 => Say.IsRow(2),
+            4 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeLeft)),
+            5 => Say.AreSame(4, Zero),
+            < Rest => GiveFrom(t, i - 6, 6, 5, CellsOf(t)),
+            Rest => Say.Not(5),
+            < Rest + 1 + Lines => GiveFrom(t, i - Rest - 1, Rest + 1, Rest, Tree.Down(t.Tree.Number)),
+            _ => Say.Nothing(),
+        };
+    }
+
+    static SaidLine GiveFrom(Ref<TreeBody> t, int i, int at, int condition, Label known) => i switch
+    {
+        0 => Say.When(condition),
+        1 => Say.GetOrNothing(known, 2),
+        2 => Say.If(3, at + 1, 1),
+        3 => Say.StateOf(at + 2, Start),
+        4 => PutValue(t, 0, at + 3),
+        5 => Say.Get(known, Here),
+        6 => Say.StateOf(at + 5, Start),
+        7 => PutValue(t, 1, at + 6),
+        _ => Say.End(),
+    };
+
+    // The climb from the roots down on a card.
+
+    const int FallLines = 3 + 27 + FillLines + 2 + NextLines;
+
+    static SaidLine Fallen(Ref<TreeBody> t, int i) => t.Number switch
+    {
+        Tree.FreeBegin => i == 0 ? Say.Put(CellsOf(t), None, Here) : Say.Nothing(),
+        Tree.FreeDeep => FreeDeep(t, i),
+        Tree.FreeClimb => i switch
+        {
+            0 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeDeep)),
+            1 => Say.AreSame(0, Zero),
+            2 => Say.Require(1),
+            _ => DownRows(t, i - 3, 3, CellsOf(t)),
+        },
+        _ => i switch
+        {
+            0 => Say.Get(CellsOf(t), Here),
+            1 => Say.Less(0, Zero),
+            2 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeDeep)),
+            3 => Say.Differ(2, Zero),
+            4 => Say.Op(BinaryKind.Or, 1, 3),
+            5 => Say.Give(4),
+            _ => Say.Nothing(),
+        },
     };
 
     // The state of the last child has all children in it.
@@ -1353,6 +1399,7 @@ static class TreeLines
         : Counts(t.Number) ? Count(t, i)
         : t.Number >= Tree.Marks && t.Number < Tree.Give ? Marking(t, i)
         : t.Tree.Kind == NodeKind.SolveUp && t.Number is >= Tree.FreeBegin and <= Tree.FreeLeft ? Climbed(t, i)
+        : t.Tree.Kind == NodeKind.SolveDown && t.Number is >= Tree.FreeBegin and <= Tree.FreeLeft ? Fallen(t, i)
         : t.Tree.Kind == NodeKind.SolveUp && t.Number >= Tree.HasParent ? Upwards(t, i)
         : Tree.Role(t.Number) switch
         {
@@ -1370,7 +1417,7 @@ static class TreeLines
             Tree.FollowJoin => FollowJoin(t, i),
             Tree.DownSome => DownSome(t, i),
             Tree.DownWays => DownWays(t, i),
-            Tree.DownRows => DownRows(t, i),
+            Tree.DownRows => DownRows(t, i, 0, Tree.Down(t.Tree.Number)),
             Tree.DownMaps => Maps(t, i),
             Tree.DownUpdate => DownUpdate(t, i),
             Tree.Give => t.Tree.Kind == NodeKind.Follow ? GiveEnds(t, i) : GiveDown(t, i),

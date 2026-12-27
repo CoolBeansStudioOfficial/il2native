@@ -89,9 +89,9 @@ static class Tree
     // What one core does with each chain, and the rows that it leaves.
     public const int Once = 10, NoLoop = 11, Left = 12;
 
-    // On a card, a tree whose children may come in any order and whose states only rise is climbed first. A walk from some rows says whether
-    // all of it is near the roots. A climb that solves every row also says that no rows link in a circle. What it leaves open, the way below
-    // solves whole, and looks for circles.
+    // On a card, a tree whose children may come in any order and whose states only rise is climbed first, and so is one from the roots down. A walk
+    // from some rows says whether all of it is near the roots. A climb that solves every row also says that no rows link in a circle. What it leaves
+    // open, the way below solves whole, and looks for circles.
     public const int FreeWalkers = 15, FreeBegin = 16, FreeDeep = 17, FreeKids = 18, FreeClimb = 19, FreeLeft = 20, FreeRest = 21;
 
     /// <summary>One row of how many walks up to see how far the roots are, how far they may be, and how far a climb goes.</summary>
@@ -414,6 +414,14 @@ public static class Climbing
 
     // Commands.
 
+    /// <summary>
+    /// Whether a card solves a tree from its roots by letting each row climb to the first one that is solved. Rows are done nearly in their order, and
+    /// most are after the one that they link to, so that is near.
+    /// </summary>
+    internal static bool IsFallingCard(Ref<TreeAt> tree) => tree.In.Target != Target.Cpu && tree.Tree.Kind == NodeKind.SolveDown;
+
+    static bool IsClimbedFirst(Ref<TreeAt> tree) => IsRisingCard(tree) || IsFallingCard(tree);
+
     static bool IsCpu(Ref<TreeAt> tree) => tree.In.Target == Target.Cpu;
 
     /// <summary>Whether several threads divide chains.</summary>
@@ -429,7 +437,7 @@ public static class Climbing
     {
         var kind = tree.Tree.Kind;
         var isWanted = tree.Tree.NeedsValue.Contains(0) || tree.Tree.NeedsValue.Contains(1);
-        if (number is >= Tree.FreeWalkers and <= Tree.FreeRest) return IsRisingCard(tree);
+        if (number is >= Tree.FreeWalkers and <= Tree.FreeRest) return IsRisingCard(tree) || (IsFallingCard(tree) && number != Tree.FreeKids);
         if (kind == NodeKind.SolveSequence)
             return number is Tree.Ranges or Tree.Members || (number == Tree.HandedOn && tree.Tree.PassesAny)
                 || (isWanted && (number is Tree.Link or Tree.DownMaps or Tree.Give || Tree.RoundsOf(number) == Tree.DownSlow));
@@ -525,7 +533,7 @@ public static class Climbing
         if (rounds >= 0)
             return rounds is Tree.FarRounds or Tree.DownRounds ? Tree.Kept(n, Tree.Pick) : rounds == Tree.EndsRounds ? Tree.Some(n, Tree.EndsRest) : rounds == Tree.DownSlow ? Tree.Some(n, Tree.DownRest)
                 : rounds == Tree.UpRounds ? Tree.AllRows(n) : Tree.Some(n, Tree.UpSlowRest);
-        if (IsRisingCard(tree) && number is >= Tree.FreeWalkers and <= Tree.FreeRest)
+        if (IsClimbedFirst(tree) && number is >= Tree.FreeWalkers and <= Tree.FreeRest)
             return number == Tree.FreeDeep ? new Label(Parameter.QuotientResult, Times.Of(n, Tree.FreeWalkers), 0) : RowsOfTree(tree.Tree);
 
         return Tree.Role(number) switch
@@ -549,7 +557,7 @@ public static class Climbing
     }
 
     /// <summary>The rows that are left after a climb: all or none where there is one.</summary>
-    static Label Open(Ref<TreeAt> tree) => IsRisingCard(tree) ? Tree.Some(tree.Tree.Number, Tree.FreeRest) : Divided(tree);
+    static Label Open(Ref<TreeAt> tree) => IsClimbedFirst(tree) ? Tree.Some(tree.Tree.Number, Tree.FreeRest) : Divided(tree);
 
     // Arguments that are one thing.
 
