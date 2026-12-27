@@ -23,7 +23,7 @@ sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow);
 /// </summary>
 sealed class GpuRecording
 {
-    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Lengthen, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part, Cut }
+    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Lengthen, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part, Cut, IsOdd }
 
     readonly Schedule schedule;
     readonly int alignment;
@@ -70,6 +70,7 @@ sealed class GpuRecording
     {
         this.bounds = bounds;
         (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits, this.parts) = (schedule, alignment, room, rounds, mostRounds, doublings, bounds.DigitsFrom, digits, parts);
+        if (!digits.IsSwept && digitsFrom > 0) digitsFrom = Math.Max(digitsFrom, DigitsFromInSeveralPasses);
         this.atOnceFrom = bounds.AtOnceFrom;
         this.sortsBucketsFrom = bounds.SortsBucketsFrom;
         this.kernels = kernels;
@@ -322,8 +323,14 @@ sealed class GpuRecording
         finished.Add(second);
     }
 
-    /// <summary>Below so many doublings merging takes so few passes that it is faster than going by digits.</summary>
-    public const int UsualDigitsFrom = 20;
+    /// <summary>
+    /// Below so many doublings merging takes so few passes that it is faster than going by digits: on cards of their own from 131,072 rows on (RTX 4070
+    /// SUPER, 150,001 rows in 0.161 ms and not 0.176), on chips in the processor from 65,536 on (AMD 1.46 and not 1.73, Intel level at 100,003).
+    /// </summary>
+    public const int UsualDigitsFrom = 18, UsualDigitsFromInProcessor = 17;
+
+    /// <summary>The same where a digit is not sorted by in one sweep.</summary>
+    const int DigitsFromInSeveralPasses = 20;
 
     /// <param name="areSlots">Whether the words are places in the state already, and not columns.</param>
     IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order, bool areSlots = false)
@@ -363,18 +370,21 @@ sealed class GpuRecording
         Run(GpuCommands.SortRuns, few, [few, order, spare, .. list], group: GpuCommands.RowsInRun);
         Add(Step.If, some, one, many);
         Run(GpuCommands.SortSample, some, [many, ranges, digits.Bits, .. list], group: 1);
-        Run(GpuCommands.Fill, one, [one, difference, 0]);
 
         // Keys that are one column are read there by the first pass, which then also says where a row was.
         var isColumn = digits.IsSwept && words.Count == 1;
-        if (!isColumn) Run(GpuCommands.Number, many, [many, order]);
-        yield return default;
-        var (isWorth, looked) = (NewCount(), NewCount());
-        Add(Step.Hear, isWorth, ranges, known - 1);
-        Add(Step.If, looked, many, isWorth);
-        Run(GpuCommands.SortRange, looked, [looked, ranges, .. list], group: GpuCommands.RowsInRun);
-        yield return default;
+        if (!isColumn)
+        {
+            Run(GpuCommands.Fill, one, [one, difference, 0]);
+            Run(GpuCommands.Number, many, [many, order]);
+        }
+
+        Run(GpuCommands.SortRange, many, [many, ranges, .. list], group: 4096);
         var (isSorted, active, blocks, values) = (NewCount(), NewCount(), NewCount(), 1 << digits.Bits);
+        var (keys, nextKeys, counts_) = (NewSlot(), NewSlot(), NewSlot());
+        if (digits.IsSwept) Place(counts_, one, 4 * values);
+        if (isColumn) CountDigits(many, many);
+        yield return default;
         Add(Step.Hear, isSorted, ranges, known - 3);
         Add(Step.IfNot, active, many, isSorted);
         Add(Step.Divide, blocks, active, digits.Rows);
@@ -386,15 +396,12 @@ sealed class GpuRecording
             Run(GpuCommands.Number, staying, [staying, order]);
         }
 
-        var (keys, nextKeys, counts_) = (NewSlot(), NewSlot(), NewSlot());
         Place(keys, active);
         Place(nextKeys, active);
-        if (digits.IsSwept) Place(counts_, Rows(Schedule.One), 4 * values);
-        else Place(counts_, blocks, values);
+        if (!digits.IsSwept) Place(counts_, blocks, values);
         for (var part = 0; part < words.Count; part++)
         {
             var (differs, isMore, next) = (NewCount(), NewCount(), NewCount());
-            var spineWords = NewCount();
             if (!isColumn)
             {
                 Run(GpuCommands.SortKey, active, [active, order, keys, difference, part, ranges, .. list], group: GpuCommands.RowsInRun);
@@ -402,23 +409,21 @@ sealed class GpuRecording
                 Add(Step.Hear, differs, difference);
                 Add(Step.Hear, isMore, ranges, known - 2);
                 Add(Step.If, next, active, isMore);
+                if (digits.IsSwept) CountDigits(active, differs);
             }
+            else Add(Step.Hear, differs, difference);
 
             if (digits.IsSwept)
             {
-                // How many keys have each digit is the same however they are ordered, so it is counted once for all four passes.
-                var all = NewCount();
-                Add(Step.Scale, all, Rows(Schedule.One), 1024);
-                Run(GpuCommands.ClearSaid, all, [all]);
-                // Of keys made before, only the digits that differ are counted, since there is no pass over the others.
-                Run(GpuCommands.SweepCount, active, [active, isColumn ? words[0] : keys, differs, isColumn ? 1 : 0, ranges], group: digits.Rows);
-                Run(GpuCommands.SweepStarts, Rows(Schedule.One), [Rows(Schedule.One), counts_, difference, isColumn ? 1 : 0, active], group: 4);
-            }
-
-            if (isColumn)
-            {
+                Sweep(active, blocks, differs);
                 yield return default;
-                Add(Step.Hear, differs, difference);
+                var isOdd = NewCount();
+                Add(Step.IsOdd, isOdd, differs);
+                Add(Step.Exchange, keys, nextKeys, isOdd, -1);
+                Add(Step.Exchange, order, spare, isOdd, -1);
+                active = next;
+                Add(Step.Divide, blocks, active, digits.Rows);
+                continue;
             }
 
             for (var shift = 0; shift < 32; shift += digits.Bits)
@@ -426,20 +431,10 @@ sealed class GpuRecording
                 var (moved, places) = (NewCount(), NewCount());
                 Add(Step.Digit, moved, active, differs, shift, values - 1);
                 Add(Step.Divide, blocks, moved, digits.Rows);
-                if (digits.IsSwept)
-                {
-                    // A word for the ticket, and one for each digit of each tile.
-                    Add(Step.Scale, spineWords, blocks, values, 1);
-                    Run(GpuCommands.ClearSaid, spineWords, [spineWords]);
-                }
-                else
-                {
-                    Add(Step.Scale, places, blocks, values);
-                    Run(digits.Count, moved, [moved, keys, counts_, shift], group: digits.Rows);
-                    Total(counts_, 0, places, counts_, isWide: false, hasTotal: false);
-                }
-
-                Run(digits.Scatter, moved, [moved, keys, order, counts_, nextKeys, spare, shift, .. digits.IsSwept ? (int[])[differs, words[0], ranges, isColumn ? 1 : 0] : []], group: digits.Rows);
+                Add(Step.Scale, places, blocks, values);
+                Run(digits.Count, moved, [moved, keys, counts_, shift], group: digits.Rows);
+                Total(counts_, 0, places, counts_, isWide: false, hasTotal: false);
+                Run(digits.Scatter, moved, [moved, keys, order, counts_, nextKeys, spare, shift], group: digits.Rows);
                 yield return default;
                 Add(Step.Exchange, keys, nextKeys, differs, shift, values - 1);
                 Add(Step.Exchange, order, spare, differs, shift, values - 1);
@@ -449,6 +444,34 @@ sealed class GpuRecording
         }
 
         finished.AddRange([spare, ranges, difference, keys, nextKeys, counts_]);
+
+        // How many keys have each digit is the same however they are ordered, so it is counted once for all four passes. Of keys made before, only the
+        // digits that differ are counted, since there is no pass over the others.
+        void CountDigits(int rows, int differs)
+        {
+            var all = NewCount();
+            Add(Step.Scale, all, one, 4 * values);
+            Run(GpuCommands.ClearSaid, all, [all]);
+            Run(GpuCommands.SweepCount, rows, [rows, isColumn ? words[0] : keys, differs, isColumn ? 1 : 0, ranges], group: digits.Rows);
+            Run(GpuCommands.SweepStarts, one, [one, counts_, difference, isColumn ? 1 : 0, rows], group: values);
+        }
+
+        // All passes over a word at once: which digits differ is known, so each kernel knows where the one before it wrote. Places change hands after
+        // the last. Beyond so many rows a word has no room for the pass that it is of, so what is said is cleared before each.
+        void Sweep(int rows, int blocks, int differs)
+        {
+            var said = NewCount();
+            Add(Step.Scale, said, blocks, values, 4);
+            var isClearedOnce = room / 4 < 1L << bounds.SweptRowsInAPass;
+            for (var shift = 0; shift < 32; shift += digits.Bits)
+            {
+                var moved = NewCount();
+                Add(Step.Digit, moved, rows, differs, shift, values - 1);
+                if (shift == 0 || !isClearedOnce) Run(GpuCommands.ClearSaid, said, [said]);
+                Run(digits.Scatter, moved,
+                    [moved, keys, order, counts_, nextKeys, spare, shift, differs, words[0], ranges, isColumn ? 1 : 0, isClearedOnce ? 28 : 30], group: digits.Rows);
+            }
+        }
     }
 
     /// <summary>Whether the device has what <see cref="GpuCommands.KeepAtOnce"/> and its like need.</summary>
