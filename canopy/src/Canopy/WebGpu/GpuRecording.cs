@@ -81,26 +81,8 @@ sealed class GpuRecording
         // Sorting rows takes two words for each, and there is at least one word to sort by.
         while ((long)GpuCommands.RowsInRun << merges < room / 3) merges++;
 
-        var levels = Levels.Of(1L << doublings > bounds.HashRows ? Grouping.FoundIn(schedule.Commands) : schedule.Commands);
-        var liveness = new Liveness(schedule, capture, [.. levels.SelectMany(l => l)]);
-        var position = 0;
-        foreach (var level in levels)
-        {
-            var ended = Enumerable.Range(position, level.Count).SelectMany(liveness.LastUsedBy);
-            position += level.Count;
-            if (level is [Loop or Collapse or Advance])
-            {
-                if (level[0] is Loop loop) Record(loop);
-                else if (level[0] is Advance advance) Record(advance);
-                else Record((Collapse)level[0]);
-                finished.AddRange(ended.Select(Slot));
-                ReleaseFinished();
-            }
-            else
-            {
-                Record(level, ended);
-            }
-        }
+        var levels = Levels.Of(Skip.FoundIn(1L << doublings > bounds.HashRows ? Grouping.FoundIn(schedule.Commands) : schedule.Commands, schedule.Inputs.Select(t => t.Rows)));
+        Record(levels, new Liveness(schedule, capture, [.. levels.SelectMany(l => l)]));
 
         rule = -1;
         foreach (var table in schedule.Facts.Where(f => f.IsOutput || capture))
@@ -657,6 +639,65 @@ sealed class GpuRecording
         return groups;
     }
 
+    /// <summary>Records commands level by level.</summary>
+    void Record(IReadOnlyList<IReadOnlyList<Command>> levels, Liveness liveness)
+    {
+        var position = 0;
+        foreach (var level in levels)
+        {
+            IEnumerable<int> ended = [.. Enumerable.Range(position, level.Count).SelectMany(liveness.LastUsedBy)];
+            position += level.Count;
+            if (level is [Loop or Skip or Collapse or Advance])
+            {
+                if (level[0] is Loop loop) Record(loop);
+                else if (level[0] is Skip skip) ended = Record(skip, ended);
+                else if (level[0] is Advance advance) Record(advance);
+                else Record((Collapse)level[0]);
+                finished.AddRange(ended.Select(Slot));
+                ReleaseFinished();
+            }
+            else
+            {
+                Record(level, ended);
+            }
+
+            begun.UnionWith(level.SelectMany(Liveness.WrittenBy));
+        }
+    }
+
+    /// <summary>The columns that commands have written so far.</summary>
+    readonly HashSet<int> begun = [];
+
+    /// <summary>
+    /// Records commands that may all have nothing to do. A kernel without rows takes its turn on the card like any other, so if they had nothing to do in the run
+    /// before, only a look is recorded that this is so again: if it is not, the run needs them, like rounds that a loop lacks.
+    /// </summary>
+    /// <param name="ended">The columns that no later command needs.</param>
+    /// <returns>Those of them that may have a place.</returns>
+    IEnumerable<int> Record(Skip skip, IEnumerable<int> ended)
+    {
+        if (RoundsHere(1) > 0)
+        {
+            loopRounds.Add(new(Scaled(Rows(skip.Count), 1), 0));
+            var all = Levels.Of(skip.Body);
+            var own = ended.Intersect(Liveness.WrittenBy(skip)).Except(begun).ToHashSet();
+            Record(all, new Liveness(own, [.. all.SelectMany(l => l)]));
+            return ended.Where(c => !own.Contains(c));
+        }
+
+        // Its loops keep what is known of them.
+        loopRounds.Add(new(-1, 0));
+        foreach (var _ in skip.Body.OfType<Loop>().Where(IsCounted)) loopRounds.Add(new(-1, RoundsHere(0)));
+        foreach (var count in skip.Made) Add(Step.Subtract, Rows(count), Rows(Schedule.One), Rows(Schedule.One));
+        Add(Step.Break, Rows(skip.Count));
+        Add(Step.EndLoop, 1);
+        var unmade = Liveness.WrittenBy(skip).Except(begun).ToHashSet();
+        return ended.Where(c => !unmade.Contains(c));
+    }
+
+    /// <summary>Whether a run says how many rounds a loop took, because nobody knows it before.</summary>
+    static bool IsCounted(Loop loop) => loop.Limit == 0 || loop.Rounds == Rounds.DoublingsInInput;
+
     /// <summary>
     /// Records the kernels of one round, and submits them once for each round there may be. Every round uses the same
     /// places in the state, so all of them are the same kernels. After a round without work they do nothing.
@@ -670,7 +711,6 @@ sealed class GpuRecording
         var isDoubling = loop.Rounds == Rounds.DoublingsInInput;
         var enough = isDoubling ? Math.Min(loop.Limit, doublings) : loop.Limit;
         var count = loop.Limit == 0 ? RoundsHere(mostRounds) : isDoubling ? Math.Min(enough, RoundsHere(enough)) : enough;
-        var isCounted = loop.Limit == 0 || isDoubling;
 
         // A command that goes over its rows several times makes as many rounds of one.
         var times = loop.Body.Select(c => c is Push push ? push.Times : 1).DefaultIfEmpty(1).Max();
@@ -687,7 +727,7 @@ sealed class GpuRecording
         }
 
         rule = -1;
-        Repeat(first, count, isCounted ? times : 0, isCounted && (loop.Limit == 0 || count * times < enough));
+        Repeat(first, count, IsCounted(loop) ? times : 0, IsCounted(loop) && (loop.Limit == 0 || count * times < enough));
         finished.AddRange(hubs.Values.SelectMany(h => new[] { h.First, h.Second }));
         hubs.Clear();
         foreach (var column in loop.Own) Add(Step.Release, Slot(column));
@@ -697,10 +737,16 @@ sealed class GpuRecording
         ReleaseFinished();
     }
 
-    /// <summary>How many rounds each loop took whose number of rounds is not known from the start: where the state counts them, and how many one of them stands for.</summary>
-    public IReadOnlyList<(int Count, int Times)> LoopRounds => loopRounds;
+    /// <summary>How many rounds each loop took whose number of rounds is not known from the start, and whether what may have nothing to do had something.</summary>
+    public IReadOnlyList<RoundsTaken> LoopRounds => loopRounds;
 
-    readonly List<(int, int)> loopRounds = [];
+    readonly List<RoundsTaken> loopRounds = [];
+
+    /// <param name="Count">Where the state counts them, or -1 if they were not recorded.</param>
+    /// <param name="Times">
+    /// How many rounds one of them stands for, or zero for commands that only have nothing to do or something. Of what was not recorded, the number that was known.
+    /// </param>
+    public readonly record struct RoundsTaken(int Count, int Times);
 
     /// <summary>How many rounds are recorded of a loop without a limit of which nothing is known.</summary>
     public int MostRounds => mostRounds;
@@ -803,7 +849,7 @@ sealed class GpuRecording
         {
             var taken = NewCount();
             Add(Step.Add, taken, taken, Rows(Schedule.One));
-            loopRounds.Add((taken, times));
+            loopRounds.Add(new(taken, times));
         }
 
         Flush();
