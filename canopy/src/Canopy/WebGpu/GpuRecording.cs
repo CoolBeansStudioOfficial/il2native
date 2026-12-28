@@ -23,7 +23,7 @@ sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow, bool Is
 /// </summary>
 sealed class GpuRecording
 {
-    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Lengthen, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part, Cut, IsOdd }
+    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Lengthen, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part, Cut, IsOdd, PlaceForNow, IfShort, Fit }
 
     readonly Schedule schedule;
     readonly int alignment;
@@ -257,7 +257,7 @@ sealed class GpuRecording
         {
             var (step, slot) = ((Step)preparation[i], (int)preparation[i + 1]);
             if (step == Step.Release) placed.Remove(slot);
-            if (step is not (Step.Place or Step.PlaceIfAllowed or Step.Lengthen or Step.Double or Step.Adopt or Step.Renew or Step.Move)) continue;
+            if (step is not (Step.Place or Step.PlaceForNow or Step.Fit or Step.PlaceIfAllowed or Step.Lengthen or Step.Double or Step.Adopt or Step.Renew or Step.Move)) continue;
             placed.Add(slot);
             if (isInLoop) placedInLoop.Add(slot);
             mostPlaced = Math.Max(mostPlaced, placed.Count + placedInLoop.Count);
@@ -518,12 +518,19 @@ sealed class GpuRecording
     /// </summary>
     bool IsAtOnce => HasAtOnce && doublings >= atOnceFrom;
 
+    /// <summary>The row counts of pairs that nobody stores, because the one kernel that reads them finds them.</summary>
+    readonly HashSet<int> unstored = [];
+
+    /// <summary>What is kept of such pairs has room at first for as many rows as this part of the words of the heap.</summary>
+    const int PartForNow = 64;
+
     /// <summary>
     /// Whether the kernel that stores, of that number, has one after it that counts too, and the run takes that one. A kernel that is run in
     /// parts, so that a submission does not take long, is not one of them.
     /// </summary>
-    bool IsInOnePass(int storing) =>
-        IsAtOnce && parts == 1 && storing + 1 < kernels.Count && GpuCommands.NeedsSubgroups(kernels[storing + 1]);
+    /// <param name="rows">The row count that it goes over. Of pairs there may be many however small the inputs are, and in one pass nothing is stored for each.</param>
+    bool IsInOnePass(int storing, int rows) =>
+        (IsAtOnce || (HasAtOnce && unstored.Contains(rows))) && parts == 1 && storing + 1 < kernels.Count && GpuCommands.NeedsSubgroups(kernels[storing + 1]);
 
     /// <summary>Room for what the workgroups of a kernel that does it all in one pass say, zero at first. It is free to use after a pause.</summary>
     /// <param name="words">How many words say a total.</param>
@@ -1837,7 +1844,7 @@ sealed class GpuRecording
         switch (command)
         {
             // The kernel that only counts is left out where the next but one counts and stores.
-            case Apply counted when IsInOnePass(counted.Kernel + 1):
+            case Apply counted when IsInOnePass(counted.Kernel + 1, counted.Rows):
                 break;
 
             case Apply apply:
@@ -1875,6 +1882,7 @@ sealed class GpuRecording
             // The kernels that read the pairs find them in where each row's begin, so only that is kept.
             case Expand { Places: { } kept } expand:
                 PlaceColumn(kept, Rows(expand.Rows), more: 1);
+                unstored.Add(expand.Expanded);
                 foreach (var pause in Totals(Slot(expand.Count), Rows(expand.Rows), Slot(kept))) yield return pause;
                 yield return default;
                 Add(Step.Read, Rows(expand.Expanded), Slot(kept), Rows(expand.Rows));
@@ -2092,7 +2100,7 @@ sealed class GpuRecording
             }
 
             // The kernels that find each result in one pass come after those of the other way.
-            case Fold fold when IsInOnePass(fold.Kernel + 2) && fold.Results.All(r => r.Counted >= 0):
+            case Fold fold when IsInOnePass(fold.Kernel + 2, fold.Rows) && fold.Results.All(r => r.Counted >= 0):
             {
                 foreach (var (i, result) in fold.Results.Index())
                 {
@@ -2134,7 +2142,30 @@ sealed class GpuRecording
                 break;
             }
 
-            case Emplace emplace when IsInOnePass(emplace.Kernel) && !emplace.FindsSizes:
+            // There may be far more pairs than there is room for, if few of them are kept. So what is kept gets some of the room at first. Only if that was too little is
+            // it done again, when it is known how much is needed.
+            case Emplace emplace when IsInOnePass(emplace.Kernel, emplace.Rows) && !emplace.FindsSizes && unstored.Contains(emplace.Rows):
+            {
+                var (rows, made, again) = (Rows(emplace.Rows), Rows(emplace.Made), NewCount());
+                var said = Said(rows, 2);
+                foreach (var column in emplace.Writes) Add(Step.PlaceForNow, Slot(column), rows, WordsPerRow(column), PartForNow);
+                Run(GpuCommands.ClearSaid, said.Words, [said.Words]);
+                Run(null, rows, [said.Total], emplace.Kernel + 1, group: GpuCommands.RowsAtOnce, isSaying: true);
+                yield return default;
+                Add(Step.Read, made, said.Total, Rows(Schedule.One));
+                Add(Step.Subtract, again, Rows(Schedule.One), Rows(Schedule.One));
+                foreach (var column in emplace.Writes) Add(Step.IfShort, again, made, WordsPerRow(column), Slot(column), rows);
+                foreach (var column in emplace.Writes) Add(Step.Fit, Slot(column), made, WordsPerRow(column), again);
+                var words = NewCount();
+                Add(Step.If, words, said.Words, again);
+                Run(GpuCommands.ClearSaid, words, [said.Words]);
+                Run(null, again, [said.Total], emplace.Kernel + 1, group: GpuCommands.RowsAtOnce, isSaying: true);
+                yield return default;
+                finished.Add(said.Total);
+                break;
+            }
+
+            case Emplace emplace when IsInOnePass(emplace.Kernel, emplace.Rows) && !emplace.FindsSizes:
             {
                 // What is stored is not known before, so there is room for a row from each.
                 var rows = Rows(emplace.Rows);

@@ -139,6 +139,8 @@ static class GpuCommands
 
         // Whether what is placed now may be left out.
         var<private> can_fail: bool;
+        // Whether what is placed now has more room than anybody needs, so that it does not count as needed.
+        var<private> is_spare: bool;
         // Whether what is placed now is a column that grows. It goes where it has as much free again behind it, or else where it at least
         // leaves every column that grows as much free behind it as it has, or else to the end of what free there is.
         var<private> grows: bool;
@@ -203,7 +205,7 @@ static class GpuCommands
                 }
             }
             if (is_full && can_fail) { return; }
-            state[3] = max(state[3], used);
+            if (!is_spare) { state[3] = max(state[3], used); }
             if (is_full) {
                 state[0] = 1u;
                 state[6] = select(used, add(state[4], size), used <= state[4]);
@@ -388,6 +390,31 @@ static class GpuCommands
                         those |= those >> 2u;
                         those |= those >> 1u;
                         state[a] = countOneBits(those & 0x01010101u) & 1u;
+                    }
+                    // A place for rows of which nobody knows how many there will be: for all of so many, or for a part of the words of the heap if that is less. It
+                    // gets none if there is not so much.
+                    case 31u: {
+                        can_fail = true;
+                        is_spare = true;
+                        place(a, multiply(min(state[b], state[4] / d), c));
+                        can_fail = false;
+                        is_spare = false;
+                    }
+                    // Rows, if the column has fewer words than so many others need.
+                    case 32u: { if (multiply(state[b], c) > state[d + 1u]) { state[a] = state[e]; } }
+                    // A column that gets room for exactly so many rows. If its content is not made again, it had more and gives that back.
+                    case 33u: {
+                        let size = multiply(state[b], c);
+                        let had = state[a + 1u];
+                        if (state[d] != 0u || size == 0u) {
+                            release(a);
+                            place(a, size);
+                        } else if (size < had) {
+                            state[2] -= rounded(had) - rounded(size);
+                            PLACES[find(a) + 2u] = rounded(size);
+                            state[a + 1u] = size;
+                        }
+                        state[3] = max(state[3], state[2]);
                     }
                     // A place inside another one.
                     case 28u: { state[a] = state[b] + state[c] * d; }

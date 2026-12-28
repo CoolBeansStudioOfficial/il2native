@@ -232,20 +232,23 @@ static class WgslFrames
             if (member == 0u) { say(tile, through, 2u); }
             if ((tile + 1u) * 4096u >= rows && member == 0u) { heap[state[script[0]] + 1u] = through; }
             let first = ahead + place_ + ahead_in_group;
-            // Where each column begins is read once, not for every row.
-            §for kept§
-            let base§kept§ = §place column§;
+            // Where each column begins is read once, not for every row, and so is how many words it has: there may be room for fewer rows than there are.
+            §for delayed§
+            let base§delayed§ = §place column§;
+            let most§delayed§ = §size column§;
             §end§
             for (var j = 0u; j < own; j++) {
                 let to_ = first + j;
                 var from_ = j * {{words}}u;
-                §for kept§
+                §for delayed§
                 §if wide§
-                heap[base§kept§ + 2u * to_] = record[from_];
-                heap[base§kept§ + 2u * to_ + 1u] = record[from_ + 1u];
+                if (2u * to_ + 1u < most§delayed§) {
+                    heap[base§delayed§ + 2u * to_] = record[from_];
+                    heap[base§delayed§ + 2u * to_ + 1u] = record[from_ + 1u];
+                }
                 from_ += 2u;
                 §else§
-                heap[base§kept§ + to_] = record[from_];
+                if (to_ < most§delayed§) { heap[base§delayed§ + to_] = record[from_]; }
                 from_ += 1u;
                 §end§
                 §end§

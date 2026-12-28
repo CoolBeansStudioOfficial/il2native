@@ -653,6 +653,8 @@ public class JoinTests
         var host = program.GetType("Host")!;
         var input = host.GetMethod("Fill")!.Invoke(null, [rows])!;
         var expected = $"{host.GetMethod("Expected")!.Invoke(null, [])}";
-        Assert.All(Devices.Parallel.Where(d => rows <= 5_000 || d.Backend != Backend.WebGpu), device => Assert.Equal((device.Name, expected), (device.Name, (string)host.GetMethod("Run")!.Invoke(null, [input, device])!)));
+
+        // On WebGPU that needs subgroups, which all cards here have. Without them what each pair makes is counted first, in a word for each.
+        Assert.All(Devices.Parallel, device => Assert.Equal((device.Name, expected), (device.Name, (string)host.GetMethod("Run")!.Invoke(null, [input, device])!)));
     }
 }

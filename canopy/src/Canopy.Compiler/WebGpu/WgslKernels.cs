@@ -64,7 +64,7 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
         if (AddedOnePass)
         {
             var kept = recorder.Record(w => w.KeepWords(writes, body(w)));
-            Add(() => new(Role.Compact, rows) { Variant = words, Inner = [Fill.Body(kept), .. writes.Select(c => new Fill(Role.Kept, c) { Kind = RegisterOf(c) })] }, [kept]);
+            Add(() => new(Role.Compact, rows) { Variant = words, Inner = [Fill.Body(kept), .. writes.Select(c => new Fill(Role.Delayed, c) { Kind = RegisterOf(c) })] }, [kept]);
         }
 
         return (counting, storing);
@@ -168,7 +168,7 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
             }).ToList();
             if (all.Any(one => WordsOf(one.Columns) is not (> 0 and <= MostKeptWords))) return 0;
             foreach (var (kept, columns) in all)
-                Add(() => new(Role.Compact, rows) { Variant = WordsOf(columns), Inner = [Fill.Body(kept), .. columns.Select(c => new Fill(Role.Kept, c) { Kind = RegisterOf(c) })] }, [kept]);
+                Add(() => new(Role.Compact, rows) { Variant = WordsOf(columns), Inner = [Fill.Body(kept), .. columns.Select(c => new Fill(Role.Delayed, c) { Kind = RegisterOf(c) })] }, [kept]);
 
             return counted.Count;
         }
