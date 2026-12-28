@@ -290,7 +290,7 @@ partial class CpuRun
         else NewNarrow(column, rows);
     }
 
-    /// <summary>A new column of zeros. One of bytes is not used again by another run, and is zero when it is made.</summary>
+    /// <summary>A new column of zeros. One of bytes is zero when it is made.</summary>
     protected void NewCleared(int column, int rows)
     {
         if (schedule.Columns[column] != 's')
