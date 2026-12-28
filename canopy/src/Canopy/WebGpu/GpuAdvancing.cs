@@ -150,9 +150,10 @@ static class GpuAdvancing
                 state[script[4]] = logged;
 
                 // As many as four times the facts that there are, so that memory and rounds follow from the facts and not from how much memory a run was given, and at least so many
-                // that rounds are worth their while. Where even all that the host allows is short, as many as fit in that beside the facts. A run that has less asks for more.
+                // that rounds are worth their while. Where even all that the host allows is short, as many as fit in that beside the facts. A run that has less asks for more. If next to
+                // nothing fits beside them, the run is told that it lacks memory, which is better than rounds that get nothing done.
                 let free = allowed - min(allowed, WORDS_FOR_FACT * min(logged, 0x1000000u));
-                state[script[12]] = max(min(max(4u * logged, FOUND_AT_LEAST), free / WORDS_FOR_FOUND), 4096u);
+                state[script[12]] = max(min(max(4u * logged, FOUND_AT_LEAST), free / WORDS_FOR_FOUND), FOUND_AT_LEAST / 4u);
             }
         }
         """.Replace("BYTES_FOR_ROW", $"{BytesForRow}u").Replace("WORDS_FOR_FOUND", $"{WordsForFound}u").Replace("WORDS_FOR_FACT", $"{WordsForFact}u").Replace("FOUND_AT_LEAST", $"{FoundAtLeast}u").Replace("FIRST_SOURCE", "16u");
