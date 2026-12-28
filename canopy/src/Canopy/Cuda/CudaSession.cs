@@ -328,12 +328,15 @@ sealed unsafe class CudaSession : IDisposable
     /// <summary>How many chains with tiles may run beside one that sorts, and how many times as many statuses that one has.</summary>
     public const int ChainsAside = 4, MoreInFirst = 8;
 
+    /// <summary>For so many bytes of room, each chain has at least one status: one for 256 rows of 4 bytes.</summary>
+    public const int RoomOfStatus = 1024;
+
     /// <summary>
     /// How many statuses there are for so much room. A sort has the most tiles: 256 statuses for each of its own, of rows that have at least three
     /// columns of 4 bytes. Those of others have at least 256 rows, with one such column.
     /// </summary>
     static ulong TilesFor(ulong room) =>
-        Math.Max((room / 12 / CudaSorting.RowsInBlock * 256 + 4096 + MoreInFirst - 1) / MoreInFirst, room / 4 / 256 + 4096) * (MoreInFirst + ChainsAside);
+        Math.Max((room / 12 / CudaSorting.RowsInBlock * 256 + 4096 + MoreInFirst - 1) / MoreInFirst, room / RoomOfStatus + 4096) * (MoreInFirst + ChainsAside);
 
     /// <summary>
     /// Makes the graph of a program. The steps between two preparations are in chains that need nothing from each other. If the driver lets

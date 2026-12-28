@@ -1837,7 +1837,7 @@ sealed class CudaRecording
             case Fold fold:
             {
                 // Where rows are only counted, what they make waits in registers, and the more of that there is, the fewer rows a tile has. Each tile gets a block. The
-                // kernel says how many rows it takes, so if this is not that number, only time is lost.
+                // kernel says itself how many rows it takes, which must not be fewer than this.
                 int RowsOfTile()
                 {
                     var words = fold.Results.Sum(r => r.Columns.Sum(c => (SizeOf(c) + 3) / 4));
@@ -1871,7 +1871,11 @@ sealed class CudaRecording
                 // Only the last tile says how many there are, and without rows there is none.
                 if (counted.Count > 1)
                     foreach (var result in counted) Add(Step.Subtract, Rows(result.Rows), one, one);
-                RunChain(null, numbers, fold.Kernel, total: counted.Count == 1 ? Rows(counted[0].Rows) : 0, rows: Rows(fold.Rows), each: maps == 0 ? RowsOfTile() : fold.GroupRows);
+                var ofTile = maps == 0 ? RowsOfTile() : fold.GroupRows;
+
+                // Pairs of a join are stored nowhere, so there may be far more rows than the room suggests.
+                Add(Step.Tiles, Rows(fold.Rows), ofTile, maps == 0 ? Math.Max(1, fold.StartWords - 1) : 1);
+                RunChain(null, numbers, fold.Kernel, total: counted.Count == 1 ? Rows(counted[0].Rows) : 0, rows: Rows(fold.Rows), each: ofTile);
                 if (counted.Count == 1 || (counted.Count > 1 && isAmple)) yield return default;
                 else if (counted.Count > 1)
                 {
