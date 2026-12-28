@@ -381,8 +381,9 @@ sealed partial class GpuSession : IDisposable
 
         // Two or four words for each workgroup of a kernel that finds totals in one pass, and as many before them.
         // For the sort in one sweep a word for each of 256 digits of each tile of 4,096 rows, twice, since each pass clears it for the next. A row
-        // that is sorted takes four words of the heap at least.
-        Reserve(said, Math.Max(((size / 4 / GpuCommands.RowsAtOnce) + 2) * 16, (size / 128 + 1024) * 4), Storage);
+        // that is sorted takes four words of the heap at least. Pairs of a join take none, so where there are such there is room for as many as have numbers, which is 4 MB.
+        var ofPairs = recording.HasPairs ? ((1UL << 31) / GpuCommands.RowsAtOnce + 2) * 8 : 0;
+        Reserve(said, Math.Max(ofPairs, Math.Max(((size / 4 / GpuCommands.RowsAtOnce) + 2) * 16, (size / 128 + 1024) * 4)), Storage);
         Reserve(state, (ulong)initial.Length * 4, Storage | CopySource | CopyTarget);
         Reserve(arguments, (ulong)recording.Works * 12, Storage | Indirect);
         Reserve(result, (ulong)results * 4, Storage | CopySource);
