@@ -34,6 +34,12 @@ static class CudaSorting
     /// </summary>
     public static int KeysAreThere(int words) => 3 + 6 * words;
 
+    /// <summary>The number that says what the least of a word is.</summary>
+    public static int LeastOf(int word) => 3 + 2 * word;
+
+    /// <summary>In place of whether anybody reads the keys: they are read, and are only in the order of their highest bits.</summary>
+    public const int OnlyRegions = 2;
+
     /// <summary>How many rows each thread reads at once where a phase does little else. Fewer blocks fit on the card than of a small kernel, and this keeps memory as busy.</summary>
     const int Together = 8;
 
@@ -99,7 +105,8 @@ static class CudaSorting
 
     /// <summary>
     /// Its part of an epoch, rows, order, other order, keys, other keys, how often each digit occurs, for two parts, then its numbers
-    /// in the state, how many words, whether anybody reads the keys in the end, words.
+    /// in the state, how many words, whether anybody reads the keys in the end, words. If that is <see cref="OnlyRegions"/>, there is one word, and rows are only
+    /// put together by its highest 8 bits. Then neither the order nor the keys have a place at first, and if the rows are in order already, nothing is written.
     /// </summary>
     public static readonly string Sort = $$"""
         const uint WORDS = 10u;
@@ -346,10 +353,11 @@ static class CudaSorting
             if (taken_tile != 0u) { return; }
             var share = min(max(rows / (blocks * 4u), 2048u), 65536u) & 0xffffff00u;
             var shares_ = (rows + share - 1u) / share;
+            var regions = arg(9u) == {{OnlyRegions}}u;
             uint done = 0u;
             if (take(0u, 1u) != none) {
                 var knows = false;
-                if (count == 1u || (rows > 100000u && count <= 8u)) { knows = is_enough(rows); }
+                if (!regions && (count == 1u || (rows > 100000u && count <= 8u))) { knows = is_enough(rows); }
                 for (uint i = tid; i < count; i += 256u) {
                     state[range(i)] = knows ? 0ul : 0xfffffffful;
                     state[range(i) + 1u] = knows ? 0xfffffffful : 0ul;
@@ -382,13 +390,20 @@ static class CudaSorting
             var size = size_of_number();
             if (state[arg(7u) + 1u] == 0ul) {
                 var order = words(2u);
-                while (true) {
+                while (!regions) {
                     var taken = take(2u, shares_);
                     if (taken == none) { break; }
                     for (uint row = taken * share + tid; row < min(taken * share + share, rows); row += 256u) { order[row] = row; }
                 }
                 if (tid == 0u) { write(over, 1u); }
                 return;
+            }
+
+            // Of what the digits are taken from, the lowest bits are left out if only the highest matter.
+            uint lowest = 0u;
+            if (regions) {
+                lowest = max(size, 8u) - 8u;
+                size = min(size, 8u);
             }
 
             // Until something has moved, a row is where its number says. The keys of a single word are made just as fast as they are read.
@@ -413,7 +428,7 @@ static class CudaSorting
                         {{CudaLibrary.Each(Together, j => $$"""
                             if (row + {{256 * j}}u < stop) {
                                 if (!isMade) { keys[row + {{256 * j}}u] = k{{j}}; }
-                                atomicAdd(&counts[k{{j}} & 255u], 1u);
+                                atomicAdd(&counts[(k{{j}} >> lowest) & 255u], 1u);
                                 if (bits > 8u) { atomicAdd(&counts[256u + ((k{{j}} >> 8) & 255u)], 1u); }
                                 if (bits > 16u) { atomicAdd(&counts[512u + ((k{{j}} >> 16) & 255u)], 1u); }
                                 if (bits > 24u) { atomicAdd(&counts[768u + (k{{j}} >> 24)], 1u); }
@@ -457,7 +472,7 @@ static class CudaSorting
                     for (uint later = digit + 1u; later < 4u; later++) { if (state[differs(part, later)] != 0ul) { writes_keys = true; } }
                     var pass = part / 32u * 6u + 4u + digit;
                     var tiles_ = (rows + {{RowsInBlock - 1}}u) / {{RowsInBlock}}u;
-                    var shift = 8u * digit;
+                    var shift = 8u * digit + lowest;
                     if (tid == 0u) {
                         places[0] = isMade ? at(WORDS) : at(4u + moved);
                         places[1] = at(5u - moved);

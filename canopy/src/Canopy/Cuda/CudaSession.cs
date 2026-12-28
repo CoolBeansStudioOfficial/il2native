@@ -53,7 +53,7 @@ sealed unsafe class CudaSession : IDisposable
     readonly bool leavesOut;
     readonly Dictionary<string, (nint Function, int Threads)> commands = [];
     readonly Dictionary<ParallelProgram, (IReadOnlyList<(nint, int)> Kernels, IReadOnlyList<nint> Modules)> kernels = [];
-    readonly Dictionary<(ParallelProgram Program, bool Capture, bool IsLarge, bool IsAmple, CudaBounds Bounds), Prepared> programs = [];
+    readonly Dictionary<(ParallelProgram Program, bool Capture, bool IsLarge, bool IsAmple, bool IsFar, CudaBounds Bounds), Prepared> programs = [];
 
     readonly IReadOnlyList<nint> own;
     readonly CudaChecks? checks;
@@ -286,17 +286,18 @@ sealed unsafe class CudaSession : IDisposable
 
     /// <param name="isLarge">Whether there are so many rows that its graph has more ways to group them. Few would wait for the kernels of those.</param>
     /// <param name="isAmple">Whether all counted results have room for as many rows as they could have.</param>
-    Prepared Prepare(ParallelProgram program, bool capture, bool isLarge, bool isAmple, CudaBounds bounds)
+    /// <param name="isFar">Whether there may be so many rows that places in any order are written by regions.</param>
+    Prepared Prepare(ParallelProgram program, bool capture, bool isLarge, bool isAmple, bool isFar, CudaBounds bounds)
     {
         uses++;
-        if (programs.TryGetValue((program, capture, isLarge, isAmple, bounds), out var known))
+        if (programs.TryGetValue((program, capture, isLarge, isAmple, isFar, bounds), out var known))
         {
             known.LastUse = uses;
             return known;
         }
 
         var started = Stopwatch.GetTimestamp();
-        var recording = new CudaRecording(program.CudaSchedule, capture, isLarge, isAmple, bounds);
+        var recording = new CudaRecording(program.CudaSchedule, capture, isLarge, isAmple, isFar, bounds);
         var steps = CountOf(recording.Nodes);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Steps) + steps > MostSteps)
         {
@@ -318,7 +319,7 @@ sealed unsafe class CudaSession : IDisposable
         Write<uint>(script, recording.Script);
         Check(Driver.Allocate(&nodes, (nuint)(recording.NodesLeftOut + 1) * Prepared.NumbersOfNode * 8));
         Preparing += Stopwatch.GetElapsedTime(started);
-        return programs[(program, capture, isLarge, isAmple, bounds)] = new(recording, steps, script, nodes) { LastUse = uses };
+        return programs[(program, capture, isLarge, isAmple, isFar, bounds)] = new(recording, steps, script, nodes) { LastUse = uses };
 
         static int CountOf(IReadOnlyList<CudaNode> nodes) => nodes.Sum(n => n is CudaLoop loop ? 1 + CountOf(loop.Body) : 1);
     }
@@ -493,7 +494,7 @@ sealed unsafe class CudaSession : IDisposable
             return wanted < room / (ulong)bounds.AmpleTimes && used + (ulong)bounds.AmpleTimes * wanted <= room;
         }
 
-        var prepared = Prepare(program, options.Capture, (options.InputSize ?? rows.DefaultIfEmpty(0).Max()) >= bounds.HashRows, IsAmple(), bounds);
+        var prepared = Prepare(program, options.Capture, (options.InputSize ?? rows.DefaultIfEmpty(0).Max()) >= bounds.HashRows, IsAmple(), (options.InputSize ?? rows.DefaultIfEmpty(0).Max()) > bounds.FarRows, bounds);
         var recording = prepared.Recording;
 
         var tiles = TilesFor(room);

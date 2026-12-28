@@ -685,6 +685,35 @@ public partial class CommandTests
             [[small, Enumerable.Range(0, size).ToArray(), moved, numbers]]);
     }
 
+    /// <summary>Places that are in order already, that all lie far from the first one, and that are all in one stretch but for one.</summary>
+    [Theory, MemberData(nameof(Sizes))]
+    public void Places_in_a_part(int size)
+    {
+        var random = new Random(size);
+        var bench = new Bench();
+        var shuffled = Enumerable.Range(size, size).ToArray();
+        random.Shuffle(shuffled);
+        var inOrder = Enumerable.Range(0, size).Select(i => 2 * i + 1).ToArray();
+        var apart = shuffled.Select((p, i) => i == size / 2 ? 0 : p).ToArray();
+        var words = Numbers(random, size, int.MinValue, int.MaxValue);
+        var large = words.Select(n => n * 5_000_000_019L).ToArray();
+        var (rows, table) = bench.Input(shuffled, inOrder, apart, words, large);
+        int far = bench.Column(), ordered = bench.Column('w'), one = bench.Column();
+        var both = bench.Count();
+        int first = bench.Column(), second = bench.Column();
+        bench.Output(both, first, second, far, ordered, one);
+        var (farThere, orderedThere, oneThere) = (Enumerable.Repeat(-1, 2 * size).ToArray(), new long[2 * size], Enumerable.Repeat(-1, 2 * size).ToArray());
+        for (var i = 0; i < size; i++) (farThere[shuffled[i]], orderedThere[inOrder[i]], oneThere[apart[i]]) = (words[i], large[i], i);
+        bench.Check(
+            [
+                new Concat([rows, rows], [[table[3], table[0]], [table[3], table[0]]], both, [first, second]),
+                new Scatter(table[0], table[3], rows, both, far, -1),
+                new Scatter(table[1], table[4], rows, both, ordered, 0),
+                new Scatter(table[2], Schedule.RowNumber, rows, both, one, -1),
+            ],
+            [[(int[])[.. words, .. words], (int[])[.. shuffled, .. shuffled], farThere, orderedThere, oneThere]]);
+    }
+
     /// <summary>Lists of rows, more of them than the caches hold too, by one core and by several, with most rows in one list or in lists of their own.</summary>
     [Theory, InlineData(10), InlineData(100_000), InlineData(3_000_000)]
     public void Puts_rows_into_lists(int size)
