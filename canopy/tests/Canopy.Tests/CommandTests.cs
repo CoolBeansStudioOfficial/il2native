@@ -68,12 +68,12 @@ public partial class CommandTests
             return result;
         }
 
-        public void Check(Command[] commands, Array[][] expected, byte[]? bytes = null, IEnumerable<Device>? devices = null, long? memory = null)
+        public void Check(Command[] commands, Array[][] expected, byte[]? bytes = null, IEnumerable<Device>? devices = null, long? memory = null, int again = 0)
         {
             var schedule = Schedule(commands);
             var program = new ParallelProgram(schedule, _ => { }, [], [], schedule, [], schedule);
             foreach (var device in devices ?? Devices.For(given.Tables.Select(t => t.Rows).Append(given.Bytes?.Length ?? 0).Max()))
-                CheckOn(device, program, expected, bytes, memory);
+                CheckOn(device, program, expected, bytes, memory, again);
         }
 
         /// <summary>What a device says to commands, whatever that is.</summary>
@@ -84,17 +84,22 @@ public partial class CommandTests
         }
 
         /// <summary>The same for a program that may have been run before, with an input of the same shape.</summary>
-        public void CheckOn(Device device, ParallelProgram program, Array[][] expected, byte[]? bytes = null, long? memory = null)
+        /// <param name="again">How many times it is run again with the options that the run before gives.</param>
+        public void CheckOn(Device device, ParallelProgram program, Array[][] expected, byte[]? bytes = null, long? memory = null, int again = 0)
         {
             var result = device.Run(program, given, new() { Memory = memory });
 
             // A run that lacked memory or rounds says so, and whoever asked for it runs it again.
             for (var i = 0; i < 8 && result.Status is RunStatus.NeedsMoreRoom or RunStatus.NeedsMoreRounds; i++) result = device.Run(program, given, result.Next ?? new() { Memory = memory });
-            Assert.True(result.Status == RunStatus.Done, $"{device.Name}: {result.Status} {result.Problem}");
-            for (var table = 0; table < expected.Length; table++)
-                for (var column = 0; column < expected[table].Length; column++)
-                    Same(expected[table][column], result.Facts[table]![column], $"{device.Name}, table {table}, column {column}");
-            if (bytes is not null) Same(bytes, result.Written["bytes"], device.Name);
+            for (var run = 0; run <= again; run++)
+            {
+                for (var i = 0; run > 0 && (i == 0 || (i < 8 && result.Status is RunStatus.NeedsMoreRoom or RunStatus.NeedsMoreRounds)); i++) result = device.Run(program, given, result.Next ?? new() { Memory = memory });
+                Assert.True(result.Status == RunStatus.Done, $"{device.Name}: {result.Status} {result.Problem}");
+                for (var table = 0; table < expected.Length; table++)
+                    for (var column = 0; column < expected[table].Length; column++)
+                        Same(expected[table][column], result.Facts[table]![column], $"{device.Name}, table {table}, column {column}, run {run}");
+                if (bytes is not null) Same(bytes, result.Written["bytes"], device.Name);
+            }
         }
 
         static void Same(Array expected, Array actual, string where)
@@ -766,34 +771,41 @@ public partial class CommandTests
 
     /// <summary>
     /// Several commands that each sort many rows on the way and may run at the same time: lists that are long, which are put in order by sorting all rows, and places in any order.
-    /// A card has room for what the tiles of one sort at a time say to each other.
+    /// A card has room for what the tiles of one sort at a time say to each other. The later runs have little more memory than they need, and so the least room for that.
     /// </summary>
-    [Fact]
+    [Theory]
+    [InlineData(2, 0)]
+    [InlineData(3, 0)]
+    [InlineData(1, 2)]
+    [InlineData(5, 2)]
     [Trait("Needs", "Cards")]
-    public void Several_that_sort_on_the_way_run_side_by_side()
+    public void Several_that_sort_on_the_way_run_side_by_side(int lists, int scattered)
     {
         const int Size = 5_000_000, Places = 1000;
         var random = new Random(5);
         var bench = new Bench();
-        int[][] keys = [.. Enumerable.Range(0, 5).Select(k => Numbers(random, Size, 0, Places).Select(n => n % 4 == 0 ? n : k).ToArray())];
+        int[][] keys = [.. Enumerable.Range(0, Math.Max(lists, scattered)).Select(k => Numbers(random, Size, 0, Places).Select(n => n % 4 == 0 ? n : k).ToArray())];
         var shuffled = Enumerable.Range(0, Size).ToArray();
         random.Shuffle(shuffled);
-        var (rows, table) = bench.Input([.. keys, shuffled]);
+        var (rows, table) = scattered > 0 ? bench.Input([.. keys, shuffled]) : bench.Input([.. keys]);
         var (places, _) = bench.Input(new int[Places]);
-        int[] starts = [.. keys.Select(_ => bench.Column())], members = [.. keys.Select(_ => bench.Column())];
-        int[] results = [bench.Column(), bench.Column()];
+        int[] starts = [.. Enumerable.Range(0, lists).Select(_ => bench.Column())], members = [.. Enumerable.Range(0, lists).Select(_ => bench.Column())];
+        int[] results = [.. Enumerable.Range(0, scattered).Select(_ => bench.Column())];
         bench.Output(rows, [.. members, .. results]);
-        var there = new int[2][];
-        for (var k = 0; k < 2; k++)
+        Array Scattered(int[] key)
         {
-            there[k] = new int[Size];
-            for (var i = 0; i < Size; i++) there[k][shuffled[i]] = keys[k][i];
+            var there = new int[Size];
+            for (var i = 0; i < Size; i++) there[shuffled[i]] = key[i];
+            return there;
         }
 
-        Array[] expected = [.. keys.Select(key => (Array)Enumerable.Range(0, Size).OrderBy(i => key[i]).ToArray()), .. there];
+        Array[] expected = [.. keys.Take(lists).Select(key => (Array)Enumerable.Range(0, Size).OrderBy(i => key[i]).ToArray()), .. keys.Take(scattered).Select(Scattered)];
         bench.Check(
-            [.. keys.Select((_, k) => new Gather(table[k], Schedule.RowNumber, rows, places, starts[k], members[k], true)), .. results.Select((r, k) => new Scatter(table[5], table[k], rows, rows, r, null, true))],
-            [expected], devices: Devices.Parallel.Where(d => d.Backend != Backend.Cpu), memory: 3L << 30);
+            [
+                .. members.Select((m, k) => new Gather(table[k], Schedule.RowNumber, rows, places, starts[k], m, true)),
+                .. results.Select((r, k) => new Scatter(table[^1], table[k], rows, rows, r, null, true)),
+            ],
+            [expected], devices: Devices.Parallel.Where(d => d.Backend != Backend.Cpu), memory: 3L << 30, again: 4);
     }
 
     /// <summary>Each round doubles how far the links lead. The last loop has nothing to do from the start.</summary>
