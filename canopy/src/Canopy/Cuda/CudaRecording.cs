@@ -1873,7 +1873,7 @@ sealed class CudaRecording
                     foreach (var result in counted) Add(Step.Subtract, Rows(result.Rows), one, one);
                 var ofTile = maps == 0 ? RowsOfTile() : fold.GroupRows;
 
-                // Pairs of a join are stored nowhere, so there may be far more rows than the room suggests.
+                // Rows that are stored nowhere, as pairs of a join that one kernel finds, may be far more than the room suggests.
                 Add(Step.Tiles, Rows(fold.Rows), ofTile, maps == 0 ? Math.Max(1, fold.StartWords - 1) : 1);
                 RunChain(null, numbers, fold.Kernel, total: counted.Count == 1 ? Rows(counted[0].Rows) : 0, rows: Rows(fold.Rows), each: ofTile);
                 if (counted.Count == 1 || (counted.Count > 1 && isAmple)) yield return default;
