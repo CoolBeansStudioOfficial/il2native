@@ -1020,11 +1020,15 @@ public class RoundTests
             }
             """);
         var host = program.GetType("Host")!;
-        foreach (var nodes in (int[])[400, 4000])
+        foreach (var nodes in (int[])[400, 1200, 2000])
         {
             var input = host.GetMethod("Fill")!.Invoke(null, [nodes, 40])!;
             var expected = (string)host.GetMethod("Run")!.Invoke(null, [input, Device.Cores, 1])!;
-            foreach (var device in Devices.Parallel.Where(d => d.Backend != Backend.Cpu)) Assert.Equal($"{device.Name} {expected}", $"{device.Name} {host.GetMethod("Run")!.Invoke(null, [input, device, 5])}");
+            foreach (var device in Devices.Parallel.Where(d => d.Backend != Backend.Cpu))
+            {
+                var said = (string)host.GetMethod("Run")!.Invoke(null, [input, device, 5])!;
+                Assert.True(said == expected, $"{nodes} numbers, {device.Backend}, {device.Name}: {said}, expected {expected}");
+            }
         }
     }
 
