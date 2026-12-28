@@ -470,7 +470,7 @@ sealed unsafe class CudaSession : IDisposable
         var tried = options.Tried;
         var room = Math.Min(allowed, tried.Lacks > 0
             ? Math.Max(AfterLack, 2 * (ulong)Math.Max(tried.Had, tried.Needed))
-            : options.StartingMemory is { } known ? Math.Max((ulong)LeastRoom, Math.Max(used, (ulong)known + (ulong)known / 4))
+            : options.StartingMemory is { } known ? Math.Max((ulong)LeastRoom, Math.Max(Math.Max(used, (ulong)tried.Enough), (ulong)known + (ulong)known / 4))
             : Math.Max((ulong)LeastRoom, (ulong)(used * FirstGuess)));
         if (tried.IsSearching)
         {
@@ -622,7 +622,7 @@ sealed unsafe class CudaSession : IDisposable
         var written = schedule.Rules.Where(r => r.Bytes >= 0).ToDictionary(r => r.Bytes);
         var total = 0UL;
         foreach (var o in recording.Outputs.Where(o => !o.IsNumbers)) total += (final[o.Rows] * (ulong)CudaRecording.SizeOf(schedule.Columns[o.Column]) + 7) / 8 * 8;
-        var next = options with { StartingMemory = most, Tried = new() { Answer = (long)Math.Max(total, 1) } };
+        var next = options with { StartingMemory = most, Tried = tried.Finishing((long)room, (long)total) };
         if (total > publishedSize)
             return new(RunStatus.NeedsMoreRoom, $"The answer takes {total} bytes, more than was kept ready to read it back.", (long)Math.Max((ulong)most, total), costs) { Computation = computation, Next = next };
         var at = 0UL;

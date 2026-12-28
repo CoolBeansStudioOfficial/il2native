@@ -957,6 +957,78 @@ public class RoundTests
     }
 
     /// <summary>
+    /// Three facts that grow from each other, as in the points-to rules of Graspan (Wang and others, ASPLOS 2017). Once a run has had enough memory, each later one
+    /// with its options has, though it is told how much the first had in use and not how its tables got there.
+    /// </summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void Runs_after_one_that_had_enough_memory_have_enough_too()
+    {
+        var program = Build.Load("""
+            [Table] public readonly partial record struct Assign(int A, int B);
+            [Table] public readonly partial record struct Deref(int A, int B);
+            [Fact(Combine.Any)] public readonly partial record struct Flow(int X, int Y);
+            [Fact(Combine.Any)] public readonly partial record struct Alias(int X, int Y);
+            [Fact(Combine.Any)] public readonly partial record struct Mem(int X, int Y);
+            [Repeat(BoundedBy = "the pairs of numbers there are")]
+            static class Points
+            {
+                [Rule] static Facts<Flow> Given(Table<Assign> all) => from a in all select new Flow(a.A, a.B);
+                [Rule] static Facts<Flow> First(Table<Assign> all) => from a in all select new Flow(a.A, a.A);
+                [Rule] static Facts<Flow> Second(Table<Assign> all) => from a in all select new Flow(a.B, a.B);
+                [Rule] static Facts<Mem> FirstM(Table<Assign> all) => from a in all select new Mem(a.A, a.A);
+                [Rule] static Facts<Mem> SecondM(Table<Assign> all) => from a in all select new Mem(a.B, a.B);
+                [Rule] static Facts<Flow> Through(Table<Flow> a, Table<Flow> b) => from f in a join g in b on f.Y equals g.X select new Flow(f.X, g.Y);
+                [Rule] static Facts<Flow> ByMemory(Table<Assign> all, Table<Mem> ms) => from a in all join m in ms on a.B equals m.X select new Flow(a.A, m.Y);
+                [Rule] static Facts<Mem> Same(Table<Deref> d, Table<Alias> v, Table<Deref> e) => from p in d join a in v on p.A equals a.X join q in e on a.Y equals q.A select new Mem(p.B, q.B);
+                [Rule] static Facts<Alias> Both(Table<Flow> a, Table<Flow> b) => from f in a join g in b on f.X equals g.X select new Alias(f.Y, g.Y);
+                [Rule] static Facts<Alias> Across(Table<Flow> a, Table<Mem> ms, Table<Flow> b) => from f in a join m in ms on f.X equals m.X join g in b on m.Y equals g.X select new Alias(f.Y, g.Y);
+            }
+            [Stage(Reads = [typeof(Assign), typeof(Deref)], Rules = [typeof(Points)])] public static class S;
+            [Pipeline(Inputs = [typeof(Assign), typeof(Deref)], Stages = [typeof(S)], Outputs = [typeof(Flow), typeof(Alias), typeof(Mem)])] public static partial class P;
+            public static class Host
+            {
+                public static P.Input Fill(int nodes, int size)
+                {
+                    var (input, random) = (new P.Input(), new System.Random(1));
+                    for (var i = 0; i < nodes; i++)
+                    {
+                        var first = i / size * size;
+                        if (i > first && random.Next(100) < 80) input.Assign.Add(new(i, random.Next(first, i)));
+                        if (random.Next(1000) < 8) input.Assign.Add(new(i, random.Next(nodes)));
+                        if (random.Next(100) < 60) input.Deref.Add(new(i, random.Next(first, System.Math.Min(first + size, nodes))));
+                    }
+
+                    return input;
+                }
+
+                public static string Run(P.Input input, Device device, int runs)
+                {
+                    var (options, said, tries) = (new RunOptions(), "", 0);
+                    for (var i = 0; i < runs;)
+                    {
+                        var result = P.Run(input, device, options);
+                        options = result.Next ?? options;
+                        if (result.Status != RunStatus.Done && (i > 0 || ++tries > 20)) return $"run {i} after one that was done: {result.Status} {result.Problem}";
+                        if (result.Status != RunStatus.Done) continue;
+                        said = $"{result.Output!.Flow.Count} {result.Output.Alias.Count} {result.Output.Mem.Count}";
+                        i++;
+                    }
+
+                    return said;
+                }
+            }
+            """);
+        var host = program.GetType("Host")!;
+        foreach (var nodes in (int[])[400, 4000])
+        {
+            var input = host.GetMethod("Fill")!.Invoke(null, [nodes, 40])!;
+            var expected = (string)host.GetMethod("Run")!.Invoke(null, [input, Device.Cores, 1])!;
+            foreach (var device in Devices.Parallel.Where(d => d.Backend != Backend.Cpu)) Assert.Equal($"{device.Name} {expected}", $"{device.Name} {host.GetMethod("Run")!.Invoke(null, [input, device, 5])}");
+        }
+    }
+
+    /// <summary>
     /// Every way leads through one place, so that a card finds more facts at the same moment than its first table has places. Threads that have claimed one
     /// wait for those of their group that look for one, and those have to find out by themselves that there is none. No closure is found as bits here.
     /// </summary>

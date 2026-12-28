@@ -194,7 +194,7 @@ sealed partial class GpuSession
         // for a moment. A second one in a row gets all that the host allows. A card that has refused is not asked for that much.
         var guess = tried.Lacks > 0
             ? tried.Lacks > 1 ? allowed : Math.Max(Margin * (tried.Needed / 4), tried.Refused == long.MaxValue ? AfterLack : LeastRoom)
-            : options.StartingMemory is { } known ? Math.Max(LeastRoom, Math.Max(words, (known + known / 4) / 4))
+            : options.StartingMemory is { } known ? Math.Max(LeastRoom, Math.Max(Math.Max(words, tried.Enough / 4), (known + known / 4) / 4))
             : Math.Max(LeastRoom, Math.Max(words, 1) * FirstGuess);
         if (WindowsOf(Math.Min(allowed, guess)) > 1 && !await SeesWindows()) allowed = Math.Min(allowed, 1L << windowBits);
         if (words > allowed) return NoRoom($"The input alone needs {words * 4} bytes.", words, words * 4, []);
@@ -285,7 +285,7 @@ sealed partial class GpuSession
             taken[i] = counter < 0 ? standsFor : standsFor == 0 ? (int)Math.Min(final[counter], 1) : Math.Min(RoundsAfter((int)final[counter] * standsFor), recording.MostRounds);
         }
 
-        var next = options with { StartingMemory = most * 4, Tried = new() { Answer = Math.Max(size * 4, 1), Rounds = tried.Rounds, Taken = taken } };
+        var next = options with { StartingMemory = most * 4, Tried = tried.Finishing(room * 4, size * 4) with { Rounds = tried.Rounds, Taken = taken } };
         if (final[GpuState.Published] == 0)
         {
             var isTooLong = size > (long)Math.Min(api.MaxBinding, api.MaxBufferSize / 2) / 4;

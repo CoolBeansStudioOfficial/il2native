@@ -24,6 +24,11 @@ sealed record Tried
 
     public int Refusals { get; init; }
 
+    /// <summary>
+    /// What a run had that finished after others had too little. Zero if none lacked any. The next one gets as much: with less, tables grow by other steps, and it may
+    /// need more than the one that finished had in use.
+    /// </summary>
+    public long Enough { get; init; }
 
     /// <summary>What the outputs of a run took that finished. Zero if none has.</summary>
     public long Answer { get; init; }
@@ -55,6 +60,10 @@ sealed record Tried
 
     /// <summary>After a run that had too little.</summary>
     public Tried Lacking(long had, long needed) => this with { Had = Math.Max(Had, had), Needed = Math.Max(Needed, needed), Lacks = Lacks + 1 };
+
+    /// <summary>After a run that had enough.</summary>
+    /// <param name="answer">What its outputs took.</param>
+    public Tried Finishing(long had, long answer) => new() { Answer = Math.Max(answer, 1), Enough = Lacks > 0 || had < Enough ? had : Enough };
 
     /// <summary>After a card that did not give what was asked for.</summary>
     public Tried Refusing(long asked) => this with { Refused = Math.Min(Refused, asked), Refusals = Refusals + 1 };
