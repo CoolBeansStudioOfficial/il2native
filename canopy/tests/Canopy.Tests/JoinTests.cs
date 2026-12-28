@@ -631,13 +631,30 @@ public class JoinTests
                 return met;
             }
 
+            /// <summary>Runs one after another, each with what the one before says of the next.</summary>
+            public static string Chain(P.Input first, P.Input second, P.Input third, P.Input fourth, Device device)
+            {
+                var options = new RunOptions { Memory = 1L << 30 };
+                return $"{Run(first, device, ref options)}, {Run(second, device, ref options)}, {Run(third, device, ref options)}, {Run(fourth, device, ref options)}";
+            }
+
             public static string Run(P.Input input, Device device)
             {
                 var options = new RunOptions { Memory = 1L << 30 };
+                return Run(input, device, ref options);
+            }
+
+            static string Run(P.Input input, Device device, ref RunOptions options)
+            {
                 for (var tries = 0; ; tries++)
                 {
                     var result = P.Run(input, device, options);
-                    if (result.Status == RunStatus.Done) return $"{result.Output!.Met.Count}";
+                    if (result.Status == RunStatus.Done)
+                    {
+                        options = result.Next ?? options;
+                        return $"{result.Output!.Met.Count}";
+                    }
+
                     if (tries > 9 || result.Next is null) return $"{result.Status} {result.Problem}";
                     options = result.Next;
                 }
@@ -662,6 +679,20 @@ public class JoinTests
             var said = (string)host.GetMethod("Run")!.Invoke(null, [input, device])!;
             Assert.True(said == expected || said.StartsWith("NeedsMoreRoom", StringComparison.Ordinal), $"{device.Name}: {said}, expected {expected}");
         }
+    }
+
+    /// <summary>A run records as few dispatches as the pairs of the one before needed. One with far more pairs says so before it begins with them, and the next one finds them all.</summary>
+    [Fact, Trait("Needs", "Cards")]
+    public void A_join_with_far_more_pairs_than_before_asks_for_another_run()
+    {
+        var program = Build.Load(ManyPairs);
+        var host = program.GetType("Host")!;
+        var few = host.GetMethod("Fill")!.Invoke(null, [300, 300])!;
+        var fewExpected = $"{host.GetMethod("Expected")!.Invoke(null, [])}";
+        var many = host.GetMethod("Fill")!.Invoke(null, [22_000, 22_000])!;
+        var manyExpected = $"{host.GetMethod("Expected")!.Invoke(null, [])}";
+        foreach (var device in Devices.Parallel.Where(d => d.Backend != Backend.Cpu))
+            Assert.Equal($"{device.Name}: {fewExpected}, {fewExpected}, {manyExpected}, {fewExpected}", $"{device.Name}: {host.GetMethod("Chain")!.Invoke(null, [few, few, many, few, device])}");
     }
 
     /// <summary>

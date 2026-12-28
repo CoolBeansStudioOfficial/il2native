@@ -23,7 +23,7 @@ sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow, bool Is
 /// </summary>
 sealed class GpuRecording
 {
-    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Lengthen, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part, Cut, IsOdd, PlaceForNow, IfShort, Fit, Batch }
+    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Lengthen, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part, Cut, IsOdd, PlaceForNow, IfShort, Fit, Batch, MustBeIdle, StopAll }
 
     readonly Schedule schedule;
     readonly int alignment;
@@ -66,11 +66,12 @@ sealed class GpuRecording
     /// <param name="bounds">From how many rows on it goes which way.</param>
     /// <param name="digits">What sorts by digits on this device.</param>
     /// <param name="doublings">How many rounds a loop needs that doubles a distance until it is as long as the longest input.</param>
-    public GpuRecording(Schedule schedule, IReadOnlyList<string> kernels, bool capture, int alignment, long room, IReadOnlyList<int> rounds, int mostRounds, int doublings, GpuBounds bounds, GpuCommands.Digits digits, int parts = 1)
+    public GpuRecording(Schedule schedule, IReadOnlyList<string> kernels, bool capture, int alignment, long room, IReadOnlyList<int> rounds, int mostRounds, int doublings, GpuBounds bounds, GpuCommands.Digits digits, int parts = 1, IReadOnlyCollection<int>? idle = null)
     {
         this.bounds = bounds;
         (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits, this.parts) = (schedule, alignment, room, rounds, mostRounds, doublings, bounds.DigitsFrom, digits, parts);
         if (!digits.IsSwept && digitsFrom > 0) digitsFrom = Math.Max(digitsFrom, DigitsFromInSeveralPasses);
+        this.idle = idle is null ? null : [.. idle];
         this.atOnceFrom = bounds.AtOnceFrom;
         this.sortsBucketsFrom = bounds.SortsBucketsFrom;
         this.kernels = kernels;
@@ -203,6 +204,7 @@ sealed class GpuRecording
     void Run(string? command, int rows, int[] numbers, int kernel = -1, int group = 64, int above = 0, int least = 0, bool isSaying = false)
     {
         if (command is not null) arguments.Check(command, numbers.Length);
+        if (!isInLoop) steady.Add(Works);
         Add(Step.Work, Works, rows, group, above, least);
         waiting.Add(new(kernel, command, Write(numbers.Select(n => (uint)n)), Works++, rule, IsSaying: isSaying));
     }
@@ -232,6 +234,7 @@ sealed class GpuRecording
         var (start, batches) = (Write(numbers.Select(n => (uint)n)), isInLoop ? 1 : Batches);
         for (var i = 0; i < batches; i++)
         {
+            if (!isInLoop) steady.Add(Works);
             Add(Step.Batch, Works, rows, GpuCommands.RowsAtOnce, i, i + 1 < batches ? 1 : 0);
             waiting.Add(new(kernel, null, start, Works++, rule, IsSaying: true));
         }
@@ -259,6 +262,7 @@ sealed class GpuRecording
         lastSteps.Clear();
         if (preparation.Count == 0) return;
         CountPlaced();
+        LeaveOut();
         Add(Step.End, 0);
 
         // The first word says how many there are, and whether it may be left out once its loop is over.
@@ -269,6 +273,34 @@ sealed class GpuRecording
         ReleaseFinished();
         foreach (var add in nextSteps) add();
         nextSteps.Clear();
+    }
+
+    /// <summary>
+    /// The dispatches outside of loops, in their order. A card takes some microseconds for one that has nothing to do, and much of what a command may need is needed by few inputs:
+    /// merges of more rows than there are, or pairs beyond the first hundred million. So a run says which ones had nothing to do, and the next one does without them.
+    /// </summary>
+    readonly List<int> steady = [];
+
+    readonly HashSet<int>? idle;
+
+    public IReadOnlyList<int> Steady => steady;
+
+    /// <summary>How many of them are left out.</summary>
+    public int LeftOut { get; private set; }
+
+    /// <summary>
+    /// Leaves out those that had nothing to do in the runs before. Their arguments are still found, and if one of them says that there is something to do after all, the run ends before anything
+    /// begins that was prepared with it.
+    /// </summary>
+    void LeaveOut()
+    {
+        if (idle is null) return;
+        var known = waiting.Where(w => steady.BinarySearch(w.Work) is >= 0 and var at && idle.Contains(at)).ToList();
+        if (known.Count == 0) return;
+        foreach (var one in known) Add(Step.MustBeIdle, one.Work);
+        Add(Step.StopAll, waiting.Min(w => w.Work), waiting.Max(w => w.Work) + 1);
+        waiting.RemoveAll(known.Contains);
+        LeftOut += known.Count;
     }
 
     /// <summary>

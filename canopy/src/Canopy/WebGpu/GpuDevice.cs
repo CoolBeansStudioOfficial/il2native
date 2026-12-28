@@ -385,11 +385,11 @@ sealed partial class GpuSession : IDisposable
         var ofPairs = recording.HasPairs ? ((1UL << 31) / GpuCommands.RowsAtOnce + 2) * 8 : 0;
         Reserve(said, Math.Max(ofPairs, Math.Max(((size / 4 / GpuCommands.RowsAtOnce) + 2) * 16, (size / 128 + 1024) * 4)), Storage);
         Reserve(state, (ulong)initial.Length * 4, Storage | CopySource | CopyTarget);
-        Reserve(arguments, (ulong)recording.Works * 12, Storage | Indirect);
+        Reserve(arguments, (ulong)recording.Works * 12, Storage | Indirect | CopySource);
         Reserve(result, (ulong)results * 4, Storage | CopySource);
         Reserve(resolved, MostPasses * 16, QueryResolve | CopySource);
         var stateBytes = StateBytes(initial.Length);
-        var answerSize = stateBytes + MostPasses * 16 + (ulong)results * 4;
+        var answerSize = stateBytes + MostPasses * 16 + (ulong)results * 4 + (learnsIdle ? (ulong)recording.Works * 12 : 0);
         Reserve(answer, answerSize, MapRead | CopyTarget);
 
         if (Left != HeapLeft.AsItIs)
@@ -607,6 +607,7 @@ sealed partial class GpuSession : IDisposable
         }
 
         Record(GpuOp.Copy, result.Handle, 0, answer.Handle, (nint)((stateBytes + MostPasses * 16) / 4), (nint)results);
+        if (learnsIdle) Record(GpuOp.Copy, arguments.Handle, 0, answer.Handle, (nint)((stateBytes + MostPasses * 16) / 4 + (ulong)results), recording.Works * 3);
         SubmitRecorded(dispatched, begins);
         api.ReleaseGroup(first);
         api.ReleaseGroup(toArguments);
