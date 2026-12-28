@@ -75,10 +75,10 @@ static class Hashing
             Array.Fill(first, -1);
             if (words is [var only])
             {
-                var low = least[0];
+                var (low, turn) = (least[0], turns[0]);
                 for (var i = from; i < to; i++)
                 {
-                    var key = (int)((uint)only[i] - low);
+                    var key = (int)((uint)(only[i] ^ turn) - low);
                     ids[i] = key;
                     if (first[key] < 0) first[key] = i;
                 }
@@ -206,8 +206,8 @@ static class Hashing
             var table = new Keys((int)Math.Min(guess, to - from));
             if (words is [var only])
             {
-                var low = least[0];
-                for (var i = from; i < to; i++) ids[i] = table.Of((uint)only[i] - low, i);
+                var (low, turn) = (least[0], turns[0]);
+                for (var i = from; i < to; i++) ids[i] = table.Of((uint)(only[i] ^ turn) - low, i);
             }
             else
             {
