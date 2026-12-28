@@ -50,6 +50,9 @@ sealed unsafe class CudaSession : IDisposable
     readonly nint context;
     readonly int processors;
     readonly int mostShared;
+
+    /// <summary>For kernels with large blocks, how much shared memory they run with, in percent.</summary>
+    readonly Dictionary<nint, ulong> sharedParts = [];
     readonly ulong mostRoom;
     readonly bool leavesOut;
     readonly Dictionary<string, (nint Function, int Threads)> commands = [];
@@ -179,8 +182,8 @@ sealed unsafe class CudaSession : IDisposable
     }
 
     /// <summary>
-    /// Lets a processor of the card have as many blocks of a kernel at a time as its registers do. The driver gives one with large blocks less shared memory
-    /// than that: one block at a time and not two of a sort whose keys have more than 32 bits.
+    /// Finds how much shared memory a kernel needs so that a processor of the card can have as many blocks of it at a time as its registers let it. The driver
+    /// gives one with large blocks less than that: one block at a time and not two of a sort whose keys have more than 32 bits.
     /// </summary>
     void MakeRoomFor(nint function, int threads)
     {
@@ -190,7 +193,7 @@ sealed unsafe class CudaSession : IDisposable
         Check(Driver.FunctionGetAttribute(&registers, Driver.RegistersTaken, function));
         if (shared == 0 || mostShared == 0) return;
         var blocks = Math.Min(Math.Min(BlocksEach, ThreadsEach / threads), Math.Min(Registers / (threads * Math.Max(registers, 1)), mostShared / shared));
-        if (blocks > 0 && blocks * shared > LeastShared) Check(Driver.FunctionSetAttribute(function, Driver.SharedPart, Math.Min(100, (int)((100L * blocks * shared + mostShared - 1) / mostShared))));
+        if (blocks > 0 && blocks * shared > LeastShared) sharedParts[function] = (ulong)Math.Min(100, (100L * blocks * shared + mostShared - 1) / mostShared);
     }
 
     readonly Simultaneous translating = new();
@@ -420,6 +423,13 @@ sealed unsafe class CudaSession : IDisposable
                         BlocksX = step.IsAlone ? 1 : (uint)(processors * Math.Min(BlocksEach, ThreadsEach / threads)), BlocksY = 1, BlocksZ = 1, Parameters = parameters,
                     };
                     fixed (nint* waits = after) Check(Driver.GraphAddKernel(&node, into, waits, (nuint)after.Length, &kernel));
+                    if (sharedParts.TryGetValue(function, out var part))
+                    {
+                        // It is a hint. A driver that does not know it goes on as before.
+                        for (var i = 0; i < 8; i++) updatable[i] = i == 0 ? part : 0;
+                        _ = Driver.GraphSetAttribute(node, Driver.SharedPart, updatable);
+                    }
+
                     if (leavesOut && step.Node >= 0)
                     {
                         for (var i = 0; i < 8; i++) updatable[i] = i == 0 ? 1u : 0;
