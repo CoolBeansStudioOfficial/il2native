@@ -7,6 +7,9 @@ namespace Canopy.Compiler.Rules;
 
 static class CudaCode
 {
+    /// <summary>The most numbers of an array that registers hold, as <c>PtxWriter</c> has it.</summary>
+    const int InRegisters = 16;
+
     /// <summary>What a place of a kernel says, or a line of the body that belongs there.</summary>
     internal static Write Text(Ref<Filled> place, Ref<Instruction> line) =>
         place.Spot.Filling == Filling.Lines ? Code(line, place.Spot.Depth + line.Depth) : Write.Bytes(place.Spot.Text) + Fill(place);
@@ -278,7 +281,8 @@ static class CudaCode
     static Write Other(Ref<Instruction> line) => line.Do switch
     {
         Act.Declare => Type(line.Kind) + Write.Text(" ") + Write.Bytes(line.Result) + Write.Text(";"),
-        Act.NewArray => Write.Text("int ") + Write.Bytes(line.Result) + Write.Text("[") + Number(line.A) + Write.Text("];"),
+        // What is declared like this is zero, which takes a store for each entry of a long one. Whoever has a room writes a place before reading it.
+        Act.NewArray => Write.Text(line.A > InRegisters ? "stack int " : "int ") + Write.Bytes(line.Result) + Write.Text("[") + Number(line.A) + Write.Text("];"),
         Act.Leb => Write.Text("var ") + Write.Bytes(line.Result) + Write.Text(" = leb_of(") + Wide(line, 0) + (line.A == 1 ? Write.Text(", true);") : Write.Text(", false);")),
         Act.Store => Row(line, 0) + Write.Text(" = ") + (line.B == 1 ? Wide(line, 1) : Word(line, 1)) + Write.Text(";"),
         Act.KeepMade => Write.Text("x") + Number(line.A) + Write.Text(" = ") + (line.B == 1 ? Wide(line, 0) : Word(line, 0)) + Write.Text(";"),
