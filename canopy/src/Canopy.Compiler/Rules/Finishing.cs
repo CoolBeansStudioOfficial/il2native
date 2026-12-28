@@ -131,7 +131,9 @@ public static class Completing
     internal static Label ColumnOf(Ref<Finishing> of, int part) => IsJoined(of) ? At(of, Parameter.ConcatTo, Joined, part) : new(Parameter.PartColumn, PartOf(of, 0), part);
 
     /// <summary>The number of what one of the rules has made.</summary>
-    internal static int PartOf(Ref<Finishing> of, int part) => of.Fact.Number * 1024 + part;
+    internal static int PartOf(Ref<Finishing> of, int part) => PartOf(of.Fact, part);
+
+    internal static int PartOf(Ref<Declared> fact, int part) => fact.Number * 1024 + part;
 
     /// <summary>The rows that the fact could be about.</summary>
     static Label KeyRows(Ref<Finishing> of) => of.Fact.Columns.At(0) is { } key && key.Type.Declared is { } table ? new(Parameter.TableRows, table.Number, 0) : Labels.One();

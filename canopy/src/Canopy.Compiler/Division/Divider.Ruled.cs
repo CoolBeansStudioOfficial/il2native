@@ -313,7 +313,7 @@ sealed partial class Divider
 
         bool IsPutInPlace(Label name) =>
             name.As == Parameter.PartColumn && divided.Finished.Where(f => f.Key.Partition == partition).SelectMany(f => f)
-                .Any(f => f.How.Way == FinishingWay.Scattered && Completing.ColumnOf(f.How, name.Part) == name);
+                .Any(f => f.How is { Way: FinishingWay.Scattered, Parts: 1 } && Completing.PartOf(f.How.Fact, 0) == name.Of);
 
         // Whether a command and the next one, with those that are put together already, can be one.
         bool GoesWith(Command command, int part, (Command Command, int Part) next)
