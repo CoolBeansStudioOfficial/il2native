@@ -774,7 +774,7 @@ static class CudaFrames
     static string Finishing(StateForm form)
     {
         var maps = new MapText(form switch { StateForm.Word or >= StateForm.One => "uint", StateForm.Wide => "ulong", _ => "" });
-        return (form == StateForm.DelayedLittle ? $"const uint {PtxWriter.MostRegisters} = 48u;\n" : "") + Columns + Called + maps.Maps + maps.Advancing + Making + (form >= StateForm.One ? Counting(form switch { StateForm.DelayedLittle or StateForm.DelayedMany => 8, StateForm.Delayed => 4, StateForm.DelayedFew => 2, _ => 0 }) : Arrive + $$"""
+        return (form == StateForm.DelayedLittle ? $"const uint {PtxWriter.MostRegisters} = 48u;\n" : "") + Columns + Called + maps.Maps + maps.Advancing + Making + (form >= StateForm.One ? Counting(form switch { StateForm.DelayedLittle => 16, StateForm.DelayedMany => 8, StateForm.Delayed => 4, StateForm.DelayedFew => 2, _ => 0 }, form == StateForm.DelayedLittle ? 128 : 256) : Arrive + $$"""
             kernel(256) {
                 if (is_idle()) { return; }
                 var rows = (uint)§rows§;
@@ -818,26 +818,27 @@ static class CudaFrames
     /// result, and each is waited for by a thread of its own.
     /// </summary>
     /// <param name="delayed">How many rows a lane has of a tile if what they make waits in registers, or zero if each row is looked at again.</param>
-    static string Counting(int delayed)
+    /// <param name="threads">How many threads a block has. The rows of a lane are more, the fewer there are, so that a tile has as many.</param>
+    static string Counting(int delayed, int threads = 256)
     {
         var each = delayed > 0 ? delayed : Fold.CudaRowsInLane;
         return $$"""
         §for total§
-        shared uint sums§total§[8];
+        shared uint sums§total§[{{threads / 32}}];
         shared ulong start§total§;
         §end§
         §for delayed§
         own §kind§ x§delayed§;
         §end§
-        kernel(256) {
+        kernel({{threads}}) {
             if (is_idle()) { return; }
             var rows = (uint)§rows§;
             var epoch = epoch_of(arg(0u));
             find_columns();
             while (true) {
-                var tile = next_tile(rows, {{256 * each}}u);
+                var tile = next_tile(rows, {{threads * each}}u);
                 if (tile == none) { break; }
-                var first = tile * {{256 * each}}u;
+                var first = tile * {{threads * each}}u;
                 var row = first + warp * {{32 * each}}u + lane;
                 var lines = row - lane < rows ? min((rows - (row - lane) + 31u) / 32u, {{each}}u) : 0u;
                 §for total§uint has§total§ = 0u; uint sum§total§ = 0u; §end§
@@ -849,14 +850,14 @@ static class CudaFrames
                 §for total§
                 uint all§total§ = 0u;
                 carried.a§total§ = 0u;
-                for (uint i = 0u; i < 8u; i++) {
+                for (uint i = 0u; i < {{threads / 32}}u; i++) {
                     if (i == warp) { carried.a§total§ = all§total§; }
                     all§total§ += sums§total§[i];
                 }
                 if (tid == §total§u) { start§total§ = chained(status + §total§u, epoch, tile, (ulong)all§total§, §threads§u); }
                 §end§
                 sync();
-                if (tid == 0u && first + {{256 * each}}u >= rows) {
+                if (tid == 0u && first + {{threads * each}}u >= rows) {
                     §for counted§state[arg(§script§u)] = start§by§ + all§by§; §end§
                 }
                 §for total§carried.a§total§ += (uint)start§total§; §end§
