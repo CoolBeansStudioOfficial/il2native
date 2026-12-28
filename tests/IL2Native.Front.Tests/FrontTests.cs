@@ -35,12 +35,22 @@ public class FrontTests
 
     static void OnCards(Action<Device> check)
     {
+        // A card that cannot hold a run must not keep the ones after it from being checked, so what is wrong is said at the end.
+        var (problems, seen) = (new List<string>(), new List<string>());
+        void Check(Device card)
+        {
+            seen.Add(card.Name);
+            try { check(card); }
+            catch (Exception problem) { problems.Add(problem.Message); }
+        }
+
         if (CudaDriver.Open() is { } driver)
             using (driver)
-                foreach (var card in driver.Devices) check(card);
+                foreach (var card in driver.Devices) Check(card);
         var path = typeof(FrontTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().First(a => a.Key == "WebGpu").Value!;
         using var library = WebGpuLibrary.Open(path);
-        foreach (var card in library.Devices) check(card);
+        foreach (var card in library.Devices) Check(card);
+        Assert.True(problems.Count == 0, $"{string.Join("\n", problems)}\nChecked: {string.Join(", ", seen)}");
     }
 
     static string OfRuntime(string name) => Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), name);
