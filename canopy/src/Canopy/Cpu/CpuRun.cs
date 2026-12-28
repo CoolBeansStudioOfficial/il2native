@@ -1321,6 +1321,8 @@ partial class CpuRun
         // Everything is done with a few rows before the next. Each part has a table of its own then, and learns a class when it meets it.
         void Near()
         {
+            // Each few cost three calls, and what they have stays in a core's second cache.
+            const int Some = 1 << 14;
             var classify = along.Classify >= 0 ? program.Cpu[along.Classify] : null;
             var machines = new Machine[parts];
             workers.For(rows, (part, from, to) =>
@@ -1331,9 +1333,9 @@ partial class CpuRun
                 var at = part == 0 ? start : -1;
                 own.Begin(ends[part] = new byte[Machine.Most], at);
                 written[part] = to;
-                for (var begin = from; begin < to; begin += Machine.Block)
+                for (var begin = from; begin < to; begin += Some)
                 {
-                    var end = Math.Min(begin + Machine.Block, to);
+                    var end = Math.Min(begin + Some, to);
                     if (classify is not null)
                     {
                         classify(columns, begin, end, new("") { Carried = [] });
@@ -1363,9 +1365,9 @@ partial class CpuRun
             workers.For(rows, (part, from, _) =>
             {
                 if (part == 0) return;
-                for (var (begin, at) = (from, starts[part]); begin < written[part]; begin += Machine.Block)
+                for (var (begin, at) = (from, starts[part]); begin < written[part]; begin += Some)
                 {
-                    var end = Math.Min(begin + Machine.Block, written[part]);
+                    var end = Math.Min(begin + Some, written[part]);
                     at = machines[part].Write(bytes!, before, after, begin, end, at);
                     finish!(part, 0, begin, end);
                 }
