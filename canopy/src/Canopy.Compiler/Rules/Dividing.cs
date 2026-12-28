@@ -365,6 +365,9 @@ public enum Task
     /// output, and two more for its second column, and one more for the right side.
     /// </summary>
     GiveSide,
+
+    /// <summary>Leaves out what the node, an output, emits if it is in the growing table of its fact.</summary>
+    RequireUnknown,
 }
 
 /// <summary>What the body of a kernel does.</summary>

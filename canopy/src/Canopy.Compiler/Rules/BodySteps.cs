@@ -317,6 +317,9 @@ public enum Happening
 
     /// <summary>The next part of the rule is for the list that begins with the first mark.</summary>
     FollowFrom,
+
+    /// <summary>The row is left out if the fact that the node emits is in its growing table.</summary>
+    RequireUnknown,
 }
 
 /// <summary>How many of the members of an unknown set are enough for a step, which is gone over in a rule that gives only so many.</summary>
@@ -1647,6 +1650,12 @@ public static class BodyTelling
         from one in all.Rows
         where one.Do == Task.RequireNew
         select new Happens(one.In, one.Body, new Moment(one.Place, 0, 0), Happening.Require, 0, Nowhere(), Of(one.Node, Unmade), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+
+    [Rule]
+    static Facts<Happens> RequiresUnknown(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.RequireUnknown
+        select new Happens(one.In, one.Body, new Moment(one.Place, 0, 0), Happening.RequireUnknown, 0, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), one.Node, null, Nowhere());
 
     // The rows of a relation that refer to the row that a new fact is about. They are next to each other among the members of that row, or in the list of it
     // if they still come.

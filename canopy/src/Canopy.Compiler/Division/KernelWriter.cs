@@ -440,6 +440,19 @@ sealed class KernelWriter
     public Leaf RowOf(int start, int members, Leaf at) =>
         recorder.Indexes.Contains(start) ? new(Add(QuantityKind.RowOf, Primitive.I32, start, kept: KeptIn([members]), a: Of(at)), 0, Primitive.I32) : ColumnAt(members, at);
 
+    /// <summary>Whether a growing table has a fact, which is found by the hash of its words.</summary>
+    /// <param name="ofLimited">For sets that become unknown if they have too many members: the row that this one is about.</param>
+    public Leaf IsThere(string fact, IReadOnlyList<Leaf> words, Leaf? ofLimited)
+    {
+        var layout = Table(fact);
+        recorder.Sets[layout.Grown] = layout;
+        return new(
+            Add(
+                QuantityKind.Contains, Primitive.Bool, layout.Grown, kept: KeptIn([.. layout.Held.Where(h => h >= 0), layout.Slots]), a: List(words),
+                b: List([Int(1), ofLimited is { } row ? ColumnAt(layout.Count, row) : Int(1)])),
+            0, Primitive.Bool);
+    }
+
     /// <summary>Whether two values of one type are equal.</summary>
     public Leaf AreEqual(Value left, Value right) => Only(QuantityKind.Binary, Primitive.Bool, (int)BinaryKind.Equal, Of(left), Of(right));
 
