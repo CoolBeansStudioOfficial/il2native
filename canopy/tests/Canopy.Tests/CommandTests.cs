@@ -773,6 +773,7 @@ public partial class CommandTests
     /// Several commands that each sort many rows on the way and may run at the same time: lists that are long, which are put in order by sorting all rows, and places in any order.
     /// A card has room for what the tiles of one sort at a time say to each other. A run has little more memory than its tables need, and so the least room for that. With three small lists
     /// before it, one that sorts was the fourth beside others on CUDA, whose part of that room was the last and much too small for it.
+    /// The cases with the most rows are for CUDA alone, because small cards cannot hold them.
     /// </summary>
     [Theory]
     [InlineData(5_000_000, 0, 2, 0)]
@@ -825,7 +826,7 @@ public partial class CommandTests
                 .. members.Select((m, k) => new Gather(table[k], Schedule.RowNumber, rows, places, starts[k], m, true)),
                 .. results.Select((r, k) => new Scatter(table[^1], table[k], rows, rows, r, null, true)),
             ],
-            all, devices: Devices.On(library).Where(d => small > 0 ? d.Backend == Backend.Cuda : d.Backend != Backend.Cpu), memory: 3L << 30, again: 4));
+            all, devices: Devices.On(library).Where(d => small > 0 || lists > 3 ? d.Backend == Backend.Cuda : d.Backend != Backend.Cpu), memory: 3L << 30, again: 4));
     }
 
     /// <summary>Each round doubles how far the links lead. The last loop has nothing to do from the start.</summary>
