@@ -275,6 +275,18 @@ static class GpuCommands
                     arguments[3u * a + 2u] = 1u;
                     continue;
                 }
+                if (step == 34u) {
+                    // Some of a kernel's groups, or all that are left: its argument, the rows, how many a group has, how many times as many as fit in one direction come before, and
+                    // whether others come after.
+                    let groups = select(0u, (state[b] - 1u) / c + 1u, state[b] != 0u);
+                    let left = groups - min(groups, d * 32768u);
+                    var taken = select(left, min(left, 32768u), e != 0u);
+                    if (state[0] != 0u || state[1] != 0u || isIdle) { taken = 0u; }
+                    arguments[3u * a] = min(taken, 32768u);
+                    arguments[3u * a + 1u] = select(1u, (taken - 1u) / 32768u + 1u, taken > 32768u);
+                    arguments[3u * a + 2u] = 1u;
+                    continue;
+                }
                 if (step == 12u) {
                     // The rounds of a loop are over.
                     if (state[0] == 0u && state[1] == 0u && a != 0u) { state[0] = 3u; }

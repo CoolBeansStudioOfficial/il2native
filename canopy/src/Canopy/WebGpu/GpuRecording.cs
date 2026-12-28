@@ -23,7 +23,7 @@ sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow, bool Is
 /// </summary>
 sealed class GpuRecording
 {
-    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Lengthen, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part, Cut, IsOdd, PlaceForNow, IfShort, Fit }
+    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Lengthen, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part, Cut, IsOdd, PlaceForNow, IfShort, Fit, Batch }
 
     readonly Schedule schedule;
     readonly int alignment;
@@ -222,6 +222,23 @@ sealed class GpuRecording
             Flush();
         }
     }
+
+    /// <summary>
+    /// Runs a kernel that finds totals in one pass in several dispatches, each with so many workgroups at most, because drivers end one that takes some seconds, and nobody knows how many
+    /// pairs of a join there are. Its workgroups take one tile after another whichever dispatch they are of. In a loop there is one for all, because there are so many dispatches already.
+    /// </summary>
+    void RunInBatches(int rows, int[] numbers, int kernel)
+    {
+        var (start, batches) = (Write(numbers.Select(n => (uint)n)), isInLoop ? 1 : Batches);
+        for (var i = 0; i < batches; i++)
+        {
+            Add(Step.Batch, Works, rows, GpuCommands.RowsAtOnce, i, i + 1 < batches ? 1 : 0);
+            waiting.Add(new(kernel, null, start, Works++, rule, IsSaying: true));
+        }
+    }
+
+    /// <summary>With as many workgroups each as a dispatch has in one direction, these are enough for as many rows as have numbers.</summary>
+    const int Batches = 16;
 
     readonly KernelArguments arguments = new();
 
@@ -2174,7 +2191,7 @@ sealed class GpuRecording
                         Add(Step.PlaceForNow, Slot(emplace.Writes[i]), rows, WordsPerRow(emplace.Writes[i]), words);
                 });
                 Run(GpuCommands.ClearSaid, said.Words, [said.Words]);
-                Run(null, rows, [said.Total], emplace.Kernel + 1, group: GpuCommands.RowsAtOnce, isSaying: true);
+                RunInBatches(rows, [said.Total], emplace.Kernel + 1);
                 nextSteps.Add(() =>
                 {
                     Add(Step.Read, made, said.Total, Rows(Schedule.One));
@@ -2186,7 +2203,7 @@ sealed class GpuRecording
                 var words = NewCount();
                 Add(Step.If, words, said.Words, again);
                 Run(GpuCommands.ClearSaid, words, [said.Words]);
-                Run(null, again, [said.Total], emplace.Kernel + 1, group: GpuCommands.RowsAtOnce, isSaying: true);
+                RunInBatches(again, [said.Total], emplace.Kernel + 1);
                 yield return default;
                 finished.Add(said.Total);
                 break;
