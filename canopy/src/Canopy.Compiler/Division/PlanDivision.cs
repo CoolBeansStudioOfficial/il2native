@@ -447,7 +447,7 @@ sealed class PlanDivision
         Begun = output.BegunAt.Select(b => (b.In.Index, b.Step, tables.Tables[b.Table.Index].Name)).ToHashSet();
         Walks = output.Walks.ToDictionary(w => (w.In.Index, w.Body), w => w.Next);
         Quick = output.IsQuickAlong.Select(q => (q.In.Index, q.Solved.Index)).ToHashSet();
-        Tabled = output.TabledBy.Select(t => t.Solved.Index).ToHashSet();
+        Tabled = output.TabledBy.Select(t => t.Solved.Index).Concat(output.ClassedBy.Select(c => c.Solved.Index)).ToHashSet();
         shared = output.UsesBucketsOf.ToDictionary(s => (s.User.Index, s.Number), s => (s.First.Index, s.FirstNumber));
         Finished = output.Finishing.ToLookup(f => (f.In.Index, f.Last), f => ((FactTable)tables.Tables[f.Fact.Index], f.Fact.Index, f));
         foreach (var name in output.AlsoCalled) names.Add((name.In.Index, name.Name), name.Is);

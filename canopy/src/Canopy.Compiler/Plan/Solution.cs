@@ -22,7 +22,8 @@ public sealed record Named(Local Variable, Expr Value) : Part;
 /// <param name="Next">The state after a row, from the row and <paramref name="Before"/>.</param>
 /// <param name="States">How many values the state has.</param>
 /// <param name="Restarts">Whether it begins again with each range, and not only with the first row.</param>
-public sealed record CarriedState(Local Before, Local After, Expr Start, Expr Next, int States, bool Restarts) : Part;
+/// <param name="Class">A number from 0 to 255 of the row alone that says all that <paramref name="Next"/> asks of it, if there is one.</param>
+public sealed record CarriedState(Local Before, Local After, Expr Start, Expr Next, int States, bool Restarts, Expr? Class = null) : Part;
 
 /// <summary>The 64-bit total of the rows before each row. It wraps.</summary>
 public sealed record CarriedTotal(Local Before, Expr Amount) : Part;

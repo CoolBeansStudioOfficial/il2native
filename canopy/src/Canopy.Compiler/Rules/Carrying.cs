@@ -1,4 +1,4 @@
-﻿using Canopy.Compiler.Division;
+using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Rules;
@@ -59,7 +59,7 @@ public enum Landing
 [Stage(
     Reads = [
         typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(TableColumn),
-        typeof(FactIn), typeof(CoveredBy), typeof(Slot), typeof(IsTabled), typeof(TabledBy), typeof(Chosen)])]
+        typeof(FactIn), typeof(CoveredBy), typeof(Slot), typeof(IsTabled), typeof(TabledBy), typeof(ClassedBy), typeof(IsReadAfter), typeof(Chosen)])]
 public static class Carrying
 {
     [Rule]
@@ -207,17 +207,43 @@ public static class Carrying
         join found in tabled on one.Solved equals found.Solved
         select new Argument(one.In, one.At, Parameter.AlongClass, 0, 0, 0, Hand.Column(new Label(Parameter.TableColumn, found.Table.Number, Labels.PartOf(found.Column, 0))), null);
 
+    // A table for classes of rows has a column of its own for them, which a kernel writes.
+    [Rule]
+    static Facts<Argument> ClassesOfTable(Table<GoingAlong> all, Table<ClassedBy> classed) =>
+        from one in all.Rows
+        join found in classed on one.Solved equals found.Solved
+        select new Argument(one.In, one.At, Parameter.AlongClass, 0, 0, 0, Hand.NewColumn(Stored.Narrow), null);
+
+    [Rule]
+    static Facts<Argument> ClassKernel(Table<GoingAlong> all, Table<ClassedBy> classed) =>
+        from one in all.Rows
+        join found in classed on one.Solved equals found.Solved
+        select new Argument(one.In, one.At, Parameter.AlongClassify, 0, 0, 0, Hand.Kernel(KernelForm.Classify, new Label(Parameter.AlongClassify, one.At.At, 0)), null);
+
+    [Rule]
+    static Facts<Argument> NoClassKernel(Table<GoingAlong> all, Table<TabledBy> tabled) =>
+        from one in all.Rows
+        join found in tabled on one.Solved equals found.Solved
+        select new Argument(one.In, one.At, Parameter.AlongClassify, 0, 0, 0, Hand.Number(-1), null);
+
     [Rule]
     static Facts<Argument> BeforeOfTable(Table<GoingAlong> all) =>
         from one in all.Rows
         where one.Solved.IsTabled
         select new Argument(one.In, one.At, Parameter.AlongBefore, 0, 0, 0, Hand.NewColumn(Stored.Text), null);
 
+    /// <summary>What the state is after each row has a column too if anything asks.</summary>
+    [Rule]
+    static Facts<Argument> AfterOfTable(Table<GoingAlong> all) =>
+        from one in all.Rows
+        where one.Solved.IsTabled
+        select new Argument(one.In, one.At, Parameter.AlongAfter, 0, 0, 0, one.Solved.IsReadAfter ? Hand.NewColumn(Stored.Text) : Hand.Number(-1), null);
+
     [Rule]
     static Facts<Argument> NoTable(Table<GoingAlong> all) =>
         from one in all.Rows
         where !one.Solved.IsTabled
-        from slot in one.In.Slots.Part(0, 2).Rows
+        from slot in one.In.Slots.Part(0, 4).Rows
         select new Argument(one.In, one.At, Parameter.AlongClass + slot.Number, 0, 0, 0, Hand.Number(-1), null);
 
     /// <summary>The rows of the table that a solution goes through.</summary>
@@ -268,4 +294,8 @@ public static class Carrying
 
     [Rule]
     static Facts<Doing> Measured(Table<GoingAlong> all) => from one in all where one.Solved.Carries select new Doing(one.In, new Label(Parameter.AlongMeasure, one.At.At, 0), -1, Task.Carry, one.Solved, 0);
+
+    [Rule]
+    static Facts<Doing> Classified(Table<GoingAlong> all, Table<ClassedBy> classed) =>
+        from one in all.Rows join found in classed on one.Solved equals found.Solved select new Doing(one.In, new Label(Parameter.AlongClassify, one.At.At, 0), -1, Task.Carry, one.Solved, 0);
 }
