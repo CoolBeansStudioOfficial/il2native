@@ -1012,6 +1012,7 @@ public class RoundTests
 
                         // Other tests may fill the card at the same time, and then it says no for a moment. That is no lack of memory that this one had.
                         var isRefused = result.Status == RunStatus.NeedsMoreRoom && result.Problem!.Contains("had no memory left");
+                        if (i == 0 && result.IsBeyondDevice) return "beyond";
                         if (result.Status != RunStatus.Done && (++tries > 20 || (i > 0 && !isRefused))) return $"run {i} after one that was done: {result.Status} {result.Problem}";
                         if (result.Status != RunStatus.Done) continue;
                         said = $"{result.Output!.Flow.Count} {result.Output.Alias.Count} {result.Output.Mem.Count}";
@@ -1030,6 +1031,9 @@ public class RoundTests
             foreach (var device in Devices.Parallel.Where(d => d.Backend != Backend.Cpu))
             {
                 var said = (string)host.GetMethod("Run")!.Invoke(null, [input, device, 5])!;
+
+                // A small card that cannot hold the run says so, and then there is no run after it.
+                if (said == "beyond" && nodes > 1200 && device.Backend == Backend.WebGpu) continue;
                 Assert.True(said == expected, $"{nodes} numbers, {device.Backend}, {device.Name}: {said}, expected {expected}");
             }
         }
