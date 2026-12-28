@@ -151,6 +151,11 @@ static class WgslFrames
         var<workgroup> stalls: u32;
         var<workgroup> found: atomic<u32>;
 
+        fn number(threads: vec4<u32>) -> u32 {
+            let each_ = countOneBits(threads);
+            return each_.x + each_.y + each_.z + each_.w;
+        }
+
         fn say(tile: u32, sum: u32, kind: u32) {
             let place = 2u + 2u * tile;
             atomicMax(&spine[place], (sum & 0xffffu) | (kind << 16u));
@@ -167,14 +172,25 @@ static class WgslFrames
             }
             let tile = workgroupUniformLoad(&tile_);
             if (tile == 0xffffffffu) { return; }
-            // The lanes of the subgroups take runs of rows that follow each other, in their order, so that what rows make stays in order.
-            let mine = tile * 4096u + (subgroup * lanes + lane) * 16u;
-            // What each row makes is kept after what the rows before it made.
-            for (var k = 0u; k < 16u; k++) { if (mine + k < rows) { each(bitcast<i32>(mine + k)); } }
+            // The lanes of a subgroup take rows next to each other at the same time, because a card reads and writes what is together at once. Which of them kept a row says
+            // where each goes, so that what rows make stays in their order.
+            let mine = tile * 4096u + subgroup * 16u * lanes + lane;
+            let word_ = lane >> 5u;
+            var lower = vec4<u32>(select(0u, 0xffffffffu, word_ > 0u), select(0u, 0xffffffffu, word_ > 1u), select(0u, 0xffffffffu, word_ > 2u), 0u);
+            lower[word_] = (1u << (lane & 31u)) - 1u;
+            var places: array<u32, 16>;
+            var held = 0u;
+            for (var k = 0u; k < 16u; k++) {
+                // What each row makes is kept after what the rows before it made.
+                let was = made;
+                let row_ = mine + k * lanes;
+                if (row_ < rows) { each(bitcast<i32>(row_)); }
+                let keeping = subgroupBallot(made != was);
+                if (made != was) { places[was] = held + number(keeping & lower); }
+                held += number(keeping);
+            }
             let own = made;
-            let ahead_in_group = subgroupExclusiveAdd(own);
-            let sum = subgroupAdd(own);
-            if (lane == 0u) { parts[subgroup] = sum; }
+            if (lane == 0u) { parts[subgroup] = held; }
             workgroupBarrier();
             var place_ = 0u;
             var all = 0u;
@@ -231,14 +247,14 @@ static class WgslFrames
             let through = ahead + total;
             if (member == 0u) { say(tile, through, 2u); }
             if ((tile + 1u) * 4096u >= rows && member == 0u) { heap[state[script[0]] + 1u] = through; }
-            let first = ahead + place_ + ahead_in_group;
+            let first = ahead + place_;
             // Where each column begins is read once, not for every row, and so is how many words it has: there may be room for fewer rows than there are.
             §for delayed§
             let base§delayed§ = §place column§;
             let most§delayed§ = §size column§;
             §end§
             for (var j = 0u; j < own; j++) {
-                let to_ = first + j;
+                let to_ = first + places[j];
                 var from_ = j * {{words}}u;
                 §for delayed§
                 §if wide§
