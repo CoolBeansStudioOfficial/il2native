@@ -788,7 +788,29 @@ sealed class KernelWriter
     /// <summary>The columns that bodies of a kernel of several have given something.</summary>
     readonly HashSet<int> given = [];
 
-    void StoreColumn(int column, Leaf place, Leaf value) => Do(Act.Store, value.Kind, x: column, y: recorder.IsWide(column) ? 1 : 0, operands: [Of(place), Of(value)]);
+    /// <summary>What the body has stored at the row at hand, or null where it did so only under a condition or at another place.</summary>
+    readonly Dictionary<int, Leaf?> stored = [];
+
+    /// <summary>
+    /// Which column has at each row what the body gives this one there, or <see cref="Parallel.Schedule.RowNumber"/> if that is the number of the row. It is null
+    /// where the body computes something, or changes what it reads.
+    /// </summary>
+    public int? CopiedInto(int column)
+    {
+        if (stored.GetValueOrDefault(column) is not { } value) return null;
+        if (value.Equals(Current)) return Parallel.Schedule.RowNumber;
+        foreach (var other in recorder.Read.ToList())
+            if (!changes.Contains(other) && recorder.StoredAs(other) == recorder.StoredAs(column) && LoadAny(other, Current, value.Kind, mayBeMissing: false).Equals(value)) return other;
+        return null;
+    }
+
+    void StoreColumn(int column, Leaf place, Leaf value)
+    {
+        stored[column] = !stored.ContainsKey(column) && place.Equals(Current) && bodies.Blocks[block].Outer is null ? value : null;
+        StoreIn(column, place, value);
+    }
+
+    void StoreIn(int column, Leaf place, Leaf value) => Do(Act.Store, value.Kind, x: column, y: recorder.IsWide(column) ? 1 : 0, operands: [Of(place), Of(value)]);
 
     public void Store(int column, Leaf value, int scale = 1, int piece = 0) =>
         StoreOrPass(column, scale == 1 ? Current : Op(BinaryKind.Add, Op(BinaryKind.Multiply, Current, Int(scale)), Int(piece)), value);
