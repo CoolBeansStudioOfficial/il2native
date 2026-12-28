@@ -473,7 +473,7 @@ sealed unsafe class CudaSession : IDisposable
         var tried = options.Tried;
         var room = Math.Min(allowed, tried.Lacks > 0
             ? Math.Max(AfterLack, 2 * (ulong)Math.Max(tried.Had, tried.Needed))
-            : options.StartingMemory is { } known ? Math.Max((ulong)LeastRoom, Math.Max(used, (ulong)(tried.Enough > 0 ? tried.Enough : known + known / 4)))
+            : options.StartingMemory is { } known ? Math.Max((ulong)LeastRoom, Math.Max(used, (ulong)tried.After(known)))
             : Math.Max((ulong)LeastRoom, (ulong)(used * FirstGuess)));
         if (tried.IsSearching)
         {

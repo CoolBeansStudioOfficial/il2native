@@ -25,8 +25,8 @@ sealed record Tried
     public int Refusals { get; init; }
 
     /// <summary>
-    /// What a run had that finished after others had too little. Zero if none lacked any. The next one asks for exactly as much: a full card may refuse more, and with less, tables grow by other steps, and it may
-    /// need more than the one that finished had in use.
+    /// What a run had that finished after others had too little. Zero if none lacked any. With less, tables grow by other steps, and a run may need more
+    /// than the one that finished had in use.
     /// </summary>
     public long Enough { get; init; }
 
@@ -57,6 +57,12 @@ sealed record Tried
         var between = Refused - least;
         return between <= least / 16 ? null : Refused / 2 > least ? Refused / 2 : least + between / 2;
     }
+
+    /// <summary>
+    /// What the next run asks for after one that had so much in use: a quarter more, for an input that is a little larger. If others lacked memory before that one, it is what
+    /// was enough, because a full card may refuse more. But a run may have had all that the host allows, and tables that get longer have at most twice what they need.
+    /// </summary>
+    public long After(long used) => Enough > 0 ? Math.Min(Enough, 2 * used) : used + used / 4;
 
     /// <summary>After a run that had too little.</summary>
     public Tried Lacking(long had, long needed) => this with { Had = Math.Max(Had, had), Needed = Math.Max(Needed, needed), Lacks = Lacks + 1 };

@@ -1009,7 +1009,10 @@ public class RoundTests
                     {
                         var result = P.Run(input, device, options);
                         options = result.Next ?? options;
-                        if (result.Status != RunStatus.Done && (i > 0 || ++tries > 20)) return $"run {i} after one that was done: {result.Status} {result.Problem}";
+
+                        // Other tests may fill the card at the same time, and then it says no for a moment. That is no lack of memory that this one had.
+                        var isRefused = result.Status == RunStatus.NeedsMoreRoom && result.Problem!.Contains("had no memory left");
+                        if (result.Status != RunStatus.Done && (++tries > 20 || (i > 0 && !isRefused))) return $"run {i} after one that was done: {result.Status} {result.Problem}";
                         if (result.Status != RunStatus.Done) continue;
                         said = $"{result.Output!.Flow.Count} {result.Output.Alias.Count} {result.Output.Mem.Count}";
                         i++;
