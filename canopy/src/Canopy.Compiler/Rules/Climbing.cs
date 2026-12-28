@@ -56,7 +56,14 @@ namespace Canopy.Compiler.Rules;
 /// <param name="States">How many there are.</param>
 /// <param name="Start">The one that they begin with.</param>
 /// <param name="All">For each state all others, one after another.</param>
-[Table] public readonly partial record struct ChildrenOf(Ref<Node> Tree, int States, int Start, Range<Joined> All);
+/// <param name="AddsOwn">Whether what a row makes of a state is that together with what it makes of the start.</param>
+[Table] public readonly partial record struct ChildrenOf(Ref<Node> Tree, int States, int Start, Range<Joined> All, bool AddsOwn);
+
+/// <summary>
+/// That each row of a tree that is climbed can begin with what it adds itself. Then a climb only passes bits on, and looks at no column of the rows that it
+/// comes through.
+/// </summary>
+[Fact(Combine.Any)] public readonly partial record struct HasOwnFirst(Ref<Node> Tree);
 
 /// <summary>That the states of children may be put together in any order and grouping.</summary>
 [Fact(Combine.Only)] public readonly partial record struct IsFree(Ref<Node> Tree, int Start);
@@ -90,7 +97,7 @@ static class Tree
     public const int Link = 8, Second = 9;
 
     // What one core does with each chain, and the rows that it leaves.
-    public const int Once = 10, NoLoop = 11, Left = 12;
+    public const int Once = 10, NoLoop = 11;
 
     // On a card, a tree whose children may come in any order and whose states only rise is climbed first, and so is one from the roots down. A walk
     // from some rows says whether all of it is near the roots. A climb that solves every row also says that no rows link in a circle. What it leaves
@@ -423,6 +430,8 @@ public static class Climbing
 
     [Rule] static Facts<CodeBits> Bits(Table<ChildrenOf> all) => from one in all.Rows where IsAnyOrder(one) && OnlyRises(one) select new CodeBits(one.Tree, BitsOf(one));
 
+    [Rule] static Facts<HasOwnFirst> OwnFirst(Table<ChildrenOf> all) => from one in all.Rows where one.AddsOwn && IsAnyOrder(one) && OnlyRises(one) select new HasOwnFirst(one.Tree);
+
     [Rule] static Facts<StateCodes> Codes(Table<ChildrenOf> all) => from one in all.Rows where IsAnyOrder(one) && OnlyRises(one) select new StateCodes(one.Tree, CodesOf(one));
 
     internal static bool IsRisingCard(Ref<TreeAt> tree) => tree.In.Target != Target.Cpu && tree.Tree.Kind == NodeKind.SolveUp && tree.Tree.CanRise is not null;
@@ -439,14 +448,8 @@ public static class Climbing
 
     static bool IsCpu(Ref<TreeAt> tree) => tree.In.Target == Target.Cpu;
 
-    /// <summary>Whether several threads divide chains.</summary>
-    static bool IsInParts(Ref<TreeAt> tree) => tree.Tree.Kind switch
-    {
-        NodeKind.Collapse => false,
-        NodeKind.Follow => true,
-        NodeKind.SolveDown => !IsCpu(tree) || (tree.Tree.StatesOf ?? 0) <= Tree.Few,
-        _ => !IsCpu(tree),
-    };
+    /// <summary>Whether several threads divide chains. The cores of a processor do so by where they begin.</summary>
+    static bool IsInParts(Ref<TreeAt> tree) => !IsCpu(tree) && tree.Tree.Kind != NodeKind.Collapse;
 
     static bool IsMade(Ref<TreeAt> tree, int number)
     {
@@ -463,7 +466,6 @@ public static class Climbing
             Tree.Second => kind is NodeKind.Visit or NodeKind.Collapse || (kind == NodeKind.SolveUp && IsCpu(tree) && tree.Tree.IsFree is null),
             Tree.Once => IsCpu(tree) || kind == NodeKind.Collapse,
             Tree.NoLoop => IsCpu(tree) && kind != NodeKind.Collapse,
-            Tree.Left => IsCpu(tree) && IsInParts(tree),
             Tree.Visited => kind == NodeKind.Visit && tree.Tree.Owner.Kind == OwnerKind.Rule,
             Tree.Give => IsInParts(tree) && (IsCpu(tree) || (kind is NodeKind.SolveDown or NodeKind.SolveUp && isWanted)),
             _ => IsInParts(tree) && (number < Tree.Far || (number < Tree.DownRounds ? kind != NodeKind.SolveDown
@@ -499,7 +501,7 @@ public static class Climbing
             or Tree.MarkWays or Tree.MarkSlowClimb => CommandKind.Update,
         Tree.EndsOpen or Tree.InLoop or Tree.DownOpen or Tree.DownLoop or Tree.UpOpen or Tree.UpLeft or Tree.MarkOpen or Tree.MarkSlowOpen or Tree.FollowOpen or Tree.WaitOpen => CommandKind.Count,
         Tree.NoLoop or Tree.NoneInLoop or Tree.DownNoLoop => CommandKind.MustEqual,
-        Tree.Left or Tree.EndsRest or Tree.DownRest or Tree.UpRest or Tree.UpSlowRest => CommandKind.Either,
+        Tree.EndsRest or Tree.DownRest or Tree.UpRest or Tree.UpSlowRest => CommandKind.Either,
         Tree.Pick or Tree.WithParent or Tree.Families or Tree.UpPick or Tree.UpWayPick or Tree.Visited => CommandKind.Keep,
         Tree.PickPlaces or Tree.FarEnds or Tree.FarSteps or Tree.DownKnown or Tree.Sibling or Tree.Next or Tree.Child or Tree.UpPlaces => CommandKind.Scatter,
         Tree.Parents or Tree.Sorted or Tree.LastChildren or Tree.UpEnds => CommandKind.Take,
@@ -538,7 +540,7 @@ public static class Climbing
     static Label RowsOfTree(Ref<Node> tree) => tree.Kind == NodeKind.SolveSequence ? Tree.MembersOf(tree.Number) : CountOf(TableOf(tree));
 
     /// <summary>Those that several threads divide: all, or what is left of them.</summary>
-    static Label Divided(Ref<TreeAt> tree) => IsCpu(tree) ? Tree.Some(tree.Tree.Number, Tree.Left) : RowsOfTree(tree.Tree);
+    static Label Divided(Ref<TreeAt> tree) => RowsOfTree(tree.Tree);
 
     /// <summary>The rows that a command goes over.</summary>
     static Label RowsOf(Ref<TreeAt> tree, int number)
@@ -560,7 +562,7 @@ public static class Climbing
         return Tree.Role(number) switch
         {
             Tree.Link or Tree.Second when tree.Tree.Kind == NodeKind.Collapse => CountOf(tree.Tree.Declared),
-            Tree.Link or Tree.Second or Tree.Once or Tree.Left or Tree.Visited => RowsOfTree(tree.Tree),
+            Tree.Link or Tree.Second or Tree.Once or Tree.Visited => RowsOfTree(tree.Tree),
             Tree.PickPlaces or Tree.Climb or Tree.Far or Tree.FarFound or Tree.FarEnds or Tree.FarSteps or Tree.FarWays or Tree.DownSome or Tree.DownKnown or Tree.DownWays or Tree.MarkFew or Tree.MarkOpen
                 or Tree.MarkJump or Tree.MarkNext or Tree.MarkPicked or Tree.MarkWays => Tree.Kept(n, Tree.Pick),
             Tree.EndsSlow or Tree.EndsUpdate => Tree.Some(n, Tree.EndsRest),
@@ -617,7 +619,7 @@ public static class Climbing
             CommandKind.Count => place == 2 ? Hand.NewColumn(Stored.Narrow) : Hand.Nothing(),
             CommandKind.Climb => place switch
             {
-                2 => Hand.Column(Tree.Links(tree.Tree.Number)), 3 => Hand.NewColumn(Stored.Small), 5 => Hand.NewCount(), 6 => IsInParts(tree) ? Hand.NewCount() : Hand.Number(-1), _ => Hand.Nothing(),
+                2 => Hand.Column(Tree.Links(tree.Tree.Number)), 3 => Hand.NewColumn(Stored.Small), 5 => Hand.NewCount(), _ => Hand.Nothing(),
             },
             CommandKind.Rise => place switch
             {
@@ -678,7 +680,7 @@ public static class Climbing
             CommandKind.Quotient => number switch { 0 => Hand.Count(RowsOf(tree, one.Number)), 1 => Hand.Number(Tree.Apart), 2 => Hand.NewCount(), _ => Hand.Nothing() },
             CommandKind.Either => number switch
             {
-                0 => Hand.Count(RowsOf(tree, one.Number)), 1 => Hand.Count(one.Number == Tree.Left ? new Label(Parameter.ClimbLeft, Times.Of(n, Tree.Once), 0) : Tree.Counted(n, one.Number == Tree.FreeRest ? Tree.FreeLeft : one.Number == Tree.FreeRows ? Tree.FreeDeep : one.Number - 1)),
+                0 => Hand.Count(RowsOf(tree, one.Number)), 1 => Hand.Count(Tree.Counted(n, one.Number == Tree.FreeRest ? Tree.FreeLeft : one.Number == Tree.FreeRows ? Tree.FreeDeep : one.Number - 1)),
                 2 => Hand.NewCount(), 3 => one.Number == Tree.FreeRows ? Hand.Flag(true) : Hand.Nothing(), _ => Hand.Nothing(),
             },
             CommandKind.Tally => number switch { 0 => Hand.Count(Tree.Counted(n, Tree.FreeLeft)), 1 => Hand.Count(Tree.Counted(n, Tree.FreeDeep)), _ => Hand.Nothing() },

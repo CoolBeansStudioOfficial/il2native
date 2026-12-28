@@ -35,8 +35,8 @@ sealed record CpuBounds
     /// <summary>From how many rows on the cores put together what they made.</summary>
     public int CopiedByCoresRows { get; init; } = 1 << 14;
 
-    /// <summary>How far up a tree a climb goes at least before it leaves the rest.</summary>
-    public int ClimbFurthest { get; init => field = Within(value, 1, "A climb that goes up nowhere never ends."); } = 1 << 10;
+    /// <summary>How many rows of its way up a tree a core can remember at least.</summary>
+    public int ClimbRemembered { get; init => field = Within(value, 1, "A climb that remembers no row never comes back."); } = 1 << 10;
 
     /// <summary>From how many links and facts a closure is found as bits, and how much of that is a share of its own.</summary>
     public int CloseLinks { get; init; } = 1 << 10;
@@ -109,7 +109,7 @@ sealed record CpuBounds
         {
             GroupByTableRows = One(1 << 12, 1), ListedKeys = One(1 << 15, 0), SortFewRows = One(64, 0), SortGrainsForCores = One(32, 0),
             SortFromTopRows = One(1 << 17, 1), SharedRows = One(1 << 16, 1), ExpandUncountedRows = One(1 << 20, 0), OrderedFacts = One(1 << 5, 0),
-            CopiedByCoresRows = One(1 << 14, 0), ClimbFurthest = One(1 << 10, 1), CloseLinks = One(1 << 10, 0), CloseSetup = One(20, 0),
+            CopiedByCoresRows = One(1 << 14, 0), ClimbRemembered = One(1 << 10, 1), CloseLinks = One(1 << 10, 0), CloseSetup = One(20, 0),
             ClosePrice = isLowest || random.Next(3) == 0 ? int.MaxValue : One(32, 1),
             CloseShare = One(1 << 14, 1), SweptLinks = One(8, 0), SplitLinks = One(1 << 17, 1), ClaimChunkBits = bits, ClaimBatch = Math.Clamp(One(512, 16), 16, 1 << bits),
             ClaimFan = One(16, 1), GrownRows = One(1 << 10, 1), NearSlots = One(1 << 18, 0), LookTwiceRows = One(1 << 16, 1), BestFew = One(128, 1),

@@ -79,7 +79,7 @@ static class Levels
         Prefer c => ([c.Improving], []),
         Fold c => ([c.Rows, .. c.Counts, .. c.Results.Where(r => r.Counted < 0).Select(r => r.Rows)], [.. c.Results.Where(r => r.Counted >= 0).Select(r => r.Rows)]),
         Along c => ([c.Rows, .. c.Counts], [.. c.Results.Select(r => r.Rows)]),
-        Climb c => ([c.Rows, .. c.Counts], c.Left < 0 ? [c.Loops] : [c.Loops, c.Left]),
+        Climb c => ([c.Rows, .. c.Counts], [c.Loops]),
         Rise c => ([c.Rows, .. c.Counts], [c.Loops]),
         Ascend c => ([c.Rows, .. c.Counts], [c.Loops]),
         Walk c => ([c.Rows], [c.Loops]),

@@ -279,7 +279,12 @@ sealed partial class GpuSession
         var size = 0L;
         foreach (var output in recording.Outputs) size += (long)final[output.Rows] * output.WordsPerRow;
         var taken = new int[recording.LoopRounds.Count];
-        for (var i = 0; i < taken.Length; i++) taken[i] = Math.Min(RoundsAfter((int)final[recording.LoopRounds[i].Count] * recording.LoopRounds[i].Times), recording.MostRounds);
+        for (var i = 0; i < taken.Length; i++)
+        {
+            var (counter, standsFor) = recording.LoopRounds[i];
+            taken[i] = counter < 0 ? standsFor : standsFor == 0 ? (int)Math.Min(final[counter], 1) : Math.Min(RoundsAfter((int)final[counter] * standsFor), recording.MostRounds);
+        }
+
         var next = options with { StartingMemory = most * 4, Tried = new() { Answer = Math.Max(size * 4, 1), Rounds = tried.Rounds, Taken = taken } };
         if (final[GpuState.Published] == 0)
         {

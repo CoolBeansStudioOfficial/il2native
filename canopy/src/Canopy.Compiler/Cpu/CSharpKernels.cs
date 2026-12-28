@@ -136,7 +136,14 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth) : TargetKernels
     {
         var starts = recorder.Record(begin);
         starts.Prefix = "b";
-        var writer = recorder.Record(w => step(w, State(w, "s", kinds)));
+        var writer = recorder.Record(w =>
+        {
+            w.BeginSeveral();
+            return step(w, State(w, "s", kinds));
+        });
+
+        // The kernel itself sees to where the first part of a state goes, and when.
+        writer.EndSeveral(column => column != known[0]);
         return kernels.Add(() => new(Role.Climb, link, done) { Inner = [Fill.Body(starts, Role.Start), Fill.Body(writer), .. StatesOf(known, kinds, starts, writer)] }, [writer, starts]);
     }
 
@@ -166,8 +173,17 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth) : TargetKernels
     public KernelReads AddRise(int link, int words, IReadOnlyList<int> writes, int states, IReadOnlyList<int> combined, int start, Func<KernelWriter, Leaf, Leaf> step)
     {
         var writer = recorder.Record(w => [step(w, w.Named("state", Primitive.I32))]);
+
+        // The same again, but it stores nothing.
+        var going = recorder.Record(w =>
+        {
+            w.BeginSeveral();
+            return [step(w, w.Named("state", Primitive.I32))];
+        });
+        going.EndSeveral(_ => false);
+        going.Prefix = "b";
         const int Bits = 3;
         var table = Enumerable.Range(0, 1 << 2 * Bits).Select(i => (A: i >> Bits, B: i & (1 << Bits) - 1)).Select(p => p.A < states && p.B < states ? combined[p.A * states + p.B] : 0);
-        return kernels.Add(() => new(Role.Rise, link, words, start) { Texts = [string.Join(", ", table), writer.Lines.Given[0]], Inner = [Fill.Body(writer)] }, [writer]);
+        return kernels.Add(() => new(Role.Rise, link, words, start) { Texts = [string.Join(", ", table), writer.Lines.Given[0], going.Lines.Given[0]], Inner = [Fill.Body(writer), Fill.Body(going, Role.Start)] }, [writer, going]);
     }
 }

@@ -40,8 +40,8 @@ public sealed class CpuRows
     /// <summary>For facts that spread: what is still to go on with.</summary>
     public CpuSpread Spread { get; internal init; } = null!;
 
-    /// <summary>For climbing a tree: how many rows to go up before leaving the rest for later.</summary>
-    public int Furthest { get; internal init; } = int.MaxValue;
+    /// <summary>For climbing a tree: how many rows of its way a core remembers at once.</summary>
+    public int Remembered { get; internal init; } = 1 << 10;
 
     /// <summary>
     /// For a tree where every row comes after its parent, or every row before it: which way to go over the rows once. If not
@@ -49,8 +49,8 @@ public sealed class CpuRows
     /// </summary>
     public int Direction { get; internal init; }
 
-    /// <summary>For climbing a tree: whether rows were left.</summary>
-    public bool IsLeft { get; set; }
+    /// <summary>For a climb: all rows are done, and what is only in their marks or words goes to its columns.</summary>
+    public bool IsLast { get; internal init; }
 
     /// <summary>Whether other cores change the same places.</summary>
     public bool IsShared { get; internal init; }
@@ -979,6 +979,34 @@ public sealed class CpuColumns
 
     /// <inheritdoc cref="MarkOf(bool)"/>
     public static byte MarkOf(double state) => 1;
+
+    /// <summary>Puts a state into its column.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Keep(ref int place, bool state) => place = state ? 1 : 0;
+
+    /// <inheritdoc cref="Keep(ref int, bool)"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Keep(ref int place, int state) => place = state;
+
+    /// <inheritdoc cref="Keep(ref int, bool)"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Keep(ref int place, uint state) => place = unchecked((int)state);
+
+    /// <inheritdoc cref="Keep(ref int, bool)"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Keep(ref int place, float state) => place = BitConverter.SingleToInt32Bits(state);
+
+    /// <inheritdoc cref="Keep(ref int, bool)"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Keep(ref long place, long state) => place = state;
+
+    /// <inheritdoc cref="Keep(ref int, bool)"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Keep(ref long place, ulong state) => place = unchecked((long)state);
+
+    /// <inheritdoc cref="Keep(ref int, bool)"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Keep(ref long place, double state) => place = BitConverter.DoubleToInt64Bits(state);
 
     /// <summary>
     /// A value of a row that may not exist, because rules may compute what they later drop. Such a value is zero.

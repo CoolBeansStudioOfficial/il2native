@@ -224,7 +224,7 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 NewCleared(climb.Done, Counts[climb.Rows]);
                 var made = Made(climb.Kernel, Counts[climb.Rows], _ => new(""));
                 Counts[climb.Loops] = (int)all.Total(made.Length, i => made[i].Count);
-                if (climb.Left >= 0) Counts[climb.Left] = 0;
+                Made(climb.Kernel, Counts[climb.Rows], _ => new("") { IsLast = true });
                 break;
             }
 
@@ -241,6 +241,7 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                     if (link[i] >= 0) Interlocked.Add(ref words[link[i]], 1 << Rising.Bits);
                 });
                 Rises(rise.Kernel, rows, rise.Loops);
+                Made(rise.Kernel, rows, _ => new("") { IsLast = true });
                 break;
             }
 

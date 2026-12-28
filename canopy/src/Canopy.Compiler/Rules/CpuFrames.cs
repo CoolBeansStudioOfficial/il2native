@@ -289,9 +289,24 @@ static class CpuFrames
 
     /// <summary>
     /// Solves rows from their parents'. Where parents come before all their children, or after them, one core goes over the rows once.
-    /// Otherwise it finds the way from a row to the first above it that is done, and comes back along it.
+    /// Otherwise it finds the way from a row to the first above it that is done, and comes back along it. Rows are then met in any order, so a small state
+    /// is only in the mark of its row, which is near, and goes to its column once all rows are done, in their order.
     /// </summary>
     const string Climb = Kernel + """
+                    if (o.IsLast)
+                    {
+                        for (var i = from; i < to; i++)
+                        {
+                            §for state§
+                            §if first§
+                            if (§done§[i] > 1) global::Canopy.Cpu.CpuColumns.Keep(ref §known§[i], §unless truth§(§kind§)§end§(§done§[i] - 2)§if truth§ != 0§end§);
+                            §end§
+                            §end§
+                        }
+
+                        return;
+                    }
+
                     §lines start§
                     if (o.Direction != 0)
                     {
@@ -302,34 +317,47 @@ static class CpuFrames
                             var s§state§ = up < 0 ? §first§ : §unless truth§(§kind§)§end§§known§[up]§if truth§ != 0§end§;
                             §end§
                             §lines body§
+                            §for state§
+                            §if first§
+                            global::Canopy.Cpu.CpuColumns.Keep(ref §known§[i], §next§);
+                            §end§
+                            §end§
                         }
 
                         return;
                     }
 
-                    var path = new int[64];
+                    var path = new int[global::System.Math.Min(64, o.Remembered)];
+                    global::System.Collections.Generic.Stack<int> parts = new();
                     for (var start = from; start < to; start++)
                     {
                         var above = start;
+                    climb:
                         var length = 0;
                         byte mark = 0;
                         while (above >= 0 && (mark = global::System.Threading.Volatile.Read(ref §done§[above])) == 0)
                         {
                             if (length == path.Length)
                             {
-                                if (length > §done§.Length) { o.Count = 1; return; }
-                                global::System.Array.Resize(ref path, 2 * length);
+                                if (length < o.Remembered) global::System.Array.Resize(ref path, (int)global::System.Math.Min(2L * length, o.Remembered));
+                                else
+                                {
+                                    // Of a longer way only where each part begins is remembered. The rows of a part are met again once those above it are done.
+                                    if ((long)parts.Count * length > §done§.Length) { o.Count = 1; return; }
+                                    parts.Push(path[0]);
+                                    length = 0;
+                                }
                             }
 
                             path[length++] = above;
                             above = §link§[above];
-                            if (length < o.Furthest) continue;
-
-                            o.IsLeft = true;
-                            return;
                         }
 
-                        if (length == 0) continue;
+                        if (length == 0)
+                        {
+                            if (!parts.TryPop(out above)) continue;
+                            goto climb;
+                        }
 
                         // A small state is in the mark, so that the row above is not looked up in another column as well.
                         §for state§
@@ -342,8 +370,16 @@ static class CpuFrames
                             §for state§
                             s§state§ = §next§;
                             §end§
-                            global::System.Threading.Volatile.Write(ref §done§[i], §for state§§if first§global::Canopy.Cpu.CpuColumns.MarkOf(s§state§)§end§§end§);
+                            §for state§
+                            §if first§
+                            mark = global::Canopy.Cpu.CpuColumns.MarkOf(s§state§);
+                            if (mark == 1) global::Canopy.Cpu.CpuColumns.Keep(ref §known§[i], s§state§);
+                            §end§
+                            §end§
+                            global::System.Threading.Volatile.Write(ref §done§[i], mark);
                         }
+
+                        if (parts.TryPop(out above)) goto climb;
                     }
         """ + End;
 
@@ -389,9 +425,21 @@ static class CpuFrames
 
     /// <summary>
     /// Solves rows from their children, whose states may be combined in any order. If parents come before or after all their children, one
-    /// core goes over the rows once. Otherwise it climbs from those without children.
+    /// core goes over the rows once. Otherwise it climbs from those without children. Rows are then met in any order, so a climb only finds the state of
+    /// the children of each, and what the row has by it is stored once all rows are done, in their order.
     /// </summary>
     const string Rise = Kernel + """
+                    if (o.IsLast)
+                    {
+                        for (var i = from; i < to; i++)
+                        {
+                            var state = §words§[i] & 7;
+                            §lines body§
+                        }
+
+                        return;
+                    }
+
                     global::System.ReadOnlySpan<byte> combined = [§combined§];
                     if (o.Direction != 0)
                     {
@@ -420,9 +468,9 @@ static class CpuFrames
                         }
 
                         var state = §words§[i] & 7;
-                        §lines body§
+                        §lines start§
                         solved++;
-                        if (§link§[i] >= 0) rising.Give(§link§[i], §next§);
+                        if (§link§[i] >= 0) rising.Give(§link§[i], §going§);
                     }
 
                     o.Count = solved;
