@@ -56,7 +56,11 @@ static class GpuAdvancing
 
         // How many rows of each source this round takes, and whether it takes those of the last one again, because they led to more than there is room for.
         fn decide(is_first: bool, sources: u32) -> vec2<u32> {
-            let room = max(state[4] / WORDS_FOR_FOUND, 4096u);
+            // As many as twice the facts that there are, so that memory and rounds follow from the facts and not from how much memory a run was given, and at least so many that
+            // rounds are worth their while. Where memory is short, half of what is free.
+            let facts_there = select(state[script[4]], 0u, is_first);
+            let free = state[4] - min(state[4], state[2]);
+            let room = max(min(max(2u * facts_there, FOUND_AT_LEAST), free / (2u * WORDS_FOR_FOUND)), 4096u);
             let largest = max(state[script[13]] / BYTES_FOR_ROW, 1024u);
             var limit = state[script[14]];
             var is_over = false;
@@ -136,13 +140,16 @@ static class GpuAdvancing
                 state[script[4]] = logged;
             }
         }
-        """.Replace("BYTES_FOR_ROW", $"{BytesForRow}u").Replace("WORDS_FOR_FOUND", $"{WordsForFound}u").Replace("FIRST_SOURCE", "16u");
+        """.Replace("BYTES_FOR_ROW", $"{BytesForRow}u").Replace("WORDS_FOR_FOUND", $"{WordsForFound}u").Replace("FOUND_AT_LEAST", $"{FoundAtLeast}u").Replace("FIRST_SOURCE", "16u");
 
     /// <summary>
-    /// For how many words of the heap a part of rules may find one row for the next part or for a fact. Each has its row, its place, what the next part needs, a record and two to four
-    /// places in the table by which facts are found. If rows lead to more, the round ends there, and the next one takes fewer of them.
+    /// How many words a row takes at most that a part of rules finds for the next part or for a fact: its row, its place, what the next part needs, a record and two to four
+    /// places in the table by which facts are found. If rows lead to more of them than a round may find, it ends there, and the next one takes fewer of those rows.
     /// </summary>
     public const int WordsForFound = 48;
+
+    /// <summary>How many a part may find in any round for which there is memory.</summary>
+    public const int FoundAtLeast = 1 << 18;
 
     /// <summary>For how many bytes that a run may use one new row of a fact is gone over in the first round. After that, what rows have led to says how many are.</summary>
     public const int BytesForRow = 1 << 10;
