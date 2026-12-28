@@ -595,9 +595,9 @@ public class JoinTests
     }
 
     /// <summary>
-    /// Every row meets every other, and few pairs are kept.
+    /// Every row meets every other, and few pairs are kept. With 30,000 rows there are 900 million pairs, for which no card here has memory. So nothing may be stored for each.
     /// </summary>
-    [Theory, InlineData(300), InlineData(5_000)]
+    [Theory, InlineData(300), InlineData(5_000), InlineData(30_000)]
     public void Many_pairs_of_which_few_are_kept_are_found(int rows)
     {
         var program = Build.Load("""
@@ -653,6 +653,6 @@ public class JoinTests
         var host = program.GetType("Host")!;
         var input = host.GetMethod("Fill")!.Invoke(null, [rows])!;
         var expected = $"{host.GetMethod("Expected")!.Invoke(null, [])}";
-        Assert.All(Devices.Parallel, device => Assert.Equal((device.Name, expected), (device.Name, (string)host.GetMethod("Run")!.Invoke(null, [input, device])!)));
+        Assert.All(Devices.Parallel.Where(d => rows <= 5_000 || d.Backend != Backend.WebGpu), device => Assert.Equal((device.Name, expected), (device.Name, (string)host.GetMethod("Run")!.Invoke(null, [input, device])!)));
     }
 }

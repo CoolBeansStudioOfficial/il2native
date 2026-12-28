@@ -9,6 +9,9 @@ static partial class CudaLibrary
     /// <summary>How many rows of each lane a tile of a chain has at most. Registers hold what is known of them.</summary>
     public const int RowsInLane = 16;
 
+    /// <summary>How many rows a lane of the kernel that compacts takes at once: fewer, the more words each of them keeps.</summary>
+    public static int RowsKept(int words) => words <= 2 ? 8 : words <= 6 ? 4 : words <= 12 ? 2 : 1;
+
     /// <summary>How many rows can be shared among all warps at a time, and from how many that wait for a row on it is worth it.</summary>
     public const int MostJobs = 4096, LargeJob = 512;
 

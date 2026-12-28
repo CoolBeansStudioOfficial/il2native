@@ -24,7 +24,7 @@ static class CudaFrames
         Role.Apply => Apply,
         Role.Sizes => Sizes,
         Role.Emplace => Emplace,
-        Role.Compact => Compact(RowsAtOnce(variant)),
+        Role.Compact => Compact(CudaLibrary.RowsKept(variant)),
         Role.Chain => Chain,
         Role.Links => Links,
         Role.Count => Count,
@@ -113,11 +113,9 @@ static class CudaFrames
 
     /// <summary>
     /// Makes at most one row from each. What it makes is kept in registers until it is known where it goes, so everything is read and
-    /// computed once.
+    /// computed once. Where nobody knows how many there will be, there may be room for fewer.
     /// </summary>
     /// <param name="each">How many rows each lane has of a tile.</param>
-    /// <summary>How many rows a lane of the kernel that compacts takes at once: fewer, the more words each of them keeps.</summary>
-    static int RowsAtOnce(int words) => words <= 2 ? 8 : words <= 6 ? 4 : words <= 12 ? 2 : 1;
 
     /// <summary>
     /// Which owner a row belongs to, among rows of which <c>places</c> says where each owner's begin, with their number after the last: the last
@@ -148,8 +146,8 @@ static class CudaFrames
 
     static string Compact(int each) => Columns + Owners + """
         own uint made;
-        §for kept§
-        own §kind§ x§kept§;
+        §for delayed§
+        own §kind§ x§delayed§;
         §end§
 
         """ + Called + """
@@ -158,8 +156,8 @@ static class CudaFrames
         }
 
         """ + CudaLibrary.Chain(
-            "§rows§", "made = 0u; each((int)row); return made;", "if (value != 0u) { §for kept§§column§[place] = x§kept§; §end§}", "state[arg(1u)] = total;", isFlag: true, each, before: Find,
-            keep: j => $"§for kept§var k{j}_§kept§ = x§kept§; §end§", give: j => $"§for kept§x§kept§ = k{j}_§kept§; §end§");
+            "§rows§", "made = 0u; each((int)row); return made;", "if (value != 0u) { §for delayed§if (place < §size column§) { §column§[place] = x§delayed§; } §end§}", "state[arg(1u)] = total;", isFlag: true, each, before: Find,
+            keep: j => $"§for delayed§var k{j}_§delayed§ = x§delayed§; §end§", give: j => $"§for delayed§x§delayed§ = k{j}_§delayed§; §end§");
 
     /// <summary>Makes rows findable by the hash of a key.</summary>
     static readonly string Chain = Columns + Called + """

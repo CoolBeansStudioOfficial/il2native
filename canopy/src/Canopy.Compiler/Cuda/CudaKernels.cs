@@ -56,7 +56,7 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
         var writer = recorder.Record(w => w.KeepMade(writes, body(w)));
         var words = writes.Sum(c => recorder.IsWide(c) ? 2 : 1);
         return kernels.Add(
-            () => new(Role.Compact, rows) { Variant = words, Inner = [Fill.Body(writer), .. writes.Select(c => new Fill(Role.Kept, c) { Kind = RegisterOf(c) })] }, [writer]);
+            () => new(Role.Compact, rows) { Variant = words, Inner = [Fill.Body(writer), .. writes.Select(c => new Fill(Role.Delayed, c) { Kind = RegisterOf(c) })] }, [writer]);
     }
 
     public override (bool LeavesOut, bool GoesOver) IsPartial(Action<KernelWriter> body)
