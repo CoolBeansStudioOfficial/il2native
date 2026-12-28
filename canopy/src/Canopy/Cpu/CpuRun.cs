@@ -1231,10 +1231,14 @@ partial class CpuRun
         var after = Column(along.After);
         var carried = new long[size + along.Totals];
 
+        var one = new CpuRows("") { Carried = carried };
+        var classesFound = 0;
+        foreach (var row in of)
+            if (row >= 0) classesFound++;
+
         // Each number of the table takes as long to find as going on by one row.
-        if (rows <= states * of.Count(row => row >= 0))
+        if (rows <= states * classesFound)
         {
-            var one = new CpuRows("") { Carried = carried };
             kernel(columns, 0, 0, one);
             for (var row = 0; row < rows; row++)
             {
@@ -1247,20 +1251,20 @@ partial class CpuRun
         }
 
         var machine = new Machine(states);
-        for (var state = 0; state < states; state++)
+        for (var state = 0; state < states; state++) machine.Values[state] = (byte)along.States[state][0];
+        for (var byteRead = 0; byteRead < of.Length; byteRead++)
         {
-            machine.Values[state] = (byte)along.States[state][0];
-            for (var one = 0; one < 256; one++)
+            if (of[byteRead] < 0) continue;
+            for (var state = 0; state < states; state++)
             {
-                if (of[one] < 0) continue;
                 along.States[state].CopyTo(carried, 0);
-                kernel(columns, of[one], of[one] + 1, new("") { Carried = carried });
-                machine.Set(one, state, (byte)Math.Max(Number(carried), 0));
+                kernel(columns, of[byteRead], of[byteRead] + 1, one);
+                machine.Set(byteRead, state, (byte)Math.Max(Number(carried), 0));
             }
         }
 
         // The kernel says what the first row is given.
-        kernel(columns, 0, 0, new("") { Carried = carried });
+        kernel(columns, 0, 0, one);
         var start = (byte)Number(carried);
         columns[along.Class] = kept;
 
