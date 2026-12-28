@@ -185,7 +185,97 @@ public class ProgramTests
     }
 
     /// <summary>
-    /// States that no table drives, on many rows. A step that only permutes them keeps all 32 apart for ever, so that each part would be gone
+    /// A chain of many choices, each inside the one before. No back end branches at each: a WebGPU shader may not nest that deep.
+    /// </summary>
+    [Fact]
+    public void A_long_chain_of_choices_runs_on_every_device()
+    {
+        var chain = string.Join("", Enumerable.Range(0, 200).Select(i => $"x == {i} ? {i * 7} : ")) + "x";
+        var program = Build.Load($$"""
+            using Canopy;
+            [Table] public readonly partial record struct N(int Value);
+            [Fact(Combine.Only)] public readonly partial record struct Got(Ref<N> N, int Is);
+            static class Rules
+            {
+                static int Of(int x) => {{chain}};
+
+                [Rule] static Facts<Got> All(Table<N> ns) => from n in ns.Rows select new Got(n, Of(n.Value));
+            }
+            [Stage(Reads = [typeof(N)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(S)], Outputs = [typeof(Got)])] public static partial class P;
+            public static class Host
+            {
+                public static object Fill(int rows)
+                {
+                    var (input, random) = (new P.Input(), new System.Random(rows));
+                    for (var i = 0; i < rows; i++) input.N.Add(new(random.Next(-5, 210)));
+                    return input;
+                }
+            }
+            """);
+        var type = program.GetType("P")!;
+        foreach (var rows in (int[])[0, 1, 1000])
+        {
+            var input = program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [rows])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in Devices.For(rows).Append(Device.Cores))
+                Agreement.SameSolved(type, input, expected, device, $"{rows} rows, {device.Name}");
+        }
+    }
+
+    /// <summary>
+    /// A machine of more than 16 states is found by a table too, by more shuffles a row. Here the states are turned round by one letter and
+    /// halved by another, so that they stay apart over some stretches and meet over others.
+    /// </summary>
+    [Theory]
+    [InlineData(17)]
+    [InlineData(32)]
+    [InlineData(33)]
+    [InlineData(64)]
+    public void Machines_of_many_states_that_a_table_drives_agree(int count)
+    {
+        var states = string.Join(", ", Enumerable.Range(0, count).Select(i => "S" + i));
+        string Chain(Func<int, int> next) => string.Join("", Enumerable.Range(0, count - 1).Select(i => $"s == S.S{i} ? S.S{next(i)} : ")) + $"S.S{next(count - 1)}";
+        var source = $$"""
+            using Canopy;
+            public enum S : byte { {{states}} }
+            public enum Letter : byte { Stay, Turn, Halve }
+            [Table] public readonly partial record struct N(Letter Kind);
+            [Fact(Combine.Only)] public readonly partial record struct Got(Ref<N> N, S Is);
+            static class Rules
+            {
+                static S Step(S s, Letter l) => l == Letter.Stay ? s : l == Letter.Turn ? {{Chain(i => (i + 1) % count)}} : {{Chain(i => i / 2)}};
+
+                [Rule] static Facts<Got> Steps(Table<N> ns) => from s in ns.SolveSequence(S.S3, (N n, S was) => Step(was, n.Kind)) select new Got(s.Row, s.After);
+            }
+            [Stage(Reads = [typeof(N)], Rules = [typeof(Rules)])] public static class Stepping;
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(Stepping)], Outputs = [typeof(Got)])] public static partial class P;
+            public static class Host
+            {
+                public static object Fill(int rows, int halves)
+                {
+                    var (input, random) = (new P.Input(), new System.Random(rows + halves));
+                    for (var i = 0; i < rows; i++) input.N.Add(new(random.Next(1000) < halves ? Letter.Halve : (Letter)random.Next(2)));
+                    return input;
+                }
+            }
+            """;
+        var generated = Build.Compile(source).Compilation.SyntaxTrees.SelectMany(t => t.ToString().Split('\n')).Where(l => l.Contains("Parallel.Along(")).ToList();
+        Assert.NotEmpty(generated);
+        Assert.All(generated, line => Assert.DoesNotContain(", -1, -1)", line));
+        var program = Build.Load(source);
+        var type = program.GetType("P")!;
+        foreach (var (rows, halves) in (ValueTuple<int, int>[])[(0, 0), (1, 0), (9, 0), (10_000, 0), (70_001, 1), (300_000, 100)])
+        {
+            var input = program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [rows, halves])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in Devices.For(rows).Append(Device.Cores).Append(new CpuDevice(new(16, 4096))))
+                Agreement.SameSolved(type, input, expected, device, $"{rows} rows, {device.Name}");
+        }
+    }
+
+    /// <summary>
+    /// States whose next value sees the row through comparisons, on many rows. A step that only permutes them keeps all 32 apart for ever, so that each part would be gone
     /// over once for each, and one core goes over the rows alone. One that leads them together has parts gone over once for each that is left,
     /// with what is counted along the way. Both give what one row after another does.
     /// </summary>
@@ -202,7 +292,7 @@ public class ProgramTests
         var counted = isMeeting
             ? "[Rule] static Facts<Count> Counts(Table<N> ns) => from p in (from n in ns.Rows orderby n select n).RunningTotal(n => n.Weight) select new Count(p.Row, p.Before);"
             : "[Rule] static Facts<Count> Counts(Table<N> ns) => from n in ns.Rows select new Count(n, n.Weight);";
-        var program = Build.Load($$"""
+        var source = $$"""
             using Canopy;
             public enum S : byte { {{states}} }
             [Table] public readonly partial record struct N(int Turn, int Weight);
@@ -226,7 +316,13 @@ public class ProgramTests
                     return input;
                 }
             }
-            """);
+            """;
+        // The step sees a row through what two comparisons say, so a table finds the state, for classes of rows that a kernel writes.
+        var along = Build.Compile(source).Compilation.SyntaxTrees.SelectMany(t => t.ToString().Split('\n')).Single(l => l.Contains("Parallel.Along("));
+        // With a running total beside them a table does not take the states, which is what keeps that way of dividing tested.
+        if (isMeeting) Assert.Contains(", -1) {", along);
+        else Assert.DoesNotContain(", -1) {", along);
+        var program = Build.Load(source);
         var type = program.GetType("P")!;
         foreach (var rows in (int[])[1000, 70_000, 300_001])
         {

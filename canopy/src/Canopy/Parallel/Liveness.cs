@@ -79,7 +79,7 @@ sealed class Liveness
         Rise c => [.. c.Writes, c.Words],
         Walk c => [c.Marks],
         Fold c => c.Results.SelectMany(r => r.Columns.Append(r.Flags)),
-        Along c => [.. c.Results.SelectMany(r => r.Columns.Append(r.Bytes)), .. c.Changes, .. c.Class < 0 ? [] : new[] { c.Before }],
+        Along c => [.. c.Results.SelectMany(r => r.Columns.Append(r.Bytes)), .. c.Changes, .. c.Class < 0 ? [] : new[] { c.Before }, .. c.Classify < 0 ? [] : new[] { c.Class }],
         Chain c => [.. c.Words, c.Heads, c.Next],
         Quotient => [],
         Gather c => [c.Start, c.Members],

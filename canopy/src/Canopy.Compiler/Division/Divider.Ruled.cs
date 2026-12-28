@@ -386,6 +386,8 @@ sealed partial class Divider
                 KernelForm.SpreadCount or KernelForm.SpreadFirst or KernelForm.Spread or KernelForm.SpreadInRounds or KernelForm.Link => AddSpread(step, command, kernel.Label, rows, form),
                 KernelForm.Fold => Folding(),
                 KernelForm.Along or KernelForm.Measure => Along(kernel.Number == (int)KernelForm.Measure),
+                // What it writes is all that it does.
+                KernelForm.Classify => cpu.AddAlong([], _ => [], (w, _) => Tell(w, partition, told!, 1), [], [named[new(Parameter.AlongClass, command.At.At, 0)]]),
                 KernelForm.Each when together.Count > 0 => own.Add(All([.. together, (Store, writes)]), [.. together.SelectMany(t => t.Writes), .. writes], rows),
                 KernelForm.Each => own.Add(Store, writes, rows),
                 KernelForm.Bytes => cpu.AddAlong([], _ => [], (w, _) =>

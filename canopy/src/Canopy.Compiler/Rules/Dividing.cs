@@ -246,6 +246,9 @@ public enum KernelForm
 
     /// <summary>Rows change columns that are there, or leave themselves out, where they are: the CPU's forms of <see cref="Some"/> and the changes.</summary>
     SomeInPlace, Update,
+
+    /// <summary>Rows write which class of them they are, for a table that is for classes.</summary>
+    Classify,
 }
 
 /// <summary>One thing that a body does for its row.</summary>

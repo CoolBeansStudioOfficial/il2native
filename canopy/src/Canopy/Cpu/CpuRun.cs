@@ -1173,26 +1173,66 @@ partial class CpuRun
         var size = along.States[0].Length;
         var every = new byte[257];
         for (var i = 0; i < 256; i++) every[i + 1] = (byte)i;
-        var held = columns[along.Class]!;
-        var table = new Vector128<byte>[256];
-        var values = Vector128<byte>.Zero;
+
+        // With classes of rows, a kernel says which each is, and the table is filled from a row of each class that there is. Without
+        // them the classes are the bytes of a column, and it is filled from a column that has every byte once.
+        Array held, kept;
+        int[] of;
+        if (along.Classify >= 0)
+        {
+            // A kernel writes numbers, and the table is looked up by bytes.
+            Charge(5L * rows);
+            var numbers = arrays.Rent<int>(rows);
+            var classes = GC.AllocateUninitializedArray<byte>(rows);
+            columns[along.Class] = numbers;
+            var classify = program.Cpu[along.Classify];
+            (held, kept) = (classes, numbers);
+            var found = new int[workers.PartsOf(rows)][];
+            workers.For(rows, (part, from, to) =>
+            {
+                // What is written is read again while it is near.
+                var mine = found[part] = Machine.NoRows();
+                for (var begin = from; begin < to; begin += Machine.Block)
+                {
+                    var end = Math.Min(begin + Machine.Block, to);
+                    classify(columns, begin, end, new("") { Carried = [] });
+                    Machine.Narrow(numbers, classes, begin, end);
+                    Machine.FindRows(classes, begin, end, mine);
+                }
+            });
+
+            // The first row is only taken for its class if there is no other: the kernel gives it the start, whatever it is told that it was given.
+            // The table then says what that becomes, which is all that is looked up.
+            of = Machine.NoRows();
+            foreach (var other in found)
+                for (var i = 0; i < of.Length; i++)
+                    if (of[i] <= 0 && other[i] >= 0) of[i] = other[i];
+        }
+        else
+        {
+            held = kept = columns[along.Class]!;
+            of = [.. Enumerable.Range(1, 256)];
+            columns[along.Class] = every;
+        }
+
+        var machine = new Machine(states);
         var carried = new long[size + along.Totals];
-        columns[along.Class] = every;
         for (var state = 0; state < states; state++)
         {
-            values = values.WithElement(state, (byte)along.States[state][0]);
+            machine.Values[state] = (byte)along.States[state][0];
             for (var one = 0; one < 256; one++)
             {
+                if (of[one] < 0) continue;
                 along.States[state].CopyTo(carried, 0);
-                kernel(columns, one + 1, one + 2, new("") { Carried = carried });
-                table[one] = table[one].WithElement(state, (byte)Math.Max(Number(carried), 0));
+                kernel(columns, of[one], of[one] + 1, new("") { Carried = carried });
+                machine.Set(one, state, (byte)Math.Max(Number(carried), 0));
             }
         }
 
         // The kernel says what the first row is given.
         kernel(columns, 0, 0, new("") { Carried = carried });
-        var start = Vector128.Create((byte)Number(carried));
-        columns[along.Class] = held;
+        var start = (byte)Number(carried);
+        columns[along.Class] = kept;
 
         var bytes = (byte[])held;
         Charge(rows);
@@ -1200,18 +1240,13 @@ partial class CpuRun
         Charge(before.Length - rows);
         columns[along.Before] = before;
         var parts = workers.PartsOf(rows);
-        var (ends, written) = (new Vector128<byte>[parts], new int[parts]);
-        workers.For(rows, (part, from, to) =>
-        {
-            // The identity: each place says what the state of its number becomes.
-            ends[part] = part == 0 ? start : Vector128<byte>.Indices;
-            written[part] = Machine.Run(bytes, table, values, states, before, from, to, ref ends[part]);
-        });
+        var (ends, written) = (new byte[parts][], new int[parts]);
+        workers.For(rows, (part, from, to) => written[part] = machine.Run(bytes, before, from, to, part == 0 ? start : -1, ends[part] = new byte[Machine.Most]));
         var starts = new byte[parts];
-        for (var part = 1; part < parts; part++) starts[part] = ends[part - 1].GetElement(part == 1 ? 0 : starts[part - 1]);
+        for (var part = 1; part < parts; part++) starts[part] = ends[part - 1][part == 1 ? 0 : starts[part - 1]];
         workers.For(rows, (part, from, _) =>
         {
-            if (part > 0) Machine.Write(bytes, table, values, before, from, written[part], Vector128.Create(starts[part]));
+            if (part > 0) machine.Write(bytes, before, from, written[part], starts[part]);
         });
 
         int Number(long[] state) => Array.FindIndex(along.States, s => s.AsSpan().SequenceEqual(state.AsSpan(0, size)));
