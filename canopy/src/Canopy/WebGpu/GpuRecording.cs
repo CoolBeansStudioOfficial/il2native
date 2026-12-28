@@ -61,7 +61,7 @@ sealed class GpuRecording
 
     /// <param name="alignment">What the start of each part of the script must be a multiple of, in words.</param>
     /// <param name="room">The most words the heap can have, which bounds how many rows there can be to sort.</param>
-    /// <param name="rounds">How many rounds are recorded of each loop that has no limit of its own.</param>
+    /// <param name="rounds">How many rounds are recorded of each loop whose number of rounds is not known from the start, in their order. There may be fewer than loops.</param>
     /// <param name="mostRounds">The same for those that nothing is known of yet.</param>
     /// <param name="bounds">From how many rows on it goes which way.</param>
     /// <param name="digits">What sorts by digits on this device.</param>
@@ -665,7 +665,12 @@ sealed class GpuRecording
     {
         Flush();
         isInLoop = true;
-        var count = loop.Rounds == Rounds.DoublingsInInput ? Math.Min(loop.Limit, doublings) : loop.Limit == 0 ? RoundsHere() : loop.Limit;
+        // The longest input says how many doublings are enough, but mostly few are needed or none, and each takes its time even without work. So a run that goes
+        // on from another records as many as that one took, like for a loop without a limit.
+        var isDoubling = loop.Rounds == Rounds.DoublingsInInput;
+        var enough = isDoubling ? Math.Min(loop.Limit, doublings) : loop.Limit;
+        var count = loop.Limit == 0 ? RoundsHere(mostRounds) : isDoubling ? Math.Min(enough, RoundsHere(enough)) : enough;
+        var isCounted = loop.Limit == 0 || isDoubling;
 
         // A command that goes over its rows several times makes as many rounds of one.
         var times = loop.Body.Select(c => c is Push push ? push.Times : 1).DefaultIfEmpty(1).Max();
@@ -682,7 +687,7 @@ sealed class GpuRecording
         }
 
         rule = -1;
-        Repeat(first, count, loop.Limit == 0 ? times : 0);
+        Repeat(first, count, isCounted ? times : 0, isCounted && (loop.Limit == 0 || count * times < enough));
         finished.AddRange(hubs.Values.SelectMany(h => new[] { h.First, h.Second }));
         hubs.Clear();
         foreach (var column in loop.Own) Add(Step.Release, Slot(column));
@@ -692,7 +697,7 @@ sealed class GpuRecording
         ReleaseFinished();
     }
 
-    /// <summary>How many rounds each loop without a limit took: where the state counts them, and how many one of them stands for.</summary>
+    /// <summary>How many rounds each loop took whose number of rounds is not known from the start: where the state counts them, and how many one of them stands for.</summary>
     public IReadOnlyList<(int Count, int Times)> LoopRounds => loopRounds;
 
     readonly List<(int, int)> loopRounds = [];
@@ -700,8 +705,9 @@ sealed class GpuRecording
     /// <summary>How many rounds are recorded of a loop without a limit of which nothing is known.</summary>
     public int MostRounds => mostRounds;
 
-    /// <summary>How many rounds are recorded of the loop without a limit that is being recorded.</summary>
-    int RoundsHere() => loopRounds.Count < rounds.Count ? rounds[loopRounds.Count] : mostRounds;
+    /// <summary>How many rounds are recorded of the loop that is being recorded.</summary>
+    /// <param name="unknown">What to take if no run before says it.</param>
+    int RoundsHere(int unknown) => loopRounds.Count < rounds.Count ? rounds[loopRounds.Count] : unknown;
 
     /// <summary>The steps of the round being recorded that are a leap, if it has one.</summary>
     (int Start, int End) leap;
@@ -769,7 +775,7 @@ sealed class GpuRecording
             Add(Step.Break, goes);
             Run(null, rows, [], mark.Kernel);
             Flush();
-            Repeat(first, Passes, 0);
+            Repeat(first, Passes, 0, false);
             finished.Add(total);
         }
 
@@ -789,8 +795,9 @@ sealed class GpuRecording
     int[] shortcutPlaces = [];
 
     /// <summary>Repeats the steps since one, which are the first round.</summary>
-    /// <param name="times">How many rounds each of them stands for, or zero if it is no failure to need more.</param>
-    void Repeat(int first, int count, int times)
+    /// <param name="times">How many rounds each of them stands for, or zero if they are not counted.</param>
+    /// <param name="isFailure">Whether it is a failure to need more.</param>
+    void Repeat(int first, int count, int times, bool isFailure)
     {
         if (times > 0)
         {
@@ -826,7 +833,7 @@ sealed class GpuRecording
 
         if (last is not null) steps.Add(last);
         (leap, isLeapOnce, leapsFrom) = (default, false, 0);
-        Add(Step.EndLoop, times > 0 ? 1 : 0);
+        Add(Step.EndLoop, isFailure ? 1 : 0);
         isInLoop = false;
         placedInLoop.Clear();
     }
@@ -942,7 +949,7 @@ sealed class GpuRecording
         Compact(active, left, kept);
         Add(Step.If, count, kept, ends, count);
         Add(Step.Break, count);
-        Repeat(first, RoundsHere(), 1);
+        Repeat(first, RoundsHere(mostRounds), 1, true);
 
         var lowest = above;
         Run(GpuCommands.Fill, rows, [rows, lowest, -1]);
@@ -1148,7 +1155,7 @@ sealed class GpuRecording
             Run(null, all, [all, stride, claimed, placed, begins, writeFirst, log, records.Count, .. lists], own);
             finished.AddRange([claimed, .. records.Select(r => r.Slot)]);
             Flush();
-            Repeat(start, RoundsHere(), 1);
+            Repeat(start, RoundsHere(mostRounds), 1, true);
         }
 
         int NewCounts(int count)
@@ -1400,7 +1407,7 @@ sealed class GpuRecording
         Add(Step.Add, round, round, one);
         Add(Step.Break, size);
         Run(GpuClosing.Walk, size, [size, queue, start, words, inStart, inFrom, outStart, outTo, gone, queue, counter, bits, stamps, round, used], group: 1);
-        Repeat(first, RoundsHere(), 1);
+        Repeat(first, RoundsHere(mostRounds), 1, true);
 
         // How many facts each part of a row gives, and where they go.
         var (counted, begins, found) = (NewSlot(), PlaceTotals(parts), Rows(closure[9]));
@@ -1951,7 +1958,7 @@ sealed class GpuRecording
                 yield return default;
                 Add(Step.Hear, Rows(push.News), Slot(push.Changed));
                 Add(Step.Scale, Rows(push.Rounds), Rows(push.Rounds), 1, push.Times);
-                if (hasShortcuts && (RoundsHere() + push.Times - 1) / push.Times > RoundsBeforeShortcuts) FindShortcuts(push);
+                if (hasShortcuts && (RoundsHere(mostRounds) + push.Times - 1) / push.Times > RoundsBeforeShortcuts) FindShortcuts(push);
                 else if (!hasShortcuts && push.Links.Length > 0) Leap(push);
                 break;
             }
