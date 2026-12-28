@@ -632,6 +632,6 @@ static class CudaCommands
     public static IReadOnlyList<string> All { get; } =
     [
         Total, TotalWide, Keep, Groups, Unpack, Expand, Pick, PickBest, GroupTotal, Take, Append, Fill, Scatter, ScatterFar, CountKeys, PlaceKeys, OrderKeys, WriteBytes,
-        Publish, CudaSorting.Sort, .. CudaHashing.All, .. CudaGrowing.All, .. CudaFlowing.All, .. CudaClosing.All, .. CudaComponents.All, .. CudaLeaping.All, .. CudaShortcuts.All,
+        Publish, CudaSorting.Sort, CudaSorting.SortCarrying, .. CudaHashing.All, .. CudaGrowing.All, .. CudaFlowing.All, .. CudaClosing.All, .. CudaComponents.All, .. CudaLeaping.All, .. CudaShortcuts.All,
     ];
 }

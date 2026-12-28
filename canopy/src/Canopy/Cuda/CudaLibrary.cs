@@ -1,8 +1,10 @@
+using System.Text.RegularExpressions;
+
 namespace Canopy.Cuda;
 
 /// <summary>What every CUDA kernel can use, whether it is a command's or was made for a pipeline.</summary>
 /// <remarks>The generator has this file too, because it makes kernels of the same shapes.</remarks>
-static class CudaLibrary
+static partial class CudaLibrary
 {
     /// <summary>How many rows of each lane a tile of a chain has at most. Registers hold what is known of them.</summary>
     public const int RowsInLane = 16;
@@ -14,10 +16,38 @@ static class CudaLibrary
     public const int MostSpread = 15;
 
     /// <summary>A kernel that handles each row by itself. The first number of its script is where the row count is.</summary>
-    public static string ForEach(string body, string helpers = "", string rows = "at(0u)", string after = "", string row = "row") => helpers + $"void each(uint {row}) {{\n" + body + "\n}\n" + RowsOf(rows, after);
+    /// <remarks>
+    /// Where its columns are is read once by each thread, and not for each row: 100 million numbers written to places that are near each other took 20 ms
+    /// with four such looks for each, and 4 ms without.
+    /// </remarks>
+    public static string ForEach(string body, string helpers = "", string rows = "at(0u)", string after = "", string row = "row") =>
+        helpers + Finding(body) + $"void each(uint {row}) {{\n" + Columns().Replace(body, "near_$1_$2") + "\n}\n" + RowsOf(rows, after, FindColumns);
+
+    const string FindColumns = "find_columns();";
+
+    [GeneratedRegex(@"\b(words|wides|bytes)\((\d+)u\)")]
+    private static partial Regex Columns();
+
+    [GeneratedRegex(@"\bnear_(words|wides|bytes)_(\d+)\b")]
+    private static partial Regex Near();
+
+    [GeneratedRegex("^.*void find_columns\\(\\).*\n", RegexOptions.Multiline)]
+    private static partial Regex Found();
+
+    /// <summary>The line that has registers for where the columns are that a body names, and the function that reads them.</summary>
+    static string Finding(string body)
+    {
+        var named = Columns().Matches(body).Select(m => (Kind: m.Groups[1].Value, Number: m.Groups[2].Value)).Distinct().ToList();
+        static string TypeOf(string kind) => kind switch { "words" => "uint*", "wides" => "ulong*", _ => "byte*" };
+        return string.Concat(named.Select(n => $"own {TypeOf(n.Kind)} near_{n.Kind}_{n.Number}; "))
+            + $"void find_columns() {{ {string.Concat(named.Select(n => $"near_{n.Kind}_{n.Number} = {n.Kind}({n.Number}u); "))}}}\n";
+    }
+
+    /// <summary>The same text as each row's body said it, for whoever has only a row for each thread.</summary>
+    public static string EachTime(string text) => Near().Replace(Found().Replace(text, ""), "$1($2u)");
 
     /// <summary>How the text of a kernel ends that does nothing but handle as many rows as the first number of its script says.</summary>
-    public static readonly string EachRow = RowsOf("at(0u)");
+    public static readonly string EachRow = RowsOf("at(0u)", before: FindColumns);
 
     /// <summary>The kernel that calls <c>each</c> for every row.</summary>
     /// <param name="before">What each thread does first, and what it does after its last row.</param>

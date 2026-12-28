@@ -112,7 +112,7 @@ static class CudaSorting
     /// there, or three zeros, then words. If that is <see cref="OnlyRegions"/>, there is one word, and rows are only
     /// put together by its highest 8 bits. Then neither the order nor the keys have a place at first, and if the rows are in order already, nothing is written.
     /// </summary>
-    public static readonly string Sort = $$"""
+    static string SortBy(bool carries) => $$"""
         const uint WORDS = 13u;
         shared uint counts[2048];
         shared uint items[{{RowsInBlock}}];
@@ -418,7 +418,7 @@ static class CudaSorting
             // The rows are in no order that memory knows once 32 bits have been sorted by, so to read the next ones takes about as long as four passes where
             // rows are many. There these bits move along with the rows, and the places of both change their roles when it is their turn. The last ones end
             // in the places of keys.
-            var carries = arg(10u) != 0u && at(12u) != 0ul;
+            var carries = {{(carries ? "at(12u) != 0ul" : "false")}};
             for (uint part = 0u; part < size; part += 32u) {
                 var phase = 2u + part / 32u * 6u;
                 var bits = size - part;
@@ -443,11 +443,6 @@ static class CudaSorting
                         else {
                             if (!isFirst) { {{CudaLibrary.Each(Together, j => $"from{j} = order[from{j}];\n")}} }
                             {{KeysOf(Together)}}
-                            if (isFollowed) {
-                                {{NoKeys(Together, "next")}}
-                                {{KeysOf(Together, "next", "(part + 32u)")}}
-                                {{CudaLibrary.Each(Together, j => $"if (row + {256 * j}u < stop) {{ rest[row + {256 * j}u] = next{j}; }}\n")}}
-                            }
                         }
                         {{CudaLibrary.Each(Together, j => $$"""
                             if (row + {{256 * j}}u < stop) {
@@ -458,6 +453,13 @@ static class CudaSorting
                                 if (bits > 24u) { atomicAdd(&counts[768u + (k{{j}} >> 24)], 1u); }
                             }
 
+                            """)}}
+                        {{(!carries ? "" : $$"""
+                            if (isFollowed) {
+                                {{NoKeys(Together, "next")}}
+                                {{KeysOf(Together, "next", "(part + 32u)")}}
+                                {{CudaLibrary.Each(Together, j => $"if (row + {256 * j}u < stop) {{ rest[row + {256 * j}u] = next{j}; }}\n")}}
+                            }
                             """)}}
                     }
                     done += 1u;
@@ -540,6 +542,7 @@ static class CudaSorting
                         sync();
                         var nextOrder = place_of(3u);
                         {{CudaLibrary.Each(Each, j => $"if (tid + {256 * j}u < here) {{ nextOrder[starts[r{j} >> 16] + tid + {256 * j}u] = items[tid + {256 * j}u]; }}\n")}}
+                        {{(!carries ? "" : $$"""
                         if (isFollowed) {
                             var rest = place_of(6u);
                             {{CudaLibrary.Each(Each, j => $"uint rest{j} = 0u; if (row + {32 * j}u < rows) {{ rest{j} = rest[row + {32 * j}u]; }}\n")}}
@@ -549,6 +552,7 @@ static class CudaSorting
                             var nextRest = place_of(7u);
                             {{CudaLibrary.Each(Each, j => $"if (tid + {256 * j}u < here) {{ nextRest[starts[r{j} >> 16] + tid + {256 * j}u] = items[tid + {256 * j}u]; }}\n")}}
                         }
+                        """)}}
                         done += 1u;
                     }
                     finish(pass, done, tiles_);
@@ -566,4 +570,7 @@ static class CudaSorting
             }
         }
         """;
+
+    /// <summary>The kernel, and the one that can move the next 32 bits along with the rows. That takes more registers, and so fewer blocks at a time.</summary>
+    public static readonly string Sort = SortBy(false), SortCarrying = SortBy(true);
 }

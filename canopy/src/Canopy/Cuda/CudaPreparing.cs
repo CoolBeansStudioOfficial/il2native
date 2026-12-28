@@ -1145,7 +1145,7 @@ static class CudaPreparing
     static string InFew(string kernel, int number)
     {
         var isEach = kernel.EndsWith(CudaLibrary.EachRow, StringComparison.Ordinal);
-        var text = isEach ? kernel[..^CudaLibrary.EachRow.Length] : kernel[..kernel.IndexOf("kernel(256)", StringComparison.Ordinal)];
+        var text = isEach ? CudaLibrary.EachTime(kernel[..^CudaLibrary.EachRow.Length]) : kernel[..kernel.IndexOf("kernel(256)", StringComparison.Ordinal)];
         var names = Regex.Matches(text, @"^(?:const )?(?:void|bool|uint|ulong|int) (\w+)(?=\(| = )", RegexOptions.Multiline).Select(m => m.Groups[1].Value).Distinct().ToList();
         if (!isEach && !names.Contains("value_of")) throw new NotSupportedException("A command that is not made of what each row does cannot be carried out by a preparation.");
         foreach (var name in names)
