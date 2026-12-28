@@ -391,8 +391,9 @@ static class GpuCommands
                         those |= those >> 1u;
                         state[a] = countOneBits(those & 0x01010101u) & 1u;
                     }
-                    // A place for rows of which nobody knows how many there will be: for all of so many, or for a part of the words of the heap if that is less. It
-                    // gets none if there is not so much. A row has a number of 31 bits, and more rows than that would have to be stored somewhere.
+                    // A place for rows of which nobody knows how many there will be: for all of so many, or for as many as there is room for
+                    // next to each other. This column has c words for each, and together with those that get a place after it for the same rows d. A row has a number of 31 bits, and
+                    // more rows than that would have to be stored somewhere.
                     case 31u: {
                         if (state[b] > 0x7fffffffu) {
                             state[0] = 1u;
@@ -401,7 +402,16 @@ static class GpuCommands
                         }
                         can_fail = true;
                         is_spare = true;
-                        place(a, multiply(min(state[b], state[4] / d), c));
+                        var widest = 0u;
+                        var begins_at = 0u;
+                        for (var k = 0u; k <= held; k++) {
+                            var ends_at = state[4];
+                            if (k < held) { ends_at = PLACES[FIRST + 3u * k + 1u]; }
+                            widest = max(widest, ends_at - begins_at);
+                            if (k < held) { begins_at = PLACES[FIRST + 3u * k + 1u] + PLACES[FIRST + 3u * k + 2u]; }
+                        }
+                        // A column begins at a multiple of four words, so up to three of them are lost with each.
+                        place(a, multiply(min(state[b], (widest - min(widest, 4u * d)) / d), c));
                         state[{{GpuState.Spare}}] += rounded(state[a + 1u]);
                         can_fail = false;
                         is_spare = false;
