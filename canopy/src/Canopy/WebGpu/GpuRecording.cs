@@ -1129,7 +1129,10 @@ sealed class GpuRecording
         var (before, first, rows) = (NewCounts(sources + 1), NewCounts(sources), NewCounts(sources));
 
         // Where the new rows of each fact are put, and how many of its rows have been gone over. There may be more of them than one round takes.
-        var (writeFirst, done) = (NewCounts(facts.Length), NewCounts(facts.Length));
+        var (writeFirst, done) = (NewCounts(facts.Length), NewCounts(sources));
+
+        // How many rows of each source a round takes, how many rows a part may find from them, and how many each part has found.
+        var (portion, mostFound, eachFound) = (NewCount(), NewCount(), NewCounts(advance.Parts.Length));
         var grows = Array.ConvertAll(facts, _ => NewCount());
         var known = Array.ConvertAll(facts, f => Rows(f.Rows));
         var (logged, loggedBefore, nothing) = (NewCount(), NewCount(), NewCount());
@@ -1238,7 +1241,10 @@ sealed class GpuRecording
                 Flush();
                 finished.Add(counted);
                 var (found, total, shares) = (NewCount(), NewCount(), NewCount());
-                Add(Step.Read, found, places, items);
+
+                // If that is too much, nothing more is done with it, and the next round takes fewer of the same rows.
+                Add(Step.Read, eachFound + p, places, items);
+                Add(Step.IfAtMost, found, eachFound + p, mostFound, eachFound + p);
                 (owner, member) = (NewSlot(), NewSlot());
                 Place(owner, found);
                 Place(member, found);
@@ -1292,9 +1298,10 @@ sealed class GpuRecording
         void Settle(bool isFirst) => Run(
             GpuAdvancing.Settle, one,
             [
-                isFirst ? 1 : 0, added, placed, begins, logged, loggedBefore, before, first, rows, facts.Length, sources, writeFirst, done, Allowed,
+                isFirst ? 1 : 0, added, placed, begins, logged, loggedBefore, before, first, rows, facts.Length, sources, writeFirst, done, Allowed, portion, mostFound,
                 .. facts.SelectMany((f, i) => new[] { advance.Uses[i], known[i], grows[i], Slot(f.Columns[0]), WordsPerRow(f.Columns[0]) }),
                 .. advance.Given.SelectMany((g, i) => new[] { advance.Uses[facts.Length + i], Rows(g), 0, 0, 0 }),
+                advance.Parts.Length, .. Enumerable.Range(eachFound, advance.Parts.Length),
             ], group: 1);
 
         // Tables whose rows have no room get larger, and with them what has a place for each of their rows.
