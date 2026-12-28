@@ -1548,11 +1548,11 @@ partial class CpuRun
         var left = lookup.Left < 0 ? null : columns.Narrow(lookup.Left);
         int[][] words = [.. lookup.Words.Select(columns.Narrow)];
         var (index, places, shift) = IndexOf(lookup);
-        if (program.KeyTables && words is [var key] && shift > 0 && rows > 0 && rows < 1 << 29)
+        var groups = KeyIndex.GroupsFor(rows);
+        if (program.KeyTables && words is [var key] && shift > 0 && rows > 0 && rows < 1 << 29 && KeyIndex.NumbersFor(groups) <= Array.MaxLength)
         {
-            var slots = NewNarrow(lookup.Members, Rows(4L * rows, 4));
-            workers.For(slots.Length, (_, from, to) => slots.AsSpan(from, to - from).Fill(-1));
-            if (KeyIndex.Table(slots, 2 * rows, key, left, rows, workers) is { } table)
+            var slots = NewNarrow(lookup.Members, Rows(KeyIndex.NumbersFor(groups), 4));
+            if (KeyIndex.Table(slots, groups, key, left, rows, workers) is { } table)
             {
                 columns.Indexes[lookup.Start] = table;
                 NewNarrow(lookup.Start, 1);
