@@ -621,7 +621,7 @@ sealed unsafe class CudaSession : IDisposable
 
         var written = schedule.Rules.Where(r => r.Bytes >= 0).ToDictionary(r => r.Bytes);
         var total = 0UL;
-        foreach (var o in recording.Outputs) total += (final[o.Rows] * (ulong)CudaRecording.SizeOf(schedule.Columns[o.Column]) + 7) / 8 * 8;
+        foreach (var o in recording.Outputs.Where(o => !o.IsNumbers)) total += (final[o.Rows] * (ulong)CudaRecording.SizeOf(schedule.Columns[o.Column]) + 7) / 8 * 8;
         var next = options with { StartingMemory = most, Tried = new() { Answer = (long)Math.Max(total, 1) } };
         if (total > publishedSize)
             return new(RunStatus.NeedsMoreRoom, $"The answer takes {total} bytes, more than was kept ready to read it back.", (long)Math.Max((ulong)most, total), costs) { Computation = computation, Next = next };
@@ -630,6 +630,12 @@ sealed unsafe class CudaSession : IDisposable
         foreach (var o in recording.Outputs)
         {
             var count = (int)final[o.Rows];
+            if (o.IsNumbers)
+            {
+                columns[o.Column] = WebGpu.GpuSession.Numbered(count);
+                continue;
+            }
+
             var from = (byte*)published + at;
             columns[o.Column] = written.ContainsKey(o.Column) ? WebGpu.GpuSession.Copied<byte>(from, count)
                 : schedule.Columns[o.Column] == 'w' ? WebGpu.GpuSession.Copied<long>(from, count)

@@ -25,7 +25,7 @@ sealed record CudaStep(int Kernel, string? Command, int Script, int Rule, int Co
 sealed record CudaLoop(IReadOnlyList<CudaNode> Body, bool IsDecidedBefore = false, bool IsOnce = false) : CudaNode;
 
 /// <summary>An output: where in the state its address and its row count are.</summary>
-sealed record CudaOutput(int Column, int Slot, int Rows);
+sealed record CudaOutput(int Column, int Slot, int Rows, bool IsNumbers = false);
 
 /// <summary>
 /// A schedule as one graph that the card runs by itself. It depends only on the schedule: how much there is to do, how often
@@ -86,7 +86,7 @@ sealed class CudaRecording
         rule = -1;
         foreach (var table in schedule.Facts.Where(f => f.IsOutput || capture))
         {
-            outputs.AddRange(table.Columns.Select(c => new CudaOutput(c, Slot(c), Rows(table.Rows))));
+            outputs.AddRange(table.Columns.Select(c => new CudaOutput(c, Slot(c), Rows(table.Rows), schedule.Numbers.ContainsKey(c))));
             outputs.AddRange(table.Unknown.Select(c => new CudaOutput(c, Slot(c), Rows(table.UnknownRows))));
         }
 
@@ -97,7 +97,7 @@ sealed class CudaRecording
         ReleaseFinished();
         (PublishTo, PublishRoom) = (NewCount(), NewCount());
         var before = NewCount();
-        foreach (var (i, output) in outputs.Index())
+        foreach (var (i, output) in outputs.Where(o => !o.IsNumbers).Index())
         {
             // One preparation has room for so many kernels, and a run that keeps every table has hundreds of outputs.
             if (i > 0 && i % OutputsAtOnce == 0) Flush();
@@ -1739,6 +1739,9 @@ sealed class CudaRecording
                     RunCopy(CudaCommands.Append, Rows(concat.Rows[i]), before[i], Copies(concat.From[i], concat.To));
                 break;
             }
+
+            // Only the host wants that, and writes it itself.
+            case Scatter numbers when schedule.Numbers.TryGetValue(numbers.Result, out var isRead) && !isRead: break;
 
             case Scatter scatter:
             {

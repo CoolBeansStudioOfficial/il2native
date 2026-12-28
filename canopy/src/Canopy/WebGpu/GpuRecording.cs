@@ -15,7 +15,7 @@ sealed record GpuStep(int Kernel, string? Command, int Script, int Work, int Rul
 /// <summary>An output in the order in which outputs are published.</summary>
 /// <param name="Slot">Where in the state its place is.</param>
 /// <param name="Rows">Where in the state its row count is.</param>
-sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow);
+sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow, bool IsNumbers = false);
 
 /// <summary>
 /// A schedule as the kernels of one submission. What each does depends only on the schedule and on the device's
@@ -87,7 +87,7 @@ sealed class GpuRecording
         rule = -1;
         foreach (var table in schedule.Facts.Where(f => f.IsOutput || capture))
         {
-            outputs.AddRange(table.Columns.Select(c => new GpuOutput(c, Slot(c), Rows(table.Rows), WordsPerRow(c))));
+            outputs.AddRange(table.Columns.Select(c => new GpuOutput(c, Slot(c), Rows(table.Rows), WordsPerRow(c), schedule.Numbers.ContainsKey(c))));
             outputs.AddRange(table.Unknown.Select(c => new GpuOutput(c, Slot(c), Rows(table.UnknownRows), WordsPerRow(c))));
         }
 
@@ -1923,6 +1923,9 @@ sealed class GpuRecording
                 break;
             }
 
+            // Only the host wants that, and writes it itself.
+            case Scatter numbers when schedule.Numbers.TryGetValue(numbers.Result, out var isRead) && !isRead: break;
+
             case Scatter scatter:
                 if (scatter.Rest is not null || scatter.IsWhole == true) PlaceColumn(scatter.Result, Rows(scatter.Places));
                 if (scatter.Rest is { } rest)
@@ -2534,7 +2537,7 @@ sealed class GpuRecording
         ReleaseFinished();
         var before = NewCount();
         var works = new List<(GpuOutput Output, int Words, int Before)>();
-        foreach (var output in outputs)
+        foreach (var output in outputs.Where(o => !o.IsNumbers))
         {
             var words = Scaled(output.Rows, output.WordsPerRow);
             works.Add((output, words, before));

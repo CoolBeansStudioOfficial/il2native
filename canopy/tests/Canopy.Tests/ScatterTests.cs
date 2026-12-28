@@ -128,6 +128,9 @@ public class ScatterTests
             Assert.Equal(halves, sort.Halves);
             var order = sort.Order;
             Assert.Contains(schedule.Commands.OfType<Scatter>(), s => s.At == order && s.Value == Schedule.RowNumber);
+
+            // Which row each fact is about is its own number. No card makes that, and the host writes it.
+            Assert.Equal([(schedule.Facts.Single().Columns[0], false)], schedule.Numbers.Select(n => (n.Key, n.Value)));
         }
     }
 

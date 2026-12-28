@@ -41,6 +41,21 @@ public sealed class Schedule
     /// <summary>Where each column is used last, if only outputs are wanted at the end. Every run needs the same.</summary>
     internal Liveness Ends => field ??= new(this, keepsFacts: false, Commands);
 
+    /// <summary>
+    /// The columns of facts that only say of each row which it is, and whether any command reads them. A graphics card does not send those to the host, which writes them itself,
+    /// and does not make them if nobody reads them there.
+    /// </summary>
+    internal IReadOnlyDictionary<int, bool> Numbers => field ??= FindNumbers();
+
+    Dictionary<int, bool> FindNumbers()
+    {
+        var facts = Facts.SelectMany(f => f.Columns.Select(c => (c, f.Rows))).ToLookup(f => f.c, f => f.Rows);
+        return Commands.OfType<Scatter>()
+            .Where(s => s is { At: RowNumber, Value: RowNumber, Rest: null, IsWhole: true } && s.Rows == s.Places && facts[s.Result].Any() && facts[s.Result].All(rows => rows == s.Rows))
+            .Where(s => Commands.Sum(c => Liveness.WrittenBy(c).Count(w => w == s.Result)) == 1)
+            .ToDictionary(s => s.Result, s => Commands.Any(c => c != s && Liveness.ColumnsOf(c).Contains(s.Result)));
+    }
+
     /// <summary>Where <see cref="Texts"/> begin after so many bytes of input.</summary>
     internal static int TextsAfter(int bytes) => (bytes + 3) / 4 * 4;
 
