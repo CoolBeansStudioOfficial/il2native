@@ -72,18 +72,26 @@ public class PrepareTests
         }
     });
 
-    /// <summary>A card's first program has all kernels of the commands translated too, which are many.</summary>
+    /// <summary>
+    /// A card's first program has all kernels of the commands translated too, which are many. The threads for that are those of the whole process, and the tests beside this
+    /// one may have all but one of them for a while. So each card is opened again until it has shown it.
+    /// </summary>
     [Fact]
-    public void Kernels_are_translated_on_several_cores() => OnCards(devices =>
+    public void Kernels_are_translated_on_several_cores()
     {
         if (Environment.ProcessorCount == 1) return;
-        foreach (var device in devices)
-        {
-            Encoded.Prepare(device);
-            var most = device is GpuDevice gpu ? gpu.MostTranslatedAtOnce : ((CudaDevice)device).MostTranslatedAtOnce;
-            Assert.True(most > 1, $"{device.Name}: {most}");
-        }
-    });
+        var most = new Dictionary<string, int>();
+        for (var turn = 0; turn < 10 && (most.Count == 0 || most.Values.Any(m => m < 2)); turn++)
+            OnCards(devices =>
+            {
+                foreach (var device in devices.Where(d => most.GetValueOrDefault(d.Name) < 2))
+                {
+                    Encoded.Prepare(device);
+                    most[device.Name] = device is GpuDevice gpu ? gpu.MostTranslatedAtOnce : ((CudaDevice)device).MostTranslatedAtOnce;
+                }
+            });
+        Assert.All(most, one => Assert.True(one.Value > 1, $"{one.Key}: {one.Value}"));
+    }
 
     [Fact]
     public void Translated_kernels_of_CUDA_are_kept_in_a_folder()
