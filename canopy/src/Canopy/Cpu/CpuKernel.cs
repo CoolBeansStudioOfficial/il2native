@@ -674,7 +674,8 @@ public sealed class CpuRows
 
     static void PutTogether<T, TTogether>(T[] column, int from, int to) where T : struct where TTogether : ITogether<T>
     {
-        var (values, all, i) = (column.AsSpan(from, to - from), column[from], 1);
+        var values = column.AsSpan(from, to - from);
+        var (all, i) = (column[from], 1);
         if (values.Length >= 2 * Vector<T>.Count)
         {
             var together = new Vector<T>(values);
