@@ -1004,7 +1004,7 @@ public class RoundTests
 
                 public static string Run(P.Input input, Device device, int runs)
                 {
-                    var (options, said, tries) = (new RunOptions(), "", 0);
+                    var (options, said, tries) = (new RunOptions { Memory = 3L << 30 }, "", 0);
                     for (var i = 0; i < runs;)
                     {
                         var result = P.Run(input, device, options);
