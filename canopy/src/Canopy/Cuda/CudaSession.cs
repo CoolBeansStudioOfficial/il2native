@@ -189,6 +189,9 @@ sealed unsafe class CudaSession : IDisposable
     {
         const int Registers = 1 << 16, LeastShared = 1 << 14;
         int shared, registers;
+
+        // A kernel that is gone may have had the same handle.
+        sharedParts.Remove(function);
         Check(Driver.FunctionGetAttribute(&shared, Driver.SharedBytesTaken, function));
         Check(Driver.FunctionGetAttribute(&registers, Driver.RegistersTaken, function));
         if (shared == 0 || mostShared == 0) return;
