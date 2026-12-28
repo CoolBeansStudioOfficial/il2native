@@ -13,6 +13,7 @@ sealed class Bodies
     readonly List<KernelWriter> writers = [];
     readonly Dictionary<string, Ref<Shape>> shapes = [];
     readonly Dictionary<string, Ref<Kept>> kept = [];
+    readonly Dictionary<Ref<Kept>, IReadOnlyList<int>> columnsOf = [];
     readonly Dictionary<FactPlace, Ref<FactPlace>> places = [];
     int most = 8;
 
@@ -110,8 +111,14 @@ sealed class Bodies
     public Ref<Kept> Kept(Storing form, IReadOnlyList<KeptColumn> columns)
     {
         var key = $"{form} {string.Join(' ', columns.Select(c => $"{c.Column}{c.Stored}{c.IsText}"))}";
-        return kept.TryGetValue(key, out var known) ? known : kept[key] = input.Kept.Add(new(form, input.KeptColumn.AddRange([.. columns])));
+        if (kept.TryGetValue(key, out var known)) return known;
+        var added = kept[key] = input.Kept.Add(new(form, input.KeptColumn.AddRange([.. columns])));
+        columnsOf[added] = form == Storing.Leaves ? [.. columns.Select(c => c.Column)] : [];
+        return added;
     }
+
+    /// <summary>The columns that have the leaves of a value as they are, or none if it is kept in another way.</summary>
+    public IReadOnlyList<int> ColumnsOf(Ref<Kept> of) => columnsOf[of];
 
     public Ref<FactPlace> Place(FactPlace place) => places.TryGetValue(place, out var known) ? known : places[place] = input.FactPlace.Add(place);
 

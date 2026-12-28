@@ -97,6 +97,30 @@ public class ScatterTests
         }
     }
 
+    /// <summary>Which row is at which position is what the sort gives. It is not copied before each position goes to the place of its row.</summary>
+    [Fact]
+    public void Ranks_go_to_their_places_from_the_order_itself()
+    {
+        var program = Build.Load("""
+            [Table] public readonly partial record struct N(int K);
+            [Fact(Combine.Only)] public readonly partial record struct Rank(Ref<N> Row, int Position);
+            [Stage(Reads = [typeof(N)])]
+            public static class Ranking
+            {
+                [Rule] static Facts<Rank> All(Table<N> ns) => from p in (from n in ns.Rows orderby n.K, n select n).Number() select new Rank(p.Row, p.Position);
+            }
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(Ranking)], Outputs = [typeof(Rank)])] public static partial class Ranks;
+            """);
+        var solution = program.GetType("Ranks")!.GetProperty("Solution", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!;
+        var solved = ((Func<ParallelProgram>)solution.GetValue(null)!)();
+        foreach (var schedule in (Schedule[])[solved.CpuSchedule, solved.CudaSchedule, solved.WebGpuSchedule])
+        {
+            var order = Assert.Single(schedule.Commands.OfType<Sort>()).Order;
+            Assert.DoesNotContain(schedule.Commands.OfType<Apply>(), a => a.Reads.Contains(order));
+            Assert.Contains(schedule.Commands.OfType<Scatter>(), s => s.At == order && s.Value == Schedule.RowNumber);
+        }
+    }
+
     [Fact]
     public void Two_values_where_heldcan_meet_are_still_a_defect()
     {

@@ -799,9 +799,8 @@ sealed class KernelWriter
     {
         if (stored.GetValueOrDefault(column) is not { } value) return null;
         if (value.Equals(Current)) return Parallel.Schedule.RowNumber;
-        foreach (var other in recorder.Read.ToList())
-            if (!changes.Contains(other) && recorder.StoredAs(other) == recorder.StoredAs(column) && LoadAny(other, Current, value.Kind, mayBeMissing: false).Equals(value)) return other;
-        return null;
+        return bodies[value.Of] is { Form: QuantityKind.Load, Size: 1, Number: 0, Kept: { } kept, A: { } row } && row == Current.Of && bodies.ColumnsOf(kept) is [var other]
+            && !changes.Contains(other) && recorder.StoredAs(other) == recorder.StoredAs(column) ? other : null;
     }
 
     void StoreColumn(int column, Leaf place, Leaf value)
