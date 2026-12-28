@@ -132,25 +132,21 @@ sealed class Machine
         }
     }
 
-    /// <summary>What follows a state after a byte, for as many states as a table has parts of 16.</summary>
-    interface ITable
-    {
-        Vector128<byte> After(byte read, Vector128<byte> at);
-    }
+    // What follows a state after a byte, for as many states as a table has parts of 16.
 
-    readonly unsafe struct One(Vector128<byte>* next) : ITable
+    readonly unsafe struct One(Vector128<byte>* next)
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Vector128<byte> After(byte read, Vector128<byte> at) => Vector128.ShuffleNative(next[read], at);
     }
 
-    readonly unsafe struct Two(byte* next) : ITable
+    readonly unsafe struct Two(byte* next)
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Vector128<byte> After(byte read, Vector128<byte> at) => Of(next + Most * read, at);
     }
 
-    readonly unsafe struct Four(byte* next) : ITable
+    readonly unsafe struct Four(byte* next)
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Vector128<byte> After(byte read, Vector128<byte> at) =>
