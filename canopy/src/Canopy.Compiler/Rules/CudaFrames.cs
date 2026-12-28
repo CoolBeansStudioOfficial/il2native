@@ -774,7 +774,7 @@ static class CudaFrames
     static string Finishing(StateForm form)
     {
         var maps = new MapText(form switch { StateForm.Word or >= StateForm.One => "uint", StateForm.Wide => "ulong", _ => "" });
-        return Columns + Called + maps.Maps + maps.Advancing + Making + (form >= StateForm.One ? Counting(form switch { StateForm.DelayedMany => 8, StateForm.Delayed => 4, StateForm.DelayedFew => 2, _ => 0 }) : Arrive + $$"""
+        return (form == StateForm.DelayedLittle ? $"const uint {PtxWriter.MostRegisters} = 48u;\n" : "") + Columns + Called + maps.Maps + maps.Advancing + Making + (form >= StateForm.One ? Counting(form switch { StateForm.DelayedLittle or StateForm.DelayedMany => 8, StateForm.Delayed => 4, StateForm.DelayedFew => 2, _ => 0 }) : Arrive + $$"""
             kernel(256) {
                 if (is_idle()) { return; }
                 var rows = (uint)§rows§;
@@ -906,9 +906,11 @@ static class CudaFrames
 
 /// <summary>
 /// How a map says where each state goes: a number for each, or four bits for each of one number with 32 bits or 64. If there is one state, and rows
-/// are only counted, there is nothing to say. If moreover what they make fits in registers, a lane has many, some or few rows of a tile.
+/// are only counted, there is nothing to say. If moreover what they make fits in registers, a lane has many, some or few rows of a tile. If it is little,
+/// the kernel has few registers, so that more tiles are gone over at a time: a filter of 100 M rows with a value for each took 2.00 ms and not 2.13 on an
+/// RTX 4070 SUPER with 48, and 2.22 with 32 (2026-12-28).
 /// </summary>
-enum StateForm { Each, Word, Wide, One, DelayedMany, Delayed, DelayedFew }
+enum StateForm { Each, Word, Wide, One, DelayedMany, Delayed, DelayedFew, DelayedLittle }
 
 /// <summary>What a kernel needs in which facts spread without rounds.</summary>
 [Flags]
