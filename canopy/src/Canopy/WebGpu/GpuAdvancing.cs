@@ -57,9 +57,10 @@ static class GpuAdvancing
         // How many rows of each source this round takes, and whether it takes those of the last one again, because they led to more than there is room for.
         fn decide(is_first: bool, sources: u32) -> vec2<u32> {
             // As many as four times the facts that there are, so that memory and rounds follow from the facts and not from how much memory a run was given, and at least so many
-            // that rounds are worth their while. Where memory is short, as many as fit beside the facts. What is in use says less about that, because the last round's are still there.
+            // that rounds are worth their while. Where even all that the host allows is short, as many as fit in that beside the facts. A run that has less than this asks for more.
             let facts_there = select(state[script[4]], 0u, is_first);
-            let free = state[4] - min(state[4], WORDS_FOR_FACT * min(facts_there, 0x1000000u));
+            let allowed = state[script[13]];
+            let free = allowed - min(allowed, WORDS_FOR_FACT * min(facts_there, 0x1000000u));
             let room = max(min(max(4u * facts_there, FOUND_AT_LEAST), free / WORDS_FOR_FOUND), 4096u);
             let largest = max(state[script[13]] / BYTES_FOR_ROW, 1024u);
             var limit = state[script[14]];
