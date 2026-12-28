@@ -593,4 +593,55 @@ public class JoinTests
         var expected = Agreement.Run(pipeline, input, Device.Scalar);
         Assert.All(Devices.Parallel, device => Agreement.SameSolved(pipeline, input, expected, device, $"{rows} rows, {device.Name}"));
     }
+
+    /// <summary>
+    /// Every row meets every other, and few pairs are kept. The pairs are stored nowhere, so tables this small give a card no hint of how many tiles there will be
+    /// that tell each other what they found: on CUDA they have to have room for that, or the run has to say that it needs more.
+    /// </summary>
+    [Theory, InlineData(300), InlineData(30_000)]
+    public void Many_pairs_of_which_few_are_kept_are_found(int rows)
+    {
+        var program = Build.Load("""
+            [Table] public readonly partial record struct A(int Key, int Value);
+            [Table] public readonly partial record struct B(int Key, int Value);
+            [Fact(Combine.Any)] public readonly partial record struct Met(int One, int Other);
+            [Stage(Reads = [typeof(A), typeof(B)])] public static class S
+            {
+                [Rule] static Facts<Met> Meet(Table<A> a, Table<B> b) => from x in a.Rows join y in b.Rows on x.Key equals y.Key where (x.Value ^ y.Value) == 12345 select new Met(x.Value, y.Value);
+            }
+            [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(S)], Outputs = [typeof(Met)])] public static partial class P;
+            public static class Host
+            {
+                public static P.Input Fill(int rows)
+                {
+                    var (random, input) = (new System.Random(rows), new P.Input());
+                    for (var i = 0; i < rows; i++) input.A.Add(new(5, random.Next(1 << 20)));
+                    for (var i = 0; i < rows; i++) input.B.Add(new(5, random.Next(1 << 20)));
+                    return input;
+                }
+
+                public static int Expected(P.Input input)
+                {
+                    var others = System.Linq.Enumerable.ToHashSet(System.Linq.Enumerable.Select(input.B, b => b.Value));
+                    return System.Linq.Enumerable.Count(System.Linq.Enumerable.Distinct(System.Linq.Enumerable.Select(input.A, a => a.Value)), a => others.Contains(a ^ 12345));
+                }
+
+                public static int Run(P.Input input, Device device)
+                {
+                    var options = new RunOptions { Memory = 1L << 30 };
+                    for (var tries = 0; ; tries++)
+                    {
+                        var result = P.Run(input, device, options);
+                        if (result.Status == RunStatus.Done) return result.Output!.Met.Count;
+                        if (tries > 9 || result.Next is null) throw new System.Exception($"{device.Name}: {result.Status} {result.Problem}");
+                        options = result.Next;
+                    }
+                }
+            }
+            """);
+        var host = program.GetType("Host")!;
+        var input = host.GetMethod("Fill")!.Invoke(null, [rows])!;
+        var expected = (int)host.GetMethod("Expected")!.Invoke(null, [input])!;
+        Assert.All(Devices.Parallel, device => Assert.Equal((device.Name, expected), (device.Name, (int)host.GetMethod("Run")!.Invoke(null, [input, device])!)));
+    }
 }
