@@ -612,18 +612,30 @@ public class JoinTests
             [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(S)], Outputs = [typeof(Met)])] public static partial class P;
             public static class Host
             {
+                static readonly System.Collections.Generic.HashSet<int> ones = new(), others = new();
+
                 public static P.Input Fill(int rows)
                 {
                     var (random, input) = (new System.Random(rows), new P.Input());
-                    for (var i = 0; i < rows; i++) input.A.Add(new(5, random.Next(1 << 20)));
-                    for (var i = 0; i < rows; i++) input.B.Add(new(5, random.Next(1 << 20)));
+                    ones.Clear();
+                    others.Clear();
+                    for (var i = 0; i < rows; i++)
+                    {
+                        var (one, other) = (random.Next(1 << 20), random.Next(1 << 20));
+                        input.A.Add(new(5, one));
+                        input.B.Add(new(5, other));
+                        ones.Add(one);
+                        others.Add(other);
+                    }
+
                     return input;
                 }
 
-                public static int Expected(P.Input input)
+                public static int Expected()
                 {
-                    var others = System.Linq.Enumerable.ToHashSet(System.Linq.Enumerable.Select(input.B, b => b.Value));
-                    return System.Linq.Enumerable.Count(System.Linq.Enumerable.Distinct(System.Linq.Enumerable.Select(input.A, a => a.Value)), a => others.Contains(a ^ 12345));
+                    var met = 0;
+                    foreach (var one in ones) if (others.Contains(one ^ 12345)) met++;
+                    return met;
                 }
 
                 public static int Run(P.Input input, Device device)
@@ -641,7 +653,7 @@ public class JoinTests
             """);
         var host = program.GetType("Host")!;
         var input = host.GetMethod("Fill")!.Invoke(null, [rows])!;
-        var expected = (int)host.GetMethod("Expected")!.Invoke(null, [input])!;
+        var expected = (int)host.GetMethod("Expected")!.Invoke(null, [])!;
         Assert.All(Devices.Parallel, device => Assert.Equal((device.Name, expected), (device.Name, (int)host.GetMethod("Run")!.Invoke(null, [input, device])!)));
     }
 }
