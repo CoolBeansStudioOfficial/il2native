@@ -306,6 +306,18 @@ sealed class CudaRecording
     void RunChain(string? command, int[] numbers, int kernel = -1, int total = -1, int last = 0, bool isWide = false, int rows = -1, int each = 256, int phases = 1) =>
         Wait(command, [waiting.Sum(w => w.Phases), .. numbers], kernel, false, total < 0 ? new(Rows(Schedule.One), RuleOrNobody) : new(rows < 0 ? numbers[0] : rows, RuleOrNobody, nodesLeftOut++, each, total, last, isWide), phases);
 
+    /// <summary>
+    /// Adds a kernel that sorts. It has more tiles that say what they found than any other, and only the first chain has room for them, so it is in that one whoever
+    /// asks for it. What it reads has to be there before this preparation.
+    /// </summary>
+    void RunSort(string command, int[] numbers, int total, int words)
+    {
+        var own = chain;
+        chain = 0;
+        RunChain(command, numbers, total: total, each: 2048, phases: CudaSorting.PhasesFor(words));
+        chain = own;
+    }
+
     int Write(IEnumerable<uint> numbers)
     {
         var start = script.Count;
@@ -479,9 +491,6 @@ sealed class CudaRecording
         int ChainOf(Command command) => command switch
         {
             Parallel.Sort or Fold => 0,
-
-            // Many rows are sorted by regions before they go to places in any order, and only one sort at a time may say in the status what its tiles found.
-            Scatter { At: >= 0 } when isFar => 0,
             Apply or Take or Concat or Scatter or Pick or PickBest or Count or Update or Mark or Parallel.Chain or Cover => ++others,
             _ => withTiles++ % CudaSession.ChainsAside + 1,
         };
@@ -1574,7 +1583,7 @@ sealed class CudaRecording
 
         var numbers = NewCount();
         for (var i = 1; i < CudaSorting.NumbersFor(words.Count); i++) NewCount();
-        RunChain(carried[0] != 0 ? CudaSorting.SortCarrying : CudaSorting.Sort, [rows, order, spare, keys, nextKeys, digits, numbers, words.Count, isDivided ? 1 : 0, .. carried, .. areSlots ? words : words.Select(Slot), .. turns ?? new int[words.Count], .. halves ?? new int[words.Count]], total: numbers, each: 2048, phases: CudaSorting.PhasesFor(words.Count));
+        RunSort(carried[0] != 0 ? CudaSorting.SortCarrying : CudaSorting.Sort, [rows, order, spare, keys, nextKeys, digits, numbers, words.Count, isDivided ? 1 : 0, .. carried, .. areSlots ? words : words.Select(Slot), .. turns ?? new int[words.Count], .. halves ?? new int[words.Count]], numbers, words.Count);
         yield return default;
         Add(Step.Exchange, order, spare, numbers);
         finished.AddRange([spare, nextKeys, digits]);
@@ -1770,7 +1779,7 @@ sealed class CudaRecording
                 for (var i = 1; i < CudaSorting.NumbersFor(1); i++) NewCount();
                 foreach (var slot in new[] { rowsThere, placesThere }) Place(slot, far);
                 Place(digits, many, 2 * 4 * 1024);
-                RunChain(CudaSorting.Sort, [far, 0, rowsThere, 0, placesThere, digits, known, 1, CudaSorting.OnlyRegions, size == 4 ? SlotOrNone(scatter.Value) : 0, 0, 0, Slot(scatter.At), 0, 0], total: known, each: 2048, phases: CudaSorting.PhasesFor(1));
+                RunSort(CudaSorting.Sort, [far, 0, rowsThere, 0, placesThere, digits, known, 1, CudaSorting.OnlyRegions, size == 4 ? SlotOrNone(scatter.Value) : 0, 0, 0, Slot(scatter.At), 0, 0], known, 1);
                 yield return default;
                 Run(CudaCommands.ScatterFar, [far, .. numbers, rowsThere, placesThere, known + CudaSorting.KeysAreThere(1), known + CudaSorting.LeastOf(0)]);
                 yield return default;

@@ -764,6 +764,38 @@ public partial class CommandTests
         }
     }
 
+    /// <summary>
+    /// Several commands that each sort many rows on the way and may run at the same time: lists that are long, which are put in order by sorting all rows, and places in any order.
+    /// A card has room for what the tiles of one sort at a time say to each other.
+    /// </summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void Several_that_sort_on_the_way_run_side_by_side()
+    {
+        const int Size = 5_000_000, Places = 1000;
+        var random = new Random(5);
+        var bench = new Bench();
+        int[][] keys = [.. Enumerable.Range(0, 5).Select(k => Numbers(random, Size, 0, Places).Select(n => n % 4 == 0 ? n : k).ToArray())];
+        var shuffled = Enumerable.Range(0, Size).ToArray();
+        random.Shuffle(shuffled);
+        var (rows, table) = bench.Input([.. keys, shuffled]);
+        var (places, _) = bench.Input(new int[Places]);
+        int[] starts = [.. keys.Select(_ => bench.Column())], members = [.. keys.Select(_ => bench.Column())];
+        int[] results = [bench.Column(), bench.Column()];
+        bench.Output(rows, [.. members, .. results]);
+        var there = new int[2][];
+        for (var k = 0; k < 2; k++)
+        {
+            there[k] = new int[Size];
+            for (var i = 0; i < Size; i++) there[k][shuffled[i]] = keys[k][i];
+        }
+
+        Array[] expected = [.. keys.Select(key => (Array)Enumerable.Range(0, Size).OrderBy(i => key[i]).ToArray()), .. there];
+        bench.Check(
+            [.. keys.Select((_, k) => new Gather(table[k], Schedule.RowNumber, rows, places, starts[k], members[k], true)), .. results.Select((r, k) => new Scatter(table[5], table[k], rows, rows, r, null, true))],
+            [expected], devices: Devices.Parallel.Where(d => d.Backend != Backend.Cpu), memory: 3L << 30);
+    }
+
     /// <summary>Each round doubles how far the links lead. The last loop has nothing to do from the start.</summary>
     [Theory, MemberData(nameof(Sizes))]
     public void Loop(int size)
