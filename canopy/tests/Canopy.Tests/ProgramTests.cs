@@ -271,7 +271,7 @@ public class ProgramTests
         {
             var input = program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [rows, quotes])!;
             var expected = Agreement.Run(type, input, Device.Scalar);
-            foreach (var device in Devices.For(rows).Append(Device.Cores).Append(new CpuDevice(new(16, 4096))))
+            foreach (var device in Devices.For(rows).Append(Device.Cores).Append(new CpuDevice(new(16, 4096))).Append(new CpuDevice(new(5, 64) { Bounds = Canopy.Cpu.CpuBounds.Usual with { NearRows = 1 } })))
                 Agreement.SameSolved(type, input, expected, device, $"{rows} rows, {quotes} quotes, {device.Name}");
         }
     }
@@ -322,7 +322,7 @@ public class ProgramTests
         {
             var input = program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [rows, halves])!;
             var expected = Agreement.Run(type, input, Device.Scalar);
-            foreach (var device in Devices.For(rows).Append(Device.Cores).Append(new CpuDevice(new(16, 4096))))
+            foreach (var device in Devices.For(rows).Append(Device.Cores).Append(new CpuDevice(new(16, 4096))).Append(new CpuDevice(new(5, 64) { Bounds = Canopy.Cpu.CpuBounds.Usual with { NearRows = 1 } })))
                 Agreement.SameSolved(type, input, expected, device, $"{rows} rows, {device.Name}");
         }
     }
@@ -381,7 +381,7 @@ public class ProgramTests
         {
             var input = program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [rows])!;
             var expected = Agreement.Run(type, input, Device.Scalar);
-            foreach (var device in Devices.For(rows).Append(Device.Cores).Append(new CpuDevice(new(16, 4096))))
+            foreach (var device in Devices.For(rows).Append(Device.Cores).Append(new CpuDevice(new(16, 4096))).Append(new CpuDevice(new(5, 64) { Bounds = Canopy.Cpu.CpuBounds.Usual with { NearRows = 1 } })))
                 Agreement.SameSolved(type, input, expected, device, $"{rows} rows, {device.Name}");
         }
     }
@@ -421,7 +421,7 @@ public class ProgramTests
         {
             var input = program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [rows])!;
             var expected = Agreement.Run(type, input, Device.Scalar);
-            foreach (var device in Devices.For(rows).Append(Device.Cores).Append(new CpuDevice(new(16, 4096))))
+            foreach (var device in Devices.For(rows).Append(Device.Cores).Append(new CpuDevice(new(16, 4096))).Append(new CpuDevice(new(5, 64) { Bounds = Canopy.Cpu.CpuBounds.Usual with { NearRows = 1 } })))
                 Agreement.SameSolved(type, input, expected, device, $"{rows} rows, {device.Name}");
         }
     }

@@ -26,6 +26,9 @@ sealed record CpuBounds
     /// <summary>From how many rows on each core adds up its own.</summary>
     public int SharedRows { get; init; } = 1 << 16;
 
+    /// <summary>The fewest rows of a machine that are classified, given their states and finished a few at a time, because not all of them stay near.</summary>
+    public int NearRows { get; init; } = 1 << 16;
+
     /// <summary>Up to how many rows one core expands without counting first.</summary>
     public int ExpandUncountedRows { get; init; } = 1 << 20;
 
@@ -108,7 +111,7 @@ sealed record CpuBounds
         return new()
         {
             GroupByTableRows = One(1 << 12, 1), ListedKeys = One(1 << 15, 0), SortFewRows = One(64, 0), SortGrainsForCores = One(32, 0),
-            SortFromTopRows = One(1 << 17, 1), SharedRows = One(1 << 16, 1), ExpandUncountedRows = One(1 << 20, 0), OrderedFacts = One(1 << 5, 0),
+            SortFromTopRows = One(1 << 17, 1), SharedRows = One(1 << 16, 1), NearRows = One(1 << 16, 1), ExpandUncountedRows = One(1 << 20, 0), OrderedFacts = One(1 << 5, 0),
             CopiedByCoresRows = One(1 << 14, 0), ClimbRemembered = One(1 << 10, 1), CloseLinks = One(1 << 10, 0), CloseSetup = One(20, 0),
             ClosePrice = isLowest || random.Next(3) == 0 ? int.MaxValue : One(32, 1),
             CloseShare = One(1 << 14, 1), SweptLinks = One(8, 0), SplitLinks = One(1 << 17, 1), ClaimChunkBits = bits, ClaimBatch = Math.Clamp(One(512, 16), 16, 1 << bits),

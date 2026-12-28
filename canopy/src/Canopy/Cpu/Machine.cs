@@ -83,8 +83,7 @@ sealed class Machine
     /// <returns>The first row that was written, or <paramref name="to"/>.</returns>
     public int Run(byte[] bytes, byte[] before, byte[]? after, int from, int to, int start, byte[] ends)
     {
-        // The identity: each place says what the state of its number becomes.
-        for (var i = 0; i < Most; i++) ends[i] = (byte)(start >= 0 ? start : i < states ? i : 0);
+        Begin(ends, start);
         var written = to;
         for (var begin = from; begin < to; begin += Block)
         {
@@ -97,8 +96,14 @@ sealed class Machine
         return written;
     }
 
+    /// <summary>What states become where no row has been gone over: each stays, or all are the start if that is known.</summary>
+    public void Begin(byte[] ends, int start)
+    {
+        for (var i = 0; i < Most; i++) ends[i] = (byte)(start >= 0 ? start : i < states ? i : 0);
+    }
+
     /// <summary>Whether all states have become the same.</summary>
-    bool IsOne(byte[] at) => !at.AsSpan(1, states - 1).ContainsAnyExcept(at[0]);
+    public bool IsOne(byte[] at) => !at.AsSpan(1, states - 1).ContainsAnyExcept(at[0]);
 
     /// <summary>Writes the state before each row and, if there is room for it, after each, given the one before the first of them. Gives the one after the last.</summary>
     public byte Write(byte[] bytes, byte[] before, byte[]? after, int from, int to, byte state)
@@ -200,7 +205,7 @@ sealed class Machine
 
     /// <summary>Moves every state on over rows.</summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    unsafe void Follow(byte[] bytes, int from, int to, byte[] ends)
+    public unsafe void Follow(byte[] bytes, int from, int to, byte[] ends)
     {
         fixed (byte* at = ends)
         {
