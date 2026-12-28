@@ -25,25 +25,21 @@ sealed class Flat
 
     /// <param name="others">Orders and solutions. They come after all rules and functions.</param>
     /// <param name="functionOf">The row functions, or null if they are of no interest.</param>
-    /// <param name="addsOnlyFunctionsOfOthers">Whether only the functions that <paramref name="others"/> call are added, and after everything else, so that the
-    /// rest has the places that it has without them.</param>
     public Flat(
         FlatTables tables, (TableBuilder<Node>, TableBuilder<Inside>, TableBuilder<Together>, TableBuilder<Owner>) into,
-        IReadOnlyList<(IReadOnlyList<Plan.Rule> Rules, bool IsRepeat)> given, IReadOnlyList<object> others, Func<string, RowFunction>? functionOf, out Range<Owner> places, bool addsOnlyFunctionsOfOthers = false)
+        IReadOnlyList<(IReadOnlyList<Plan.Rule> Rules, bool IsRepeat)> given, IReadOnlyList<object> others, Func<string, RowFunction>? functionOf, out Range<Owner> places)
     {
         this.tables = tables;
         (nodes, insides, var groups, owners) = into;
         var all = new List<(object Owner, int Group)>();
-        var last = new List<(object Owner, int Group)>();
         for (var i = 0; i < given.Count; i++)
         {
             all.AddRange(given[i].Rules.Select(rule => ((object)rule, i)));
-            if (!addsOnlyFunctionsOfOthers) AddFunctions(given[i].Rules, i);
+            AddFunctions(given[i].Rules, i);
         }
 
         AddFunctions(others.Where(o => o is Solved or RowFunction or Expr), given.Count);
         all.AddRange(others.Select(other => (other, given.Count)));
-        all.AddRange(last);
         Owners = [.. all.Select(o => o.Owner)];
         foreach (var node in Owners.SelectMany(Nodes.All)) tables.LearnNode(node);
         tables.Fill();
@@ -58,7 +54,7 @@ sealed class Flat
             if (functionOf is null) return;
             var known = new HashSet<string>();
             foreach (var caller in callers) known.UnionWith(Nodes.AllCalled(caller, functionOf).OfType<RowFunction>().Select(f => f.Name));
-            (addsOnlyFunctionsOfOthers ? last : all).AddRange(known.OrderBy(name => name, StringComparer.Ordinal).Select(name => ((object)functionOf(name), group)));
+            all.AddRange(known.OrderBy(name => name, StringComparer.Ordinal).Select(name => ((object)functionOf(name), group)));
         }
     }
 

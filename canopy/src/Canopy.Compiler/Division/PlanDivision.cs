@@ -263,14 +263,8 @@ sealed class PlanDivision
         var tables = new FlatTables(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tableOf[name], name => typeOf.GetValueOrDefault(name));
         tables.LearnTable(Reading.Model.Bytes.Name);
         foreach (var fact in plans.SelectMany(p => p.Plan.Contents.Tables.OfType<FactTable>())) tables.LearnTable(fact.Name);
-        // The functions that the solutions call come after everything else, so that the rest has the places that it has without them. The rules of
-        // the classes of rows follow a step into them.
-        var functions = new Dictionary<string, RowFunction>();
-        foreach (var (plan, _) in plans)
-            foreach (var function in plan.Contents.Functions.Concat<RowFunction>(plan.Contents.Descriptions))
-                functions.TryAdd(function.Name, function);
         var flat = new Flat(tables, (input.Node, input.Inside, input.Together, input.Owner), [([.. divided.Select(d => d.Step).OfType<RunRule>().Select(s => s.Rule)], false), .. repeats.Select(r => ((IReadOnlyList<Rule>)[.. r.Repeat.Rules], true))],
-            [.. divided.Select(d => d.Step).OfType<Solved>()], name => functions[name], out var places, addsOnlyFunctionsOfOthers: true);
+            [.. divided.Select(d => d.Step).OfType<Solved>()], null, out var places);
         var ruled = divided.Count(d => d.Step is RunRule);
         var repeated = repeats.Sum(r => r.Repeat.Rules.Count);
         List<Ref<Owner>> owners = [.. divided.Select((_, at) => places[at < ruled ? at : at + repeated])];
