@@ -242,7 +242,7 @@ static class CpuFrames
                     §end§
                     §if stacked§
                     var r§result§ = o.Results[§result§];
-                    var made§result§ = 0;
+                    var made§result§ = r§result§.Count;
                     §end§
                     §for write§
                     var r§result§_§write§ = r§result§.§stored column§(§write§);
