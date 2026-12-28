@@ -426,9 +426,27 @@ static class CpuFrames
     /// <summary>
     /// Solves rows from their children, whose states may be combined in any order. If parents come before or after all their children, one
     /// core goes over the rows once. Otherwise it climbs from those without children. Rows are then met in any order, so a climb only finds the state of
-    /// the children of each, and what the row has by it is stored once all rows are done, in their order.
+    /// the children of each, and what the row has by it is stored once all rows are done, in their order. Where a row only adds something of its own to that
+    /// state, it begins with it, and the climb does not look at the row again.
     /// </summary>
     const string Rise = Kernel + """
+                    if (o.IsFirst)
+                    {
+                        for (var i = from; i < to; i++)
+                        {
+                            var state = §begin§;
+                            if (§own§)
+                            {
+                                §lines start§
+                                state = §going§;
+                            }
+
+                            §words§[i] = state;
+                        }
+
+                        return;
+                    }
+
                     if (o.IsLast)
                     {
                         for (var i = from; i < to; i++)
@@ -461,16 +479,21 @@ static class CpuFrames
                         var i = rising.Take();
                         if (i < 0)
                         {
-                            while (first < to && §words§[first] != §begin§) first++;
+                            while (first < to && (uint)§words§[first] > 7) first++;
                             if (first < to) i = first++;
                             else if (rising.Drain()) continue;
                             else break;
                         }
 
                         var state = §words§[i] & 7;
-                        §lines start§
+                        if (!§own§)
+                        {
+                            §lines start§
+                            state = §going§;
+                        }
+
                         solved++;
-                        if (§link§[i] >= 0) rising.Give(§link§[i], §going§);
+                        if (§link§[i] >= 0) rising.Give(§link§[i], state);
                     }
 
                     o.Count = solved;

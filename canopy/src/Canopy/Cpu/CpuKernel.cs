@@ -49,6 +49,9 @@ public sealed class CpuRows
     /// </summary>
     public int Direction { get; internal init; }
 
+    /// <summary>For a climb from the leaves: rows get what they begin with.</summary>
+    public bool IsFirst { get; internal init; }
+
     /// <summary>For a climb: all rows are done, and what is only in their marks or words goes to its columns.</summary>
     public bool IsLast { get; internal init; }
 

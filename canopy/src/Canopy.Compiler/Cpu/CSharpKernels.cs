@@ -170,7 +170,8 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth) : TargetKernels
     /// or after all their children, one core goes over the rows once. Otherwise it climbs from those without children.
     /// </summary>
     /// <param name="step">Stores what a row has, given the number of its children's state, and gives the number of its own.</param>
-    public KernelReads AddRise(int link, int words, IReadOnlyList<int> writes, int states, IReadOnlyList<int> combined, int start, Func<KernelWriter, Leaf, Leaf> step)
+    /// <param name="isOwnFirst">Whether a row makes of a state that together with what it makes of the start, and nobody asks for the state before it.</param>
+    public KernelReads AddRise(int link, int words, IReadOnlyList<int> writes, int states, IReadOnlyList<int> combined, int start, bool isOwnFirst, Func<KernelWriter, Leaf, Leaf> step)
     {
         var writer = recorder.Record(w => [step(w, w.Named("state", Primitive.I32))]);
 
@@ -184,6 +185,6 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth) : TargetKernels
         going.Prefix = "b";
         const int Bits = 3;
         var table = Enumerable.Range(0, 1 << 2 * Bits).Select(i => (A: i >> Bits, B: i & (1 << Bits) - 1)).Select(p => p.A < states && p.B < states ? combined[p.A * states + p.B] : 0);
-        return kernels.Add(() => new(Role.Rise, link, words, start) { Texts = [string.Join(", ", table), writer.Lines.Given[0], going.Lines.Given[0]], Inner = [Fill.Body(writer), Fill.Body(going, Role.Start)] }, [writer, going]);
+        return kernels.Add(() => new(Role.Rise, link, words, start) { Texts = [string.Join(", ", table), writer.Lines.Given[0], going.Lines.Given[0], isOwnFirst ? "true" : "false"], Inner = [Fill.Body(writer), Fill.Body(going, Role.Start)] }, [writer, going]);
     }
 }

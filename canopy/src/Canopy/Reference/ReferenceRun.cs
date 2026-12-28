@@ -233,7 +233,7 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 var rows = Counts[rise.Rows];
                 var (link, words) = (Columns.Narrow(rise.Link), NewNarrow(rise.Words, rows));
                 foreach (var column in rise.Writes) New(column, rows);
-                all.Apply(rows, i => words[i] = rise.Start);
+                Made(rise.Kernel, rows, _ => new("") { IsFirst = true });
 
                 // A word counts the children that are still to come above the bits of their state.
                 all.Apply(rows, i =>
