@@ -716,14 +716,27 @@ public partial class CommandTests
         bench.Output(both, first, second, far, ordered, one);
         var (farThere, orderedThere, oneThere) = (Enumerable.Repeat(-1, 2 * size).ToArray(), new long[2 * size], Enumerable.Repeat(-1, 2 * size).ToArray());
         for (var i = 0; i < size; i++) (farThere[shuffled[i]], orderedThere[inOrder[i]], oneThere[apart[i]]) = (words[i], large[i], i);
-        bench.Check(
-            [
-                new Concat([rows, rows], [[table[3], table[0]], [table[3], table[0]]], both, [first, second]),
-                new Scatter(table[0], table[3], rows, both, far, -1),
-                new Scatter(table[1], table[4], rows, both, ordered, 0),
-                new Scatter(table[2], Schedule.RowNumber, rows, both, one, -1),
-            ],
-            [[(int[])[.. words, .. words], (int[])[.. shuffled, .. shuffled], farThere, orderedThere, oneThere]]);
+        Command[] commands =
+        [
+            new Concat([rows, rows], [[table[3], table[0]], [table[3], table[0]]], both, [first, second]),
+            new Scatter(table[0], table[3], rows, both, far, -1),
+            new Scatter(table[1], table[4], rows, both, ordered, 0),
+            new Scatter(table[2], Schedule.RowNumber, rows, both, one, -1),
+        ];
+        Array[][] expected = [[(int[])[.. words, .. words], (int[])[.. shuffled, .. shuffled], farThere, orderedThere, oneThere]];
+        bench.Check(commands, expected);
+
+        // Cards put many rows together by where they go first. Here they do that with few too.
+        Devices.WithOwn(library =>
+        {
+            foreach (var card in Devices.On(library))
+            {
+                if (card is Canopy.WebGpu.GpuDevice gpu) gpu.Bounds = gpu.Bounds with { FarFrom = 0 };
+                if (card is Canopy.Cuda.CudaDevice cuda) cuda.Bounds = Canopy.Cuda.CudaBounds.Usual with { FarRows = 0 };
+            }
+
+            bench.Check(commands, expected, devices: Devices.On(library).Where(d => d.Backend != Backend.Cpu));
+        });
     }
 
     /// <summary>Lists of rows, more of them than the caches hold too, by one core and by several, with most rows in one list or in lists of their own.</summary>

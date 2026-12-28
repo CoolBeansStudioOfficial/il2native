@@ -961,7 +961,8 @@ static class GpuCommands
         """;
 
     // Rows, keys, order, starts, new keys, new order, shift, a number whose set bits say which bits of the keys differ, the column,
-    // ranges, whether the keys are that column, how many bits a count has. Workgroups say a ticket for each pass, then 256 words for each tile.
+    // ranges, whether the keys are that column, how many bits a count has, which bits are turned around in the column, and one whose rows move with the keys, or 0
+    // for the numbers of the rows. Workgroups say a ticket for each pass, then 256 words for each tile.
     // Above its count a word says of what it is: of its tile, or of its tile and all before it, and of the how manieth pass. A later pass says more,
     // so what is left of one before it is as if nothing had been said, and nothing has to be cleared in between.
     public static readonly string SweepScatter = Sweeping(false);
@@ -1159,7 +1160,10 @@ static class GpuCommands
             for (var i = 0u; i < 16u; i++) {
                 let row = first + i * lanes;
                 values[i] = row;
-                if (!isFirst && row < rows) { values[i] = heap[orderAt + row]; }
+                if (row < rows) {
+                    if (!isFirst) { values[i] = heap[orderAt + row]; }
+                    else if (script[13] != 0u) { values[i] = heap[at(13u) + row]; }
+                }
             }
 
             var before = 0u;
@@ -2034,6 +2038,9 @@ static class GpuCommands
         heap[at(3u) + place] = value;
         """);
 
+    // Rows, places above the least of them, what goes there, result, ranges.
+    public static readonly string ScatterFar = ForEach("heap[at(3u) + heap[at(1u) + row] + heap[at(4u)]] = heap[at(2u) + row];");
+
     // Rows, keys, places, counts.
     public static readonly string CountKeys = ForEach("""
         let key = atomicLoad(&heap[at(1u) + row]);
@@ -2173,6 +2180,6 @@ static class GpuCommands
     public static readonly IReadOnlyList<string> All =
     [
         Prepare, PrepareMore, PrepareAny, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortSample, SortRange, SortKey, SortCount, SortScatter, Keep, .. GpuHashing.All, Expand, Begins, Starts, Pick, PickBest.All, PickBest.Others, GroupTotal.All, GroupTotal.Others,
-        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, FindLongKeys, OrderKeys, Unpack, UnpackEach, ClearSaid, SweepCount, SweepStarts, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All, .. GpuClosing.All,
+        Take, Append, Fill, Scatter, ScatterFar, ScatterWide, CountKeys, PlaceKeys, FindLongKeys, OrderKeys, Unpack, UnpackEach, ClearSaid, SweepCount, SweepStarts, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All, .. GpuClosing.All,
     ];
 }
