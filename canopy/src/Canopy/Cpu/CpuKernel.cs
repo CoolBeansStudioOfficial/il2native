@@ -214,6 +214,14 @@ public sealed class CpuRows
 
     void FoldWith<TKey, TValue>(TKey key, TValue value) where TKey : struct, IFoldedKey where TValue : struct, IFoldedValue
     {
+        // A total of all rows, or of long runs of rows with the same key, needs no table: the new ones become one. Where keys differ, that is seen at once.
+        if (Count - kept > 1 && key.AreSame(kept, Count))
+        {
+            value.AddAll(kept, Count);
+            var others = Count - kept - 1;
+            (fed, Folded, Count) = (fed + others, Folded + others, kept + 1);
+        }
+
         // At most half of the places are taken, as many rows as the columns have room for.
         var wanted = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)(2 * Math.Max(Size, Count)));
         if (places is null || mask + 1 < wanted)
@@ -618,6 +626,9 @@ public sealed class CpuRows
 
         bool Same(int one, int other);
 
+        /// <summary>Whether all rows from one to before another have the key of the first of them.</summary>
+        bool AreSame(int from, int to);
+
         void Move(int to, int from);
     }
 
@@ -626,11 +637,62 @@ public sealed class CpuRows
     {
         void Add(int into, int row);
 
+        /// <summary>Adds all rows from one to before another to the first of them.</summary>
+        void AddAll(int from, int to);
+
         void Move(int to, int from);
     }
 
+    /// <summary>What is done with two values, one at a time or as many as a vector has.</summary>
+    interface ITogether<T> where T : struct
+    {
+        static abstract T Of(T one, T other);
+
+        static abstract Vector<T> Of(Vector<T> one, Vector<T> other);
+    }
+
+    readonly struct Added : ITogether<long>
+    {
+        public static long Of(long one, long other) => unchecked(one + other);
+
+        public static Vector<long> Of(Vector<long> one, Vector<long> other) => one + other;
+    }
+
+    readonly struct Least<T> : ITogether<T> where T : struct, INumber<T>
+    {
+        public static T Of(T one, T other) => T.Min(one, other);
+
+        public static Vector<T> Of(Vector<T> one, Vector<T> other) => Vector.Min(one, other);
+    }
+
+    readonly struct Most<T> : ITogether<T> where T : struct, INumber<T>
+    {
+        public static T Of(T one, T other) => T.Max(one, other);
+
+        public static Vector<T> Of(Vector<T> one, Vector<T> other) => Vector.Max(one, other);
+    }
+
+    static void PutTogether<T, TTogether>(T[] column, int from, int to) where T : struct where TTogether : ITogether<T>
+    {
+        var (values, all, i) = (column.AsSpan(from, to - from), column[from], 1);
+        if (values.Length >= 2 * Vector<T>.Count)
+        {
+            var together = new Vector<T>(values);
+            for (i = Vector<T>.Count; i <= values.Length - Vector<T>.Count; i += Vector<T>.Count) together = TTogether.Of(together, new Vector<T>(values[i..]));
+            all = together[0];
+            for (var j = 1; j < Vector<T>.Count; j++) all = TTogether.Of(all, together[j]);
+        }
+
+        for (; i < values.Length; i++) all = TTogether.Of(all, values[i]);
+        values[0] = all;
+    }
+
+    static bool AreSame<T>(T[] column, int from, int to) where T : struct, IEquatable<T> => !column.AsSpan(from, to - from).ContainsAnyExcept(column[from]);
+
     readonly struct OneNarrowKey(int[] column) : IFoldedKey
     {
+        public bool AreSame(int from, int to) => CpuRows.AreSame(column, from, to);
+
         public uint Hash(int row) => CpuColumns.Hash(0, column[row]);
 
         public bool Same(int one, int other) => column[one] == column[other];
@@ -640,6 +702,8 @@ public sealed class CpuRows
 
     readonly struct OneWideKey(long[] column) : IFoldedKey
     {
+        public bool AreSame(int from, int to) => CpuRows.AreSame(column, from, to);
+
         public uint Hash(int row) => CpuColumns.Hash(CpuColumns.Hash(0, (int)column[row]), (int)(column[row] >> 32));
 
         public bool Same(int one, int other) => column[one] == column[other];
@@ -649,6 +713,8 @@ public sealed class CpuRows
 
     readonly struct TwoNarrowKeys(int[] first, int[] second) : IFoldedKey
     {
+        public bool AreSame(int from, int to) => CpuRows.AreSame(first, from, to) && CpuRows.AreSame(second, from, to);
+
         public uint Hash(int row) => CpuColumns.Hash(CpuColumns.Hash(0, first[row]), second[row]);
 
         public bool Same(int one, int other) => first[one] == first[other] && second[one] == second[other];
@@ -658,6 +724,13 @@ public sealed class CpuRows
 
     readonly struct AnyKeys(Array[] columns, int keys) : IFoldedKey
     {
+        public bool AreSame(int from, int to)
+        {
+            for (var c = 0; c < keys; c++)
+                if (!(columns[c] is int[] narrow ? CpuRows.AreSame(narrow, from, to) : CpuRows.AreSame((long[])columns[c], from, to))) return false;
+            return true;
+        }
+
         public uint Hash(int row)
         {
             var hash = 0u;
@@ -682,11 +755,15 @@ public sealed class CpuRows
     {
         public void Add(int into, int row) { }
 
+        public void AddAll(int from, int to) { }
+
         public void Move(int to, int from) { }
     }
 
     readonly struct SumOfWide(long[] column) : IFoldedValue
     {
+        public void AddAll(int from, int to) => PutTogether<long, Added>(column, from, to);
+
         public void Add(int into, int row) => column[into] = unchecked(column[into] + column[row]);
 
         public void Move(int to, int from) => column[to] = column[from];
@@ -694,6 +771,8 @@ public sealed class CpuRows
 
     readonly struct LeastOfWide(long[] column) : IFoldedValue
     {
+        public void AddAll(int from, int to) => PutTogether<long, Least<long>>(column, from, to);
+
         public void Add(int into, int row) => column[into] = Math.Min(column[into], column[row]);
 
         public void Move(int to, int from) => column[to] = column[from];
@@ -701,6 +780,8 @@ public sealed class CpuRows
 
     readonly struct MostOfWide(long[] column) : IFoldedValue
     {
+        public void AddAll(int from, int to) => PutTogether<long, Most<long>>(column, from, to);
+
         public void Add(int into, int row) => column[into] = Math.Max(column[into], column[row]);
 
         public void Move(int to, int from) => column[to] = column[from];
@@ -708,6 +789,8 @@ public sealed class CpuRows
 
     readonly struct LeastOfNarrow(int[] column) : IFoldedValue
     {
+        public void AddAll(int from, int to) => PutTogether<int, Least<int>>(column, from, to);
+
         public void Add(int into, int row) => column[into] = Math.Min(column[into], column[row]);
 
         public void Move(int to, int from) => column[to] = column[from];
@@ -715,6 +798,8 @@ public sealed class CpuRows
 
     readonly struct MostOfNarrow(int[] column) : IFoldedValue
     {
+        public void AddAll(int from, int to) => PutTogether<int, Most<int>>(column, from, to);
+
         public void Add(int into, int row) => column[into] = Math.Max(column[into], column[row]);
 
         public void Move(int to, int from) => column[to] = column[from];
