@@ -129,15 +129,16 @@ static unsafe class Sorting
     }
 
     /// <summary>Whether no word, taken as unsigned, is smaller than the one before it.</summary>
-    public static bool IsRisingOrEqual(ReadOnlySpan<int> words)
+    public static bool IsRisingOrEqual(ReadOnlySpan<int> words, uint flip = 0)
     {
         var all = MemoryMarshal.Cast<int, uint>(words);
+        var flips = new Vector<uint>(flip);
         var i = 1;
         for (; i <= all.Length - Vector<uint>.Count; i += Vector<uint>.Count)
-            if (Vector.GreaterThanAny(new Vector<uint>(all[(i - 1)..]), new Vector<uint>(all[i..])))
+            if (Vector.GreaterThanAny(new Vector<uint>(all[(i - 1)..]) ^ flips, new Vector<uint>(all[i..]) ^ flips))
                 return false;
         for (; i < all.Length; i++)
-            if (all[i - 1] > all[i])
+            if ((all[i - 1] ^ flip) > (all[i] ^ flip))
                 return false;
         return true;
     }

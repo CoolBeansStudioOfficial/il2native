@@ -22,19 +22,22 @@ static class Hashing
     /// Writes the number of each row's group into <paramref name="ids"/> and gives the first row of each group, or null if sorting is
     /// faster: rows that are in order already, keys of more than 64 bits, or nearly as many groups as rows.
     /// </summary>
-    public static int[]? Group(int[][] words, int rows, int[] ids, Workers workers)
+    public static int[]? Group(int[][] words, int[] signs, int rows, int[] ids, Workers workers)
     {
-        if (rows < workers.Bounds.GroupByTableRows || IsInOrder(words, rows)) return null;
+        if (rows < workers.Bounds.GroupByTableRows || IsInOrder(words, signs, rows)) return null;
         var parts = workers.Count;
         var (least, bits) = (new uint[words.Length], new int[words.Length]);
         var total = 0;
         for (var w = 0; w < words.Length; w++)
         {
             var ranges = new (uint Least, uint Most)[parts];
-            var word = words[w];
-            workers.Each(parts, p => ranges[p] = Sorting.RangeOf(word.AsSpan(Workers.FirstOf(p, parts, rows), Workers.FirstOf(p + 1, parts, rows) - Workers.FirstOf(p, parts, rows))));
+            var (word, sign) = (words[w], (uint)signs[w]);
+            workers.Each(parts, p => ranges[p] = Sorting.RangeOf(word.AsSpan(Workers.FirstOf(p, parts, rows), Workers.FirstOf(p + 1, parts, rows) - Workers.FirstOf(p, parts, rows)), sign));
             (least[w], var most) = (ranges.Min(r => r.Least), ranges.Max(r => r.Most));
             bits[w] = 32 - BitOperations.LeadingZeroCount(most - least[w]);
+
+            // How far a word is above the least one is the same with its highest bit turned around in both.
+            least[w] ^= sign;
             total += bits[w];
         }
 
@@ -42,14 +45,14 @@ static class Hashing
         return total <= DirectBits && 1 << total <= Math.Max(rows / 8, 256) ? Direct(words, least, bits, total, rows, ids, workers) : Table(words, least, bits, total, rows, ids, workers);
     }
 
-    static bool IsInOrder(int[][] words, int rows)
+    static bool IsInOrder(int[][] words, int[] signs, int rows)
     {
-        if (words is [var only]) return Sorting.IsRisingOrEqual(only.AsSpan(0, rows));
+        if (words is [var only]) return Sorting.IsRisingOrEqual(only.AsSpan(0, rows), (uint)signs[0]);
         for (var i = 1; i < rows; i++)
         {
             var w = 0;
             while (w < words.Length && words[w][i] == words[w][i - 1]) w++;
-            if (w < words.Length && (uint)words[w][i] < (uint)words[w][i - 1]) return false;
+            if (w < words.Length && (uint)(words[w][i] ^ signs[w]) < (uint)(words[w][i - 1] ^ signs[w])) return false;
         }
 
         return true;

@@ -34,7 +34,7 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
             }
 
             case Expand expand: Execute(expand); break;
-            case Sort sort: Store(sort.Order, -1, Sorted(Counts[sort.Rows], [.. sort.Words.Select(Columns.Narrow)])); break;
+            case Sort sort: Store(sort.Order, -1, Sorted(Counts[sort.Rows], [.. sort.Words.Zip(sort.SignOfEach, (w, sign) => Array.ConvertAll(Columns.Narrow(w), v => v ^ sign))])); break;
             case Divide divide:
             {
                 var order = Order(divide.Order, Counts[divide.Rows]);

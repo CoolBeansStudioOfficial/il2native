@@ -106,7 +106,11 @@ public sealed record Keep(int Flags, int Rows, int Kept, int Index) : Command;
 public sealed record Expand(int Start, int Count, int Rows, int Expanded, int Owner, int Row, int? Places = null) : Command;
 
 /// <summary>Puts rows in the order of their words, first to last, each unsigned. Equal rows stay in order.</summary>
-public sealed record Sort(int[] Words, int Rows, int Order) : Command;
+/// <param name="Signs">For each word what is turned around in it before it is compared: its highest bit where it is a number with a sign, or nothing. Null if that is so for all.</param>
+public sealed record Sort(int[] Words, int Rows, int Order, int[]? Signs = null) : Command
+{
+    internal int[] SignOfEach => Signs ?? new int[Words.Length];
+}
 
 /// <summary>
 /// Finds where each group of sorted rows with equal words begins. The column of starts has one entry more than there

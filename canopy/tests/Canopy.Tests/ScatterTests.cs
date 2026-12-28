@@ -115,8 +115,12 @@ public class ScatterTests
         var solved = ((Func<ParallelProgram>)solution.GetValue(null)!)();
         foreach (var schedule in (Schedule[])[solved.CpuSchedule, solved.CudaSchedule, solved.WebGpuSchedule])
         {
-            var order = Assert.Single(schedule.Commands.OfType<Sort>()).Order;
-            Assert.DoesNotContain(schedule.Commands.OfType<Apply>(), a => a.Reads.Contains(order));
+            // Nor are the numbers that rows are sorted by. That they have a sign is said.
+            var sort = Assert.Single(schedule.Commands.OfType<Sort>());
+            Assert.Empty(schedule.Commands.OfType<Apply>());
+            Assert.Equal(schedule.Inputs.Single().Columns, sort.Words);
+            Assert.Equal([int.MinValue], sort.Signs);
+            var order = sort.Order;
             Assert.Contains(schedule.Commands.OfType<Scatter>(), s => s.At == order && s.Value == Schedule.RowNumber);
         }
     }

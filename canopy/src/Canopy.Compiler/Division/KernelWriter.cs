@@ -798,10 +798,23 @@ sealed class KernelWriter
     public int? CopiedInto(int column)
     {
         if (stored.GetValueOrDefault(column) is not { } value) return null;
-        if (value.Equals(Current)) return Parallel.Schedule.RowNumber;
-        return bodies[value.Of] is { Form: QuantityKind.Load, Size: 1, Number: 0, Kept: { } kept, A: { } row } && row == Current.Of && bodies.ColumnsOf(kept) is [var other]
-            && !changes.Contains(other) && recorder.StoredAs(other) == recorder.StoredAs(column) ? other : null;
+        return value.Equals(Current) ? Parallel.Schedule.RowNumber : ReadAsItIs(value.Of, recorder.StoredAs(column));
     }
+
+    /// <summary>
+    /// Which column has at each row a number that the word is of that the body gives this one there, and what is turned around in it for that: the highest bit
+    /// if it has a sign, or nothing. It is null where the body computes something.
+    /// </summary>
+    public (int Column, int Sign)? WordOf(int column)
+    {
+        if (stored.GetValueOrDefault(column) is not { } value || bodies[value.Of] is not { Form: QuantityKind.Words, Size: 1, Number: 0, A: { } of }) return null;
+        int? sign = bodies[of].Kind switch { Primitive.I32 => int.MinValue, Primitive.U32 or Primitive.Bool => 0, _ => null };
+        return sign is { } known && ReadAsItIs(of, Primitive.I32) is { } other ? (other, known) : null;
+    }
+
+    int? ReadAsItIs(Ref<Recorded> of, Primitive stored) =>
+        bodies[of] is { Form: QuantityKind.Load, Size: 1, Number: 0, Kept: { } kept, A: { } row } && row == Current.Of && bodies.ColumnsOf(kept) is [var other]
+        && !changes.Contains(other) && recorder.StoredAs(other) == stored ? other : null;
 
     void StoreColumn(int column, Leaf place, Leaf value)
     {

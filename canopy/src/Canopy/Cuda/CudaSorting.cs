@@ -109,12 +109,15 @@ static class CudaSorting
     /// <summary>
     /// Its part of an epoch, rows, order, other order, keys, other keys, how often each digit occurs, for two parts, then its numbers
     /// in the state, how many words, whether anybody reads the keys in the end, two places for the next 32 bits of each row and where the state says that they are
-    /// there, or three zeros, then words. If that is <see cref="OnlyRegions"/>, there is one word, and rows are only
+    /// there, or three zeros, then words, and for each what is turned around in it. If that is <see cref="OnlyRegions"/>, there is one word, and rows are only
     /// put together by its highest 8 bits. Then neither the order nor the keys have a place at first, and if the rows are in order already, nothing is written. In place of the
     /// first of the two places it is told that of a column then, or 0: what each row has there is moved, and not which row it is.
     /// </summary>
     static string SortBy(bool carries) => $$"""
         const uint WORDS = 13u;
+
+        // What is turned around in a word before it is compared. How far words are above the least one is the same without that.
+        uint sign_of(uint i) { return arg(WORDS + arg(8u) + i); }
 
         // As many as let three blocks be on a processor of the card at a time. The driver took 128, and 136 where keys are carried, and then two were there and one.
         // Ranks of 100 M keys of 64 bits took 70.9 ms on an RTX 4070 SUPER without a limit, 59.1 with one of 128 or 96, 58.5 with 80, 65.0 with 64 and 68.3 with 48.
@@ -136,7 +139,7 @@ static class CudaSorting
         uint differs(uint part, uint digit) { return arg(7u) + 3u + 2u * arg(8u) + part / 8u + digit; }
         uint low_of(uint i) {
             if (arg(8u) <= {{MostWords}}u) { return lows[i]; }
-            return (uint)state[range(i)];
+            return (uint)state[range(i)] ^ sign_of(i);
         }
         uint size_of(uint i) {
             if (arg(8u) <= {{MostWords}}u) { return sizes[i]; }
@@ -217,10 +220,11 @@ static class CudaSorting
             var first = warp * 32u * each + lane;
             for (uint i = 0u; i < count; i++) {
                 var column = words(WORDS + i);
+                var sign = sign_of(i);
                 var low = none;
                 uint high = 0u;
                 for (uint row = first; row < min(first + 32u * each, rows); row += 32u) {
-                    var word = column[row];
+                    var word = column[row] ^ sign;
                     low = min(low, word);
                     high = max(high, word);
                 }
@@ -238,7 +242,7 @@ static class CudaSorting
                         low = min(low, items[2u * other]);
                         high = max(high, items[2u * other + 1u]);
                     }
-                    lows[i] = low;
+                    lows[i] = low ^ sign;
                     sizes[i] = 32u - clz(high - low);
                 }
                 sync();
@@ -280,9 +284,10 @@ static class CudaSorting
                 if (tid == 0u) { starts[0] = none; }
                 sync();
                 var column = words(WORDS + i);
-                var word = column[row];
-                var next = column[later];
-                var first = column[0];
+                var sign = sign_of(i);
+                var word = column[row] ^ sign;
+                var next = column[later] ^ sign;
+                var first = column[0] ^ sign;
                 atomicMin(&starts[0], min(word, next));
                 atomicMax(&counts[0], max(word, next));
                 atomicOr(&counts[1], (word ^ first) | (next ^ first));
@@ -309,10 +314,11 @@ static class CudaSorting
         void find_ranges(uint first, uint end) {
             for (uint i = 0u; i < arg(8u); i++) {
                 var column = words(WORDS + i);
+                var sign = sign_of(i);
                 var low = none;
                 uint high = 0u;
                 for (uint row = first + tid; row < end; row += {{256 * Together}}u) {
-                    {{CudaLibrary.Each(Together, j => $"var word{j} = column[min(row + {256 * j}u, end - 1u)];\n")}}
+                    {{CudaLibrary.Each(Together, j => $"var word{j} = column[min(row + {256 * j}u, end - 1u)] ^ sign;\n")}}
                     {{CudaLibrary.Each(Together, j => $"low = min(low, word{j}); high = max(high, word{j});\n")}}
                 }
                 for (uint far = 1u; far < 32u; far = far * 2u) {
@@ -333,7 +339,7 @@ static class CudaSorting
                         var one = words(WORDS + i)[row - 1u];
                         var next = words(WORDS + i)[row];
                         if (one != next) {
-                            is_before = next < one;
+                            is_before = (next ^ sign_of(i)) < (one ^ sign_of(i));
                             break;
                         }
                     }
@@ -393,7 +399,7 @@ static class CudaSorting
                 finish(1u, done, shares_);
             }
             if (tid < count && count <= {{MostWords}}u) {
-                lows[tid] = (uint)state[range(tid)];
+                lows[tid] = (uint)state[range(tid)] ^ sign_of(tid);
                 sizes[tid] = 32u - clz((uint)state[range(tid) + 1u] - (uint)state[range(tid)]);
             }
             sync();

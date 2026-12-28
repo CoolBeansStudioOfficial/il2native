@@ -273,9 +273,11 @@ public partial class CommandTests
                 var bench = new Bench();
                 int[] word = [.. Numbers(random, size, 0, range).Select(n => n * times - 5)];
                 var (rows, table) = bench.Input(word);
-                var order = bench.Column();
-                bench.Output(rows, order);
-                bench.Check([new Sort(table, rows, order)], [[Sorted(size, [word])]], devices: Devices.On(library).Where(d => d.Backend == Backend.WebGpu));
+                var orders = new[] { bench.Column(), bench.Column() };
+                foreach (var order in orders) bench.Output(rows, order);
+                bench.Check(
+                    [new Sort(table, rows, orders[0]), new Sort(table, rows, orders[1], [int.MinValue])], [[Sorted(size, [word])], [Sorted(size, [.. word.Select(n => n ^ int.MinValue)])]],
+                    devices: Devices.On(library).Where(d => d.Backend == Backend.WebGpu));
             }
     });
 
@@ -292,15 +294,18 @@ public partial class CommandTests
             [100_000, 101_000, 7, 8, -500, 500, 0, 1000], [0, 1 << 16, -5, (1 << 16) - 5], [0, 1 << 20, 0, 1 << 20, 0, 1 << 20, 3, 4],
         ];
         foreach (var (shape, isSorted) in shapes.Select(s => (s, false)).Append((shapes[1], true)).Append((shapes[4], true)))
-        {
-            var bench = new Bench();
-            int[][] words = [.. shape.Chunk(2).Select(r => Numbers(random, size, r[0], r[1]))];
-            if (isSorted && Sorted(size, words) is var sorted) words = [.. words.Select(w => sorted.Select(i => w[i]).ToArray())];
-            var (rows, table) = bench.Input(words);
-            var order = bench.Column();
-            bench.Output(rows, order);
-            bench.Check([new Sort(table, rows, order)], [[Sorted(size, words)]], devices: devices);
-        }
+            foreach (var isSigned in (bool[])[false, true])
+            {
+                var bench = new Bench();
+                int[][] words = [.. shape.Chunk(2).Select(r => Numbers(random, size, r[0], r[1]))];
+                int[]? signs = isSigned ? [.. words.Select((_, i) => i % 2 == 0 || size % 2 == 0 ? int.MinValue : 0)] : null;
+                int[][] Turned() => [.. words.Select((w, i) => signs is null ? w : [.. w.Select(n => n ^ signs[i])])];
+                if (isSorted && Sorted(size, Turned()) is var sorted) words = [.. words.Select(w => sorted.Select(i => w[i]).ToArray())];
+                var (rows, table) = bench.Input(words);
+                var order = bench.Column();
+                bench.Output(rows, order);
+                bench.Check([new Sort(table, rows, order, signs)], [[Sorted(size, Turned())]], devices: devices);
+            }
     }
 
     /// <summary>Several sorts that need nothing from each other, of few rows and of many, in every round of a loop, and by more words than a key has bits.</summary>
@@ -480,11 +485,14 @@ public partial class CommandTests
             var groups = bench.Count();
             int order = bench.Column(), start = bench.Column(), first = bench.Column(), best = bench.Column(), last = bench.Column(), total = bench.Column('w');
             bench.Output(groups, first, best, last, total);
-            var sorted = second is null ? Sorted(size, word) : Sorted(size, word, second);
+            // Groups are in the order of numbers with a sign, or of those without one.
+            int[]? signs = size % 2 == 0 ? [.. words.Select(_ => int.MinValue)] : null;
+            int[] Turned(int[] numbers) => signs is null ? numbers : [.. numbers.Select(n => n ^ int.MinValue)];
+            var sorted = second is null ? Sorted(size, Turned(word)) : Sorted(size, Turned(word), Turned(second));
             var found = sorted.GroupBy(i => (word[i], second?[i] ?? 0)).ToList();
             bench.Check(
                 [
-                    new Sort(words, rows, order),
+                    new Sort(words, rows, order, signs),
                     new Divide(words, order, rows, groups, start),
                     new Pick(order, start, groups, false, first),
                     new PickBest([table[2]], order, rows, start, groups, false, best),
