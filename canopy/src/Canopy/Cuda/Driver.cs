@@ -95,6 +95,21 @@ static unsafe partial class Driver
     [LibraryImport(Name, EntryPoint = "cuModuleGetFunction")]
     public static partial int ModuleGetFunction(nint* function, nint module, byte* name);
 
+    /// <summary>How many bytes of the memory that a block shares a kernel takes, and how many registers each of its threads.</summary>
+    public const int SharedBytesTaken = 1, RegistersTaken = 4;
+
+    /// <summary>How much of the memory that is a cache otherwise is shared memory while a kernel runs, in percent.</summary>
+    public const int SharedPart = 9;
+
+    /// <summary>The most shared memory that a processor of the card can have.</summary>
+    public const int MostShared = 97;
+
+    [LibraryImport(Name, EntryPoint = "cuFuncGetAttribute")]
+    public static partial int FunctionGetAttribute(int* value, int attribute, nint function);
+
+    [LibraryImport(Name, EntryPoint = "cuFuncSetAttribute")]
+    public static partial int FunctionSetAttribute(nint function, int attribute, int value);
+
     [LibraryImport(Name, EntryPoint = "cuMemAlloc_v2")]
     public static partial int Allocate(ulong* address, nuint bytes);
 

@@ -71,11 +71,14 @@ sealed class CudaRecording
     /// <summary>Whether there may be so many rows that what is written to places in any order is written by regions of them.</summary>
     readonly bool isFar;
 
+    /// <summary>Whether there may be so many that the next bits of long keys move along with them.</summary>
+    readonly bool carries;
+
     /// <param name="isLarge">Whether tables may be so large that rows are grouped by a hash table.</param>
     /// <param name="isAmple">Whether there is room for as many rows of each counted result as it could have, so that no pass needs another one for that.</param>
-    public CudaRecording(Schedule schedule, bool capture, bool isLarge, bool isAmple, bool isFar, CudaBounds bounds)
+    public CudaRecording(Schedule schedule, bool capture, bool isLarge, bool isAmple, bool isFar, bool carries, CudaBounds bounds)
     {
-        (this.schedule, this.bounds, this.isAmple, this.isFar) = (schedule, bounds, isAmple, isFar);
+        (this.schedule, this.bounds, this.isAmple, this.isFar, this.carries) = (schedule, bounds, isAmple, isFar, carries);
         (Blocks, Longest, Allowed) = (NewCount(), NewCount(), NewCount());
         var levels = Levels.Of(Skip.FoundIn(isLarge ? Grouping.FoundIn(schedule.Commands) : schedule.Commands, schedule.Inputs.Select(t => t.Rows)));
         var liveness = new Liveness(schedule, capture, [.. levels.SelectMany(l => l)]);
@@ -1557,11 +1560,11 @@ sealed class CudaRecording
         foreach (var slot in new[] { spare, keys, nextKeys }) Place(slot, many);
         Place(digits, large, 2 * 4 * 1024);
         int[] carried = [0, 0, 0];
-        if (isFar && words.Count > 1)
+        if (carries && words.Count > 1)
         {
             carried = [NewSlot(), NewSlot(), NewCount()];
             var isMany = NewCount();
-            Add(Step.IfMore, isMany, rows, bounds.FarRows, one);
+            Add(Step.IfMore, isMany, rows, bounds.CarryRows, one);
             Add(Step.If, carried[2], rows, isMany);
             foreach (var slot in carried[..2]) Place(slot, carried[2]);
         }

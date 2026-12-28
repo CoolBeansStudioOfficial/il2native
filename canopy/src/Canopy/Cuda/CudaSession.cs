@@ -49,11 +49,12 @@ sealed unsafe class CudaSession : IDisposable
 
     readonly nint context;
     readonly int processors;
+    readonly int mostShared;
     readonly ulong mostRoom;
     readonly bool leavesOut;
     readonly Dictionary<string, (nint Function, int Threads)> commands = [];
     readonly Dictionary<ParallelProgram, (IReadOnlyList<(nint, int)> Kernels, IReadOnlyList<nint> Modules)> kernels = [];
-    readonly Dictionary<(ParallelProgram Program, bool Capture, bool IsLarge, bool IsAmple, bool IsFar, CudaBounds Bounds), Prepared> programs = [];
+    readonly Dictionary<(ParallelProgram Program, bool Capture, bool IsLarge, bool IsAmple, bool IsFar, bool Carries, CudaBounds Bounds), Prepared> programs = [];
 
     readonly IReadOnlyList<nint> own;
     readonly CudaChecks? checks;
@@ -114,7 +115,9 @@ sealed unsafe class CudaSession : IDisposable
         nuint memory;
         Check(Driver.DeviceGetAttribute(&count, Driver.SmCount, device));
         Check(Driver.DeviceTotalMemory(&memory, device));
-        (processors, mostRoom) = (count, memory);
+        int shared;
+        Check(Driver.DeviceGetAttribute(&shared, Driver.MostShared, device));
+        (processors, mostRoom, mostShared) = (count, memory, shared);
         int version;
         Check(Driver.GetVersion(&version));
         leavesOut = version >= Driver.LeavesOut;
@@ -167,11 +170,27 @@ sealed unsafe class CudaSession : IDisposable
             {
                 nint function;
                 fixed (byte* name = Encoding.ASCII.GetBytes(called + "\0")) Check(Driver.ModuleGetFunction(&function, module, name));
+                MakeRoomFor(function, threads);
                 made[number] = (function, threads);
             }
         }
 
         return (made, modules);
+    }
+
+    /// <summary>
+    /// Lets a processor of the card have as many blocks of a kernel at a time as its registers do. The driver gives one with large blocks less shared memory
+    /// than that: one block at a time and not two of a sort whose keys have more than 32 bits.
+    /// </summary>
+    void MakeRoomFor(nint function, int threads)
+    {
+        const int Registers = 1 << 16, LeastShared = 1 << 14;
+        int shared, registers;
+        Check(Driver.FunctionGetAttribute(&shared, Driver.SharedBytesTaken, function));
+        Check(Driver.FunctionGetAttribute(&registers, Driver.RegistersTaken, function));
+        if (shared == 0 || mostShared == 0) return;
+        var blocks = Math.Min(Math.Min(BlocksEach, ThreadsEach / threads), Math.Min(Registers / (threads * Math.Max(registers, 1)), mostShared / shared));
+        if (blocks > 0 && blocks * shared > LeastShared) Check(Driver.FunctionSetAttribute(function, Driver.SharedPart, Math.Min(100, (int)((100L * blocks * shared + mostShared - 1) / mostShared))));
     }
 
     readonly Simultaneous translating = new();
@@ -287,17 +306,18 @@ sealed unsafe class CudaSession : IDisposable
     /// <param name="isLarge">Whether there are so many rows that its graph has more ways to group them. Few would wait for the kernels of those.</param>
     /// <param name="isAmple">Whether all counted results have room for as many rows as they could have.</param>
     /// <param name="isFar">Whether there may be so many rows that places in any order are written by regions.</param>
-    Prepared Prepare(ParallelProgram program, bool capture, bool isLarge, bool isAmple, bool isFar, CudaBounds bounds)
+    /// <param name="carries">Whether there may be so many that the next bits of long keys move along with them.</param>
+    Prepared Prepare(ParallelProgram program, bool capture, bool isLarge, bool isAmple, bool isFar, bool carries, CudaBounds bounds)
     {
         uses++;
-        if (programs.TryGetValue((program, capture, isLarge, isAmple, isFar, bounds), out var known))
+        if (programs.TryGetValue((program, capture, isLarge, isAmple, isFar, carries, bounds), out var known))
         {
             known.LastUse = uses;
             return known;
         }
 
         var started = Stopwatch.GetTimestamp();
-        var recording = new CudaRecording(program.CudaSchedule, capture, isLarge, isAmple, isFar, bounds);
+        var recording = new CudaRecording(program.CudaSchedule, capture, isLarge, isAmple, isFar, carries, bounds);
         var steps = CountOf(recording.Nodes);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Steps) + steps > MostSteps)
         {
@@ -319,7 +339,7 @@ sealed unsafe class CudaSession : IDisposable
         Write<uint>(script, recording.Script);
         Check(Driver.Allocate(&nodes, (nuint)(recording.NodesLeftOut + 1) * Prepared.NumbersOfNode * 8));
         Preparing += Stopwatch.GetElapsedTime(started);
-        return programs[(program, capture, isLarge, isAmple, isFar, bounds)] = new(recording, steps, script, nodes) { LastUse = uses };
+        return programs[(program, capture, isLarge, isAmple, isFar, carries, bounds)] = new(recording, steps, script, nodes) { LastUse = uses };
 
         static int CountOf(IReadOnlyList<CudaNode> nodes) => nodes.Sum(n => n is CudaLoop loop ? 1 + CountOf(loop.Body) : 1);
     }
@@ -494,7 +514,8 @@ sealed unsafe class CudaSession : IDisposable
             return wanted < room / (ulong)bounds.AmpleTimes && used + (ulong)bounds.AmpleTimes * wanted <= room;
         }
 
-        var prepared = Prepare(program, options.Capture, (options.InputSize ?? rows.DefaultIfEmpty(0).Max()) >= bounds.HashRows, IsAmple(), (options.InputSize ?? rows.DefaultIfEmpty(0).Max()) > bounds.FarRows, bounds);
+        var largest = options.InputSize ?? rows.DefaultIfEmpty(0).Max();
+        var prepared = Prepare(program, options.Capture, largest >= bounds.HashRows, IsAmple(), largest > bounds.FarRows, largest > bounds.CarryRows, bounds);
         var recording = prepared.Recording;
 
         var tiles = TilesFor(room);

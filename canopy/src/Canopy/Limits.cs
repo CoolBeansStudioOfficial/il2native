@@ -116,7 +116,7 @@ static class Limits
             Cover when on != Backend.Cpu => Proven(Constant, "give each row of the table a place where its fact is found by the row's number", "the entries of rows that came since are filled. " + Lengthening),
             Cover => Proven(Constant, "give each row of the table a place where its fact is found by the row's number", "the entries of rows that came since are filled. A column that is full gets one twice as large, so all copies together take less than one for each row"),
             Scatter { At: >= 0 } when on == Backend.Cuda => BestKnown(
-                "constant up to 16,777,216 rows. With more, n/3,072 tiles one after another, of 12 rows for each thread, and then constant",
+                "constant up to 4,194,304 rows. With more, n/3,072 tiles one after another, of 12 rows for each thread, and then constant",
                 "read each row and write each result once",
                 "every row is copied to its place, which is known without a total. Where rows are so many that their places are not all in the card's cache, they and what they write are first put together by 256 regions of these, in one pass of the sort",
                 "The pass is that of Adinets and Merrill, arXiv 2206.01784. Measured on an RTX 4070 SUPER, 2026-12-28: 100 M ranks took 34 ms to write where they belong, and with the pass 13. Numbers whose places were within 4 M of each other took 4 to 5 ms to write, and 21 to 28 where they were all over 100 M"),
