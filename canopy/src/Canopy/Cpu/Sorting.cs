@@ -80,29 +80,80 @@ static unsafe class Sorting
         return (least, most);
     }
 
-    /// <summary>Makes room at the end of keys, and puts how far each word is above the least of them there.</summary>
-    public static void Append(Span<ulong> keys, ReadOnlySpan<int> words, uint least, int bits)
+    /// <summary>One of the words that rows are sorted by: a column of 32 bits, or half of one of 64, with some bits turned around.</summary>
+    public readonly struct Word(Array column, int half, uint turn)
+    {
+        readonly int[]? narrow = column as int[];
+        readonly long[]? wide = column as long[];
+
+        /// <summary>The words of some rows of a wide column, each in a number of 64 bits.</summary>
+        Vector<long> Of(Vector<long> all) => (half == 1 ? all & new Vector<long>(uint.MaxValue) : Vector.ShiftRightLogical(all, 32)) ^ new Vector<long>(turn);
+
+        uint Of(long one) => (uint)(half == 1 ? one : one >> 32) ^ turn;
+
+        public (uint Least, uint Most) RangeOf(int from, int to)
+        {
+            if (wide is null) return Sorting.RangeOf(narrow.AsSpan(from, to - from), turn);
+            ReadOnlySpan<long> all = wide.AsSpan(from, to - from);
+            var (least, most, i) = (uint.MaxValue, 0u, 0);
+            if (all.Length >= Vector<long>.Count)
+            {
+                var (low, high) = (new Vector<long>(uint.MaxValue), Vector<long>.Zero);
+                for (; i <= all.Length - Vector<long>.Count; i += Vector<long>.Count)
+                {
+                    var some = Of(new Vector<long>(all[i..]));
+                    (low, high) = (Vector.Min(low, some), Vector.Max(high, some));
+                }
+
+                for (var j = 0; j < Vector<long>.Count; j++) (least, most) = (Math.Min(least, (uint)low[j]), Math.Max(most, (uint)high[j]));
+            }
+
+            for (; i < all.Length; i++) (least, most) = (Math.Min(least, Of(all[i])), Math.Max(most, Of(all[i])));
+            return (least, most);
+        }
+
+        /// <summary>Makes room at the end of the keys of some rows, and puts how far the word of each is above the least of all there.</summary>
+        public void Append(Span<ulong> keys, int from, uint least, int bits)
+        {
+            if (wide is null)
+            {
+                Sorting.Append(keys, narrow.AsSpan(from), turn, least, bits);
+                return;
+            }
+
+            ReadOnlySpan<long> all = wide.AsSpan(from);
+            var i = 0;
+            for (; i <= keys.Length - Vector<long>.Count; i += Vector<long>.Count)
+                (Vector.ShiftLeft(new Vector<ulong>(keys[i..]), bits) | Vector.AsVectorUInt64(Of(new Vector<long>(all[i..])) - new Vector<long>(least))).CopyTo(keys[i..]);
+            for (; i < keys.Length; i++) keys[i] = keys[i] << bits | (Of(all[i]) - least);
+        }
+
+        /// <summary>The same for rows in an order.</summary>
+        public void Append(Span<ulong> keys, ReadOnlySpan<int> order, uint least, int bits)
+        {
+            if (wide is null)
+                for (var i = 0; i < keys.Length; i++) keys[i] = keys[i] << bits | (((uint)narrow![order[i]] ^ turn) - least);
+            else
+                for (var i = 0; i < keys.Length; i++) keys[i] = keys[i] << bits | (Of(wide[order[i]]) - least);
+        }
+    }
+
+    static void Append(Span<ulong> keys, ReadOnlySpan<int> words, uint turn, uint least, int bits)
     {
         var i = 0;
         for (; i <= keys.Length - Vector<uint>.Count; i += Vector<uint>.Count)
         {
-            Vector.Widen(Vector.AsVectorUInt32(new Vector<int>(words[i..])) - new Vector<uint>(least), out var first, out var second);
+            Vector.Widen((Vector.AsVectorUInt32(new Vector<int>(words[i..])) ^ new Vector<uint>(turn)) - new Vector<uint>(least), out var first, out var second);
             var one = keys[i..];
             var two = one[Vector<ulong>.Count..];
             (Vector.ShiftLeft(new Vector<ulong>(one), bits) | first).CopyTo(one);
             (Vector.ShiftLeft(new Vector<ulong>(two), bits) | second).CopyTo(two);
         }
 
-        for (; i < keys.Length; i++) keys[i] = keys[i] << bits | ((uint)words[i] - least);
+        for (; i < keys.Length; i++) keys[i] = keys[i] << bits | (((uint)words[i] ^ turn) - least);
     }
 
-    /// <summary>The same for words that rows look up.</summary>
-    public static void Append(Span<ulong> keys, int[] words, ReadOnlySpan<int> order, uint least, int bits)
-    {
-        for (var i = 0; i < keys.Length; i++) keys[i] = keys[i] << bits | ((uint)words[order[i]] - least);
-    }
-
-    /// <summary>The same for the places of the keys themselves, the first of which is given.</summary>
+    /// <summary>Makes room at the end of keys, and puts the place of each there. That of the first is given.</summary>
     public static void AppendPlaces(Span<ulong> keys, int first, int bits)
     {
         var i = 0;
@@ -129,15 +180,16 @@ static unsafe class Sorting
     }
 
     /// <summary>Whether no word, taken as unsigned, is smaller than the one before it.</summary>
-    public static bool IsRisingOrEqual(ReadOnlySpan<int> words)
+    public static bool IsRisingOrEqual(ReadOnlySpan<int> words, uint flip = 0)
     {
         var all = MemoryMarshal.Cast<int, uint>(words);
+        var flips = new Vector<uint>(flip);
         var i = 1;
         for (; i <= all.Length - Vector<uint>.Count; i += Vector<uint>.Count)
-            if (Vector.GreaterThanAny(new Vector<uint>(all[(i - 1)..]), new Vector<uint>(all[i..])))
+            if (Vector.GreaterThanAny(new Vector<uint>(all[(i - 1)..]) ^ flips, new Vector<uint>(all[i..]) ^ flips))
                 return false;
         for (; i < all.Length; i++)
-            if (all[i - 1] > all[i])
+            if ((all[i - 1] ^ flip) > (all[i] ^ flip))
                 return false;
         return true;
     }

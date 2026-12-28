@@ -97,6 +97,43 @@ public class ScatterTests
         }
     }
 
+    /// <summary>Which row is at which position is what the sort gives. It is not copied before each position goes to the place of its row.</summary>
+    [Theory]
+    [InlineData("int", "", new[] { int.MinValue }, null)]
+    [InlineData("int", " descending", new[] { int.MaxValue }, null)]
+    [InlineData("uint", "", new[] { 0 }, null)]
+    [InlineData("long", "", new[] { int.MinValue, 0 }, new[] { 2, 1 })]
+    [InlineData("ulong", " descending", new[] { -1, -1 }, new[] { 2, 1 })]
+    public void Ranks_go_to_their_places_from_the_order_itself(string type, string direction, int[] turns, int[]? halves)
+    {
+        var program = Build.Load($$"""
+            [Table] public readonly partial record struct N({{type}} K);
+            [Fact(Combine.Only)] public readonly partial record struct Rank(Ref<N> Row, int Position);
+            [Stage(Reads = [typeof(N)])]
+            public static class Ranking
+            {
+                [Rule] static Facts<Rank> All(Table<N> ns) => from p in (from n in ns.Rows orderby n.K{{direction}}, n select n).Number() select new Rank(p.Row, p.Position);
+            }
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(Ranking)], Outputs = [typeof(Rank)])] public static partial class Ranks;
+            """);
+        var solution = program.GetType("Ranks")!.GetProperty("Solution", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!;
+        var solved = ((Func<ParallelProgram>)solution.GetValue(null)!)();
+        foreach (var schedule in (Schedule[])[solved.CpuSchedule, solved.CudaSchedule, solved.WebGpuSchedule])
+        {
+            // Nor are the numbers that rows are sorted by. Which bits are turned around in them is said, and which half of the column they are.
+            var sort = Assert.Single(schedule.Commands.OfType<Sort>());
+            Assert.Empty(schedule.Commands.OfType<Apply>());
+            Assert.Equal(turns.Select(_ => schedule.Inputs.Single().Columns.Single()), sort.Words);
+            Assert.Equal(turns, sort.Turns);
+            Assert.Equal(halves, sort.Halves);
+            var order = sort.Order;
+            Assert.Contains(schedule.Commands.OfType<Scatter>(), s => s.At == order && s.Value == Schedule.RowNumber);
+
+            // Which row each fact is about is its own number. No card makes that, and the host writes it.
+            Assert.Equal([(schedule.Facts.Single().Columns[0], false)], schedule.Numbers.Select(n => (n.Key, n.Value)));
+        }
+    }
+
     [Fact]
     public void Two_values_where_heldcan_meet_are_still_a_defect()
     {

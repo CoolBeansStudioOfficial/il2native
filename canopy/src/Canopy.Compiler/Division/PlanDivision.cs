@@ -145,6 +145,13 @@ sealed class PlanDivision
     /// <summary>What a name stands for, or null if it is the first one.</summary>
     public Label? this[int partition, Label name] => names.TryGetValue((partition, name), out var own) || common.TryGetValue(name, out own) ? own : null;
 
+    /// <summary>The names that stand for one in a partition.</summary>
+    public IEnumerable<Label> StandingFor(int partition, Label name) =>
+        (standing ??= names.Select(n => (n.Key.Partition, n.Value, n.Key.Name)).Concat(common.Select(n => (Partition: -1, n.Value, Name: n.Key))).ToLookup(n => (n.Partition, n.Value), n => n.Name))[(partition, name)]
+            .Concat(standing[(-1, name)]);
+
+    ILookup<(int Partition, Label Name), Label>? standing;
+
     /// <summary>The variables that rows of a relation have once they are stored.</summary>
     public ILookup<int, (Local Variable, Located As)> Kept { get; } = Array.Empty<(Local, Located)>().ToLookup(_ => 0);
 

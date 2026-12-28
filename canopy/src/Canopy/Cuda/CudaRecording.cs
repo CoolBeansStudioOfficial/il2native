@@ -25,7 +25,7 @@ sealed record CudaStep(int Kernel, string? Command, int Script, int Rule, int Co
 sealed record CudaLoop(IReadOnlyList<CudaNode> Body, bool IsDecidedBefore = false, bool IsOnce = false) : CudaNode;
 
 /// <summary>An output: where in the state its address and its row count are.</summary>
-sealed record CudaOutput(int Column, int Slot, int Rows);
+sealed record CudaOutput(int Column, int Slot, int Rows, bool IsNumbers = false);
 
 /// <summary>
 /// A schedule as one graph that the card runs by itself. It depends only on the schedule: how much there is to do, how often
@@ -86,7 +86,7 @@ sealed class CudaRecording
         rule = -1;
         foreach (var table in schedule.Facts.Where(f => f.IsOutput || capture))
         {
-            outputs.AddRange(table.Columns.Select(c => new CudaOutput(c, Slot(c), Rows(table.Rows))));
+            outputs.AddRange(table.Columns.Select(c => new CudaOutput(c, Slot(c), Rows(table.Rows), schedule.Numbers.ContainsKey(c))));
             outputs.AddRange(table.Unknown.Select(c => new CudaOutput(c, Slot(c), Rows(table.UnknownRows))));
         }
 
@@ -97,7 +97,7 @@ sealed class CudaRecording
         ReleaseFinished();
         (PublishTo, PublishRoom) = (NewCount(), NewCount());
         var before = NewCount();
-        foreach (var (i, output) in outputs.Index())
+        foreach (var (i, output) in outputs.Where(o => !o.IsNumbers).Index())
         {
             // One preparation has room for so many kernels, and a run that keeps every table has hundreds of outputs.
             if (i > 0 && i % OutputsAtOnce == 0) Flush();
@@ -1550,7 +1550,7 @@ sealed class CudaRecording
 
     /// <summary>Sorts rows. Only if there are so many that several blocks do it they need more room.</summary>
     /// <param name="areSlots">Whether the words are places in the state already, and not columns.</param>
-    IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order, bool areSlots = false, bool isDivided = false)
+    IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order, bool areSlots = false, bool isDivided = false, int[]? turns = null, int[]? halves = null)
     {
         var (one, large, many) = (Rows(Schedule.One), NewCount(), NewCount());
         if (words.Count > CudaSorting.MostWords) Add(Step.Scale, large, one, 1);
@@ -1571,7 +1571,7 @@ sealed class CudaRecording
 
         var numbers = NewCount();
         for (var i = 1; i < CudaSorting.NumbersFor(words.Count); i++) NewCount();
-        RunChain(carried[0] != 0 ? CudaSorting.SortCarrying : CudaSorting.Sort, [rows, order, spare, keys, nextKeys, digits, numbers, words.Count, isDivided ? 1 : 0, .. carried, .. areSlots ? words : words.Select(Slot)], total: numbers, each: 2048, phases: CudaSorting.PhasesFor(words.Count));
+        RunChain(carried[0] != 0 ? CudaSorting.SortCarrying : CudaSorting.Sort, [rows, order, spare, keys, nextKeys, digits, numbers, words.Count, isDivided ? 1 : 0, .. carried, .. areSlots ? words : words.Select(Slot), .. turns ?? new int[words.Count], .. halves ?? new int[words.Count]], total: numbers, each: 2048, phases: CudaSorting.PhasesFor(words.Count));
         yield return default;
         Add(Step.Exchange, order, spare, numbers);
         finished.AddRange([spare, nextKeys, digits]);
@@ -1646,7 +1646,7 @@ sealed class CudaRecording
                 PlaceColumn(sort.Order, Rows(sort.Rows));
                 var divisions = DivisionsOf(schedule.Commands, sort.Order).ToList();
                 var isDivided = divisions is [var only] && only.Words.AsSpan().SequenceEqual(sort.Words);
-                foreach (var pause in Sort(sort.Words, Rows(sort.Rows), Slot(sort.Order), isDivided: isDivided)) yield return pause;
+                foreach (var pause in Sort(sort.Words, Rows(sort.Rows), Slot(sort.Order), isDivided: isDivided, turns: sort.Turns, halves: sort.Halves)) yield return pause;
                 break;
 
             case Divide divide:
@@ -1740,6 +1740,9 @@ sealed class CudaRecording
                 break;
             }
 
+            // Only the host wants that, and writes it itself.
+            case Scatter numbers when schedule.Numbers.TryGetValue(numbers.Result, out var isRead) && !isRead: break;
+
             case Scatter scatter:
             {
                 var size = SizeOf(scatter.Result);
@@ -1764,7 +1767,7 @@ sealed class CudaRecording
                 for (var i = 1; i < CudaSorting.NumbersFor(1); i++) NewCount();
                 foreach (var slot in new[] { rowsThere, placesThere }) Place(slot, far);
                 Place(digits, many, 2 * 4 * 1024);
-                RunChain(CudaSorting.Sort, [far, 0, rowsThere, 0, placesThere, digits, known, 1, CudaSorting.OnlyRegions, size == 4 ? SlotOrNone(scatter.Value) : 0, 0, 0, Slot(scatter.At)], total: known, each: 2048, phases: CudaSorting.PhasesFor(1));
+                RunChain(CudaSorting.Sort, [far, 0, rowsThere, 0, placesThere, digits, known, 1, CudaSorting.OnlyRegions, size == 4 ? SlotOrNone(scatter.Value) : 0, 0, 0, Slot(scatter.At), 0, 0], total: known, each: 2048, phases: CudaSorting.PhasesFor(1));
                 yield return default;
                 Run(CudaCommands.ScatterFar, [far, .. numbers, rowsThere, placesThere, known + CudaSorting.KeysAreThere(1), known + CudaSorting.LeastOf(0)]);
                 yield return default;
@@ -2293,7 +2296,7 @@ sealed class CudaRecording
         Run(CudaHashing.Words, [groups, listed, firsts, words.Length, .. words.Zip(keys, (w, k) => new[] { Slot(w), k }).SelectMany(p => p)]);
         yield return default;
         Place(order, groups);
-        foreach (var pause in Sort(keys, groups, order, areSlots: true)) yield return pause;
+        foreach (var pause in Sort(keys, groups, order, areSlots: true, turns: grouping.Sort.Turns)) yield return pause;
         finished.AddRange(keys);
         var all = given.ConvertAll(g => (g.From, To: NewSlot(), g.Column, g.Bytes));
         foreach (var result in all) Place(result.To, groups, Math.Max(result.Bytes, 4));

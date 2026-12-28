@@ -54,11 +54,13 @@ static class CudaSorting
         for (uint i = arg(8u); i > 0u && {{key}}_after < {{part}} + 32u; i = i - 1u) {
             var size_ = size_of(i - 1u);
             if (size_ != 0u && {{key}}_after + size_ > {{part}}) {
-                var column = words(WORDS + i - 1u);
+                var column = column_of(i - 1u);
+                var wide = min(half_of(i - 1u), 1u);
+                var turn = turn_of(i - 1u);
                 var low = low_of(i - 1u);
                 var left = {{key}}_after >= {{part}} ? {{key}}_after - {{part}} : 0u;
                 var right = {{key}}_after >= {{part}} ? 0u : {{part}} - {{key}}_after;
-                {{CudaLibrary.Each(each, j => $"var word{j} = column[from{j}];\n")}}
+                {{CudaLibrary.Each(each, j => $"var word{j} = column[from{j} << wide] ^ turn;\n")}}
                 {{CudaLibrary.Each(each, j => $"{key}{j} = {key}{j} | (((word{j} - low) << left) >> right);\n")}}
             }
             {{key}}_after += size_;
@@ -109,12 +111,19 @@ static class CudaSorting
     /// <summary>
     /// Its part of an epoch, rows, order, other order, keys, other keys, how often each digit occurs, for two parts, then its numbers
     /// in the state, how many words, whether anybody reads the keys in the end, two places for the next 32 bits of each row and where the state says that they are
-    /// there, or three zeros, then words. If that is <see cref="OnlyRegions"/>, there is one word, and rows are only
+    /// there, or three zeros, then words, for each which bits are turned around in it, and for each which half of a column with
+    /// 64 bits it is, or 0. If whether anybody reads the keys is <see cref="OnlyRegions"/>, there is one word, and rows are only
     /// put together by its highest 8 bits. Then neither the order nor the keys have a place at first, and if the rows are in order already, nothing is written. In place of the
     /// first of the two places it is told that of a column then, or 0: what each row has there is moved, and not which row it is.
     /// </summary>
     static string SortBy(bool carries) => $$"""
         const uint WORDS = 13u;
+
+        // Which bits are turned around in a word before it is compared, and where it is: its column, or every second place of one with 64 bits.
+        uint turn_of(uint i) { return arg(WORDS + arg(8u) + i); }
+        uint half_of(uint i) { return arg(WORDS + 2u * arg(8u) + i); }
+        uint* column_of(uint i) { return words(WORDS + i) + (half_of(i) >> 1); }
+        uint word_of(uint i, uint row) { return column_of(i)[row << min(half_of(i), 1u)] ^ turn_of(i); }
 
         // As many as let three blocks be on a processor of the card at a time. The driver took 128, and 136 where keys are carried, and then two were there and one.
         // Ranks of 100 M keys of 64 bits took 70.9 ms on an RTX 4070 SUPER without a limit, 59.1 with one of 128 or 96, 58.5 with 80, 65.0 with 64 and 68.3 with 48.
@@ -216,11 +225,13 @@ static class CudaSorting
             var each = (rows + 255u) / 256u;
             var first = warp * 32u * each + lane;
             for (uint i = 0u; i < count; i++) {
-                var column = words(WORDS + i);
+                var column = column_of(i);
+                var wide = min(half_of(i), 1u);
+                var turn = turn_of(i);
                 var low = none;
                 uint high = 0u;
                 for (uint row = first; row < min(first + 32u * each, rows); row += 32u) {
-                    var word = column[row];
+                    var word = column[row << wide] ^ turn;
                     low = min(low, word);
                     high = max(high, word);
                 }
@@ -279,10 +290,9 @@ static class CudaSorting
                 if (tid < 2u) { counts[tid] = 0u; }
                 if (tid == 0u) { starts[0] = none; }
                 sync();
-                var column = words(WORDS + i);
-                var word = column[row];
-                var next = column[later];
-                var first = column[0];
+                var word = word_of(i, row);
+                var next = word_of(i, later);
+                var first = word_of(i, 0u);
                 atomicMin(&starts[0], min(word, next));
                 atomicMax(&counts[0], max(word, next));
                 atomicOr(&counts[1], (word ^ first) | (next ^ first));
@@ -308,11 +318,13 @@ static class CudaSorting
         // for until one is found.
         void find_ranges(uint first, uint end) {
             for (uint i = 0u; i < arg(8u); i++) {
-                var column = words(WORDS + i);
+                var column = column_of(i);
+                var wide = min(half_of(i), 1u);
+                var turn = turn_of(i);
                 var low = none;
                 uint high = 0u;
                 for (uint row = first + tid; row < end; row += {{256 * Together}}u) {
-                    {{CudaLibrary.Each(Together, j => $"var word{j} = column[min(row + {256 * j}u, end - 1u)];\n")}}
+                    {{CudaLibrary.Each(Together, j => $"var word{j} = column[min(row + {256 * j}u, end - 1u) << wide] ^ turn;\n")}}
                     {{CudaLibrary.Each(Together, j => $"low = min(low, word{j}); high = max(high, word{j});\n")}}
                 }
                 for (uint far = 1u; far < 32u; far = far * 2u) {
@@ -330,8 +342,8 @@ static class CudaSorting
                 var is_before = false;
                 if (row < end && row > 0u) {
                     for (uint i = 0u; i < arg(8u); i++) {
-                        var one = words(WORDS + i)[row - 1u];
-                        var next = words(WORDS + i)[row];
+                        var one = word_of(i, row - 1u);
+                        var next = word_of(i, row);
                         if (one != next) {
                             is_before = next < one;
                             break;
@@ -525,7 +537,8 @@ static class CudaSorting
                         var row = first + warp * {{32 * Each}}u + lane;
                         var keys = place_of(0u);
                         var least = isMade ? low_of(0u) : 0u;
-                        {{Rank(Each, load: j => $"uint k{j} = none; if (row + {32 * j}u < rows) {{ k{j} = keys[row + {32 * j}u] - least; }}\n")}}
+                        var turned = isMade ? turn_of(0u) : 0u;
+                        {{Rank(Each, load: j => $"uint k{j} = none; if (row + {32 * j}u < rows) {{ k{j} = (keys[row + {32 * j}u] ^ turned) - least; }}\n")}}
                         if (tid == 255u && first + {{RowsInBlock}}u > rows) { mine -= first + {{RowsInBlock}}u - rows; }
                         announce(tile, mine);
                         sync();

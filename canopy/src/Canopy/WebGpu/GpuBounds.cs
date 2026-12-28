@@ -12,7 +12,7 @@ sealed record GpuBounds
     /// the card shares the processor's memory. A browser does not say, so it is false there.
     /// </param>
     public static GpuBounds Usual(bool isDedicated) => new() { AtOnceFrom = isDedicated ? 17 : 0, SortsBucketsFrom = isDedicated ? 0 : 64,
-        DigitsFrom = isDedicated ? GpuRecording.UsualDigitsFrom : GpuRecording.UsualDigitsFromInProcessor };
+        DigitsFrom = isDedicated ? GpuRecording.UsualDigitsFrom : GpuRecording.UsualDigitsFromInProcessor, FarFrom = isDedicated ? 22 : 31 };
 
     /// <summary>
     /// The fewest rounds that are recorded of a loop without a limit. Where a 256th of it for each unit of the square root of an
@@ -46,6 +46,12 @@ sealed record GpuBounds
     /// With more rows it clears that before each pass.
     /// </summary>
     public int SweptRowsInAPass { get; init; } = 28;
+
+    /// <summary>
+    /// Above how many rows, as a power of two, those that go to places in any order are first put together by where that is, so that what is written at about the
+    /// same time is in the card's cache. A chip in the processor never does it.
+    /// </summary>
+    public int FarFrom { get; init; } = 22;
 
     /// <summary>The most words of the heap that a kernel may see through one binding, as a power of two.</summary>
     public int WindowBits
@@ -86,7 +92,7 @@ sealed record GpuBounds
             isLowest ? lowest : random.Next(3) switch { 0 => value, 1 => lowest, _ => random.Next(lowest, 2 * value + 2) };
         return new()
         {
-            FirstRounds = One(usual.FirstRounds, 1), DigitsFrom = One(usual.DigitsFrom, 0), AtOnceFrom = One(17, 0), SweptRowsInAPass = One(usual.SweptRowsInAPass, 0), SortsBucketsFrom = isLowest || random.Next(2) == 0 ? 0 : 64,
+            FirstRounds = One(usual.FirstRounds, 1), DigitsFrom = One(usual.DigitsFrom, 0), AtOnceFrom = One(17, 0), SweptRowsInAPass = One(usual.SweptRowsInAPass, 0), FarFrom = Math.Min(30, One(usual.FarFrom, 0)), SortsBucketsFrom = isLowest || random.Next(2) == 0 ? 0 : 64,
             WindowBits = !isLowest && random.Next(2) == 0 ? usual.WindowBits : NarrowWindow, HashRows = 1u << Math.Min(30, One(GpuHashing.LeastRows, 0)),
             RoundsBeforePeeling = One(usual.RoundsBeforePeeling, 1), RoundsBeforeShortcuts = One(usual.RoundsBeforeShortcuts, 1),
             SlotsFrom = isLowest || random.Next(3) == 0 ? 70_000 : 0, Parts = isLowest || random.Next(4) == 0 ? 3 : 0,

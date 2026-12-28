@@ -521,16 +521,21 @@ static class GpuCommands
     public static readonly string TotalNarrow = Total(Narrow, false);
     public static readonly string TotalWide = Total(Wide, false);
 
-    /// <summary>Compares two rows word by word. The words are the last numbers of the script.</summary>
+    /// <summary>
+    /// Compares two rows word by word. The words are at the end of the script, and after them what is said of each, as in <see cref="Parallel.Sort"/>: first which bits
+    /// are turned around in it, and then which half of a column with 64 bits it is, or 0.
+    /// </summary>
     const string Compare = """
         fn compare(first: u32, a: u32, b: u32) -> i32 { return compareFrom(1u, first, a, b); }
 
         fn compareFrom(start: u32, first: u32, a: u32, b: u32) -> i32 {
             let words = script[first];
             for (var i = start; i <= words; i++) {
-                let word = at(first + i);
-                let x = heap[word + a];
-                let y = heap[word + b];
+                let turn = script[first + words + i];
+                let side = script[first + 2u * words + i];
+                let word = at(first + i) + (side >> 1u);
+                let x = heap[word + (a << min(side, 1u))] ^ turn;
+                let y = heap[word + (b << min(side, 1u))] ^ turn;
                 if (x != y) { return select(1i, -1i, x < y); }
             }
             return 0i;
@@ -556,7 +561,7 @@ static class GpuCommands
     /// </summary>
     public static int WordsOfRanges(int words) => 2 * words + 3;
 
-    // Rows, ranges, how many bits digits have, how many words, words. Some rows show whether it is worth it to find what is known of all: if they
+    // Rows, ranges, how many bits digits have, how many words, words and what is said of them. Some rows show whether it is worth it to find what is known of all: if they
     // are in order, or if digits need fewer passes then. If not, words are taken to need all of their bits.
     public static readonly string SortSample = Common + """
         const most = 32u;
@@ -574,9 +579,12 @@ static class GpuCommands
             let next = max(rows / 256u * (member + 1u) + (rows % 256u) * (member + 1u) / 256u, 1u) - 1u;
             var isSame = true;
             for (var i = 0u; i < min(count, most); i++) {
-                let word = heap[at(4u + i) + row];
-                let after = heap[at(4u + i) + next];
-                let first = heap[at(4u + i)];
+                let turn = script[4u + count + i];
+                let side = script[4u + 2u * count + i];
+                let column = at(4u + i) + (side >> 1u);
+                let word = heap[column + (row << min(side, 1u))] ^ turn;
+                let after = heap[column + (next << min(side, 1u))] ^ turn;
+                let first = heap[column] ^ turn;
                 atomicMax(&lows[i], ~min(word, after));
                 atomicMax(&highs[i], max(word, after));
                 atomicOr(&differences[i], (word ^ first) | (after ^ first));
@@ -605,7 +613,7 @@ static class GpuCommands
         }
         """;
 
-    // Rows, ranges, how many words, words. Before it, all bits of the ranges are set, or none if it is not worth it to look. Whether any row should
+    // Rows, ranges, how many words, words and what is said of them. Before it, all bits of the ranges are set, or none if it is not worth it to look. Whether any row should
     // come before the one that is before it is only looked for until one is found.
     public static readonly string SortRange = (Common + """
         // Memory of a group begins as zero, so that the largest is found of both, the least with its bits turned around.
@@ -621,8 +629,10 @@ static class GpuCommands
                     if (first >= end) { break; }
                     var low = 0u;
                     var high = 0u;
+                    let side = script[3u + 2u * script[2] + i];
+                    let column = at(3u + i) + (side >> 1u);
                     for (var row = first; row < end; row++) {
-                        let word = atomicLoad(&heap[at(3u + i) + row]);
+                        let word = atomicLoad(&heap[column + (row << min(side, 1u))]) ^ script[3u + script[2] + i];
                         low = max(low, ~word);
                         high = max(high, word);
                     }
@@ -643,8 +653,11 @@ static class GpuCommands
             for (var row = max(first, 1u); row < end; row++) {
                 if (atomicLoad(&heap[sorted]) == 0u) { break; }
                 for (var i = 0u; i < script[2]; i++) {
-                    let before = atomicLoad(&heap[at(3u + i) + row - 1u]);
-                    let word = atomicLoad(&heap[at(3u + i) + row]);
+                    let turn = script[3u + script[2] + i];
+                    let side = script[3u + 2u * script[2] + i];
+                    let column = at(3u + i) + (side >> 1u);
+                    let before = atomicLoad(&heap[column + ((row - 1u) << min(side, 1u))]) ^ turn;
+                    let word = atomicLoad(&heap[column + (row << min(side, 1u))]) ^ turn;
                     if (word < before) { atomicStore(&heap[sorted], 0u); }
                     if (word != before) { break; }
                 }
@@ -652,7 +665,7 @@ static class GpuCommands
         }
         """).Replace("heap: array<u32>", "heap: array<atomic<u32>>");
 
-    // Rows, order, keys, differences, which 32 bits from the end, ranges, how many words, words. Makes the next key of each row, finds the bits in
+    // Rows, order, keys, differences, which 32 bits from the end, ranges, how many words, words and what is said of them. Makes the next key of each row, finds the bits in
     // which keys differ, and says whether there is another part. At first a row is where its number says.
     public static readonly string SortKey = (Common + """
         var<workgroup> differences: atomic<u32>;
@@ -668,11 +681,13 @@ static class GpuCommands
             for (var i = script[6]; i > 0u && place < part + 32u; i--) {
                 let size = sizeOf(i - 1u);
                 if (size != 0u && place + size > part) {
-                    let column = at(6u + i);
+                    let turn = script[6u + script[6] + i];
+                    let side = script[6u + 2u * script[6] + i];
+                    let column = at(6u + i) + (side >> 1u);
                     let low = atomicLoad(&heap[at(5u) + 2u * (i - 1u)]);
                     let left = max(place, part) - part;
                     let right = max(place, part) - place;
-                    for (var k = 0u; k < 5u; k++) { keys[k] |= ((atomicLoad(&heap[column + rows[k]]) - low) << left) >> right; }
+                    for (var k = 0u; k < 5u; k++) { keys[k] |= (((atomicLoad(&heap[column + (rows[k] << min(side, 1u))]) ^ turn) - low) << left) >> right; }
                 }
                 place += size;
             }
@@ -874,7 +889,7 @@ static class GpuCommands
     // Keys that are one column need no kernel to make them: a row's key is its word less the least one, and at first a row is where
     // its number says. The first pass reads the column instead, and counting finds which digits differ.
 
-    // Rows, keys or else the column, a number whose set bits say which bits of the keys differ, whether they are one column, ranges.
+    // Rows, keys or else the column, a number whose set bits say which bits of the keys differ, whether they are one column, ranges, which bits are turned around in it.
     // Counts of each digit of all four passes, added to what workgroups say, which is zero at first. The heap is bound plain: reading
     // a heap that is bound atomic is an interlocked operation through D3D12, 4.4 ms for 16 million keys on an RTX 4070 SUPER
     // against 0.19 ms through Vulkan.
@@ -900,7 +915,7 @@ static class GpuCommands
             }
             let keys = at(1u);
             for (var row = first + member; row < min(first + 4096u, rows); row += 256u) {
-                let key = heap[keys + row] - low;
+                let key = (heap[keys + row] ^ script[5]) - low;
                 for (var p = 0u; p < 4u; p++) {
                     if (((wanted >> p) & 1u) != 0u) { atomicAdd(&four[256u * p + ((key >> (8u * p)) & 255u)], 1u); }
                 }
@@ -946,7 +961,8 @@ static class GpuCommands
         """;
 
     // Rows, keys, order, starts, new keys, new order, shift, a number whose set bits say which bits of the keys differ, the column,
-    // ranges, whether the keys are that column, how many bits a count has. Workgroups say a ticket for each pass, then 256 words for each tile.
+    // ranges, whether the keys are that column, how many bits a count has, which bits are turned around in the column, and one whose rows move with the keys, or 0
+    // for the numbers of the rows. Workgroups say a ticket for each pass, then 256 words for each tile.
     // Above its count a word says of what it is: of its tile, or of its tile and all before it, and of the how manieth pass. A later pass says more,
     // so what is left of one before it is as if nothing had been said, and nothing has to be cleared in between.
     public static readonly string SweepScatter = Sweeping(false);
@@ -1039,7 +1055,7 @@ static class GpuCommands
         var<private> keysAt: u32;
 
         fn keyOf(row: u32) -> u32 {
-            if (isFirst) { return heap[keysAt + row] - low; }
+            if (isFirst) { return (heap[keysAt + row] ^ script[12]) - low; }
             return heap[keysAt + row];
         }
 
@@ -1144,7 +1160,10 @@ static class GpuCommands
             for (var i = 0u; i < 16u; i++) {
                 let row = first + i * lanes;
                 values[i] = row;
-                if (!isFirst && row < rows) { values[i] = heap[orderAt + row]; }
+                if (row < rows) {
+                    if (!isFirst) { values[i] = heap[orderAt + row]; }
+                    else if (script[13] != 0u) { values[i] = heap[at(13u) + row]; }
+                }
             }
 
             var before = 0u;
@@ -1229,7 +1248,7 @@ static class GpuCommands
     // Rows, result.
     public static readonly string Number = ForEach("heap[at(1u) + row] = row;");
 
-    // Rows, order, spare, words.
+    // Rows, order, spare, how many words, words and what is said of them.
     public static readonly string SortRuns = Common + Compare + """
         var<workgroup> words: array<u32, 1024>;
         var<workgroup> runs: array<u32, 2048>;
@@ -1249,7 +1268,7 @@ static class GpuCommands
             for (var i = 0u; i < 4u; i++) {
                 let row = start + i;
                 if (row >= count) { break; }
-                if (script[3] != 0u) { words[row] = heap[at(4u) + first + row]; } else { words[row] = 0u; }
+                if (script[3] != 0u) { words[row] = heap[at(4u) + (script[4u + 2u * script[3]] >> 1u) + ((first + row) << min(script[4u + 2u * script[3]], 1u))] ^ script[4u + script[3]]; } else { words[row] = 0u; }
                 var j = i;
                 while (j > 0u) {
                     if (isInOrder(first, own[j - 1u], row)) { break; }
@@ -1298,7 +1317,7 @@ static class GpuCommands
         }
         """;
 
-    // Rows, order, spare, which merge this is, words.
+    // Rows, order, spare, which merge this is, how many words, words and what is said of them.
     public static readonly string SortMerge = Common + Compare + """
         var<workgroup> ends: array<u32, 2>;
         var<workgroup> words: array<u32, 1024>;
@@ -1341,7 +1360,7 @@ static class GpuCommands
             for (var i = start; i < min(start + 4u, count); i++) {
                 let row = heap[source + select(right + (first - left) - ends[0] + i - lefts, left + ends[0] + i, i < lefts)];
                 order[i] = row;
-                if (script[4] != 0u) { words[i] = heap[at(5u) + row]; } else { words[i] = 0u; }
+                if (script[4] != 0u) { words[i] = heap[at(5u) + (script[5u + 2u * script[4]] >> 1u) + (row << min(script[5u + 2u * script[4]], 1u))] ^ script[5u + script[4]]; } else { words[i] = 0u; }
             }
             workgroupBarrier();
 
@@ -1786,10 +1805,10 @@ static class GpuCommands
                 a = heap[at(1u) + a];
                 b = heap[at(1u) + b];
             }
-            begins = compare(3u, a, b) != 0i;
+            for (var i = 1u; i <= script[3] && !begins; i++) { begins = heap[at(3u + i) + a] != heap[at(3u + i) + b]; }
         }
         heap[at(2u) + row] = select(0u, 1u, begins);
-        """, Compare);
+        """);
 
     // Rows, flags, places, starts, groups. There is one entry after the last group.
     public static readonly string Starts = Placed("heap[at(3u) + place] = row;", end: "heap[at(3u) + at(4u)] = rows;");
@@ -2019,6 +2038,9 @@ static class GpuCommands
         heap[at(3u) + place] = value;
         """);
 
+    // Rows, places above the least of them, what goes there, result, ranges.
+    public static readonly string ScatterFar = ForEach("heap[at(3u) + heap[at(1u) + row] + heap[at(4u)]] = heap[at(2u) + row];");
+
     // Rows, keys, places, counts.
     public static readonly string CountKeys = ForEach("""
         let key = atomicLoad(&heap[at(1u) + row]);
@@ -2158,6 +2180,6 @@ static class GpuCommands
     public static readonly IReadOnlyList<string> All =
     [
         Prepare, PrepareMore, PrepareAny, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortSample, SortRange, SortKey, SortCount, SortScatter, Keep, .. GpuHashing.All, Expand, Begins, Starts, Pick, PickBest.All, PickBest.Others, GroupTotal.All, GroupTotal.Others,
-        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, FindLongKeys, OrderKeys, Unpack, UnpackEach, ClearSaid, SweepCount, SweepStarts, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All, .. GpuClosing.All,
+        Take, Append, Fill, Scatter, ScatterFar, ScatterWide, CountKeys, PlaceKeys, FindLongKeys, OrderKeys, Unpack, UnpackEach, ClearSaid, SweepCount, SweepStarts, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All, .. GpuClosing.All,
     ];
 }

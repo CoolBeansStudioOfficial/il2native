@@ -205,6 +205,13 @@ sealed partial class Divider
         // On a card each command is started by itself and reads from memory what the one before it had in registers.
         var together = new List<(Action<KernelWriter> Store, IReadOnlyList<int> Writes)>();
         KernelWriter? joined = null;
+
+        // The facts of one rule whose values are each put at the place of its row.
+        var scattered = divided.Finished.Where(f => f.Key.Partition == partition).SelectMany(f => f)
+            .Where(f => f.How is { Way: FinishingWay.Scattered, Parts: 1 }).Select(f => f.Fact.Name).ToHashSet();
+
+        // The columns that rows are sorted by as they are: which bits are turned around in each, and which half of it is meant.
+        var asTheyAre = new Dictionary<Label, (int Turn, int Half)>();
         var parted = step.Commands.SelectMany(PartsOf).ToList();
         for (var at = 0; at < parted.Count; at++)
         {
@@ -213,7 +220,7 @@ sealed partial class Divider
             // Rules say what is part of a flow, and so is not a command of its own.
             if (divided.InFlows.Contains((partition, command.At))) continue;
             commands = command.At.Inside > 0 ? loops[command.At.At] : all;
-            if (IsOnlyCopied(command, part)) continue;
+            if (IsOnlyCopied(command, part) || IsOnlySorted(command, part)) continue;
             if (at + 1 < parted.Count && GoesWith(command, part, parted[at + 1]))
             {
                 together.Add((StoreOf(command, part), WritesOf(command)));
@@ -280,6 +287,13 @@ sealed partial class Divider
                 together.Clear();
             }
 
+            if (command.Do == CommandKind.Sort && step.Arguments[command.At].Where(a => a.As == Parameter.SortWords && a.Place > 0).OrderBy(a => a.Place).ToList() is var sorted && sorted.Exists(a => asTheyAre.ContainsKey(a.Value.Label)))
+            {
+                var read = sorted.ConvertAll(a => asTheyAre.GetValueOrDefault(a.Value.Label));
+                arguments[(int)Parameter.SortTurns % 32] = read.ConvertAll(r => r.Turn);
+                if (read.Exists(r => r.Half != 0)) arguments[(int)Parameter.SortHalves % 32] = read.ConvertAll(r => r.Half);
+            }
+
             if (command.Do == CommandKind.Loop)
             {
                 // On a processor whose rounds grow one fact, a closure can be found as bits before them.
@@ -311,9 +325,26 @@ sealed partial class Divider
             return true;
         }
 
+        // Where the words that rows are sorted by are the numbers of columns that are there, those are sorted by as they are, and the sort is told which bits it has to
+        // turn around. Nobody else reads the words but who asks whether they are equal, which is the same without that. That asks for whole columns.
+        bool IsOnlySorted(Command command, int part)
+        {
+            if (command.At.Inside > 0 || together.Count > 0 || !IsPlain(command)) return false;
+            List<Label> given = [.. step.Arguments[command.At].Where(a => a.Value.Is == Giving.NewColumn && a.Place > 0).Select(NameOf)];
+            if (given.Count == 0 || given.Exists(name => divided.StandingFor(partition, name).Any())) return false;
+            var readers = step.Arguments.SelectMany(a => a).Where(a => a.Value.Is == Giving.Column && given.Contains(a.Value.Label)).Select(a => a.As).Distinct().ToList();
+            if (!readers.Contains(Parameter.SortWords) || readers.Exists(a => a is not (Parameter.SortWords or Parameter.DivideWords))) return false;
+            if (step.Arguments.SelectMany(a => a).Any(a => a.Value.Is == Giving.KernelMade && a.Value.Label == KernelOf(command).Label)) return false;
+            var writer = recorder.Try(StoreOf(command, part));
+            List<(int Column, int Turn, int Half)?> words = [.. given.Select(name => writer.WordOf(named[name]))];
+            if (writer.CanStop || words.Contains(null) || (readers.Count > 1 && words.Exists(w => w!.Value.Half != 0))) return false;
+            foreach (var (name, word) in given.Zip(words)) (named[name], asTheyAre[name]) = (word!.Value.Column, (word.Value.Turn, word.Value.Half));
+            return true;
+        }
+
         bool IsPutInPlace(Label name) =>
-            name.As == Parameter.PartColumn && divided.Finished.Where(f => f.Key.Partition == partition).SelectMany(f => f)
-                .Any(f => f.How is { Way: FinishingWay.Scattered, Parts: 1 } && Completing.PartOf(f.How.Fact, 0) == name.Of);
+            step.Made.Any(m => m.First.As == name.As && m.First.Of == name.Of && divided.Parts[m.Output.Index] is Emit emit && scattered.Contains(emit.Fact))
+            && !divided.StandingFor(partition, name).Any() && !step.Arguments.SelectMany(a => a).Any(a => a.Value.Is == Giving.Column && a.Value.Label == name);
 
         // Whether a command and the next one, with those that are put together already, can be one.
         bool GoesWith(Command command, int part, (Command Command, int Part) next)

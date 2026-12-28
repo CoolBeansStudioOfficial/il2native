@@ -460,7 +460,11 @@ sealed class KernelWriter
         if (expr is Const number) return new(expr.Type, [Constant(leaves[0], number.Value)]);
         var around = new Around();
         Describe(expr, around);
-        return Whole(expr.Type, bodies.Ask(Body, around, bodies.Expressions.NumberOf(expr, layouts, bodies), ShapeOf(expr.Type), leaves.Count, leaves[0]), set);
+        var asked = bodies.Ask(Body, around, bodies.Expressions.NumberOf(expr, layouts, bodies), ShapeOf(expr.Type), leaves.Count, leaves[0]);
+        if (leaves.Count == 1 && expr is ColumnOf { Row: Local row } of && Evaluate(row).Leaves is [var at] && at.Equals(Current)
+            && Table(of.Table) is var from && from.Columns[from.Position(of.Name)] is [var only])
+            columnsAsked[asked] = only;
+        return Whole(expr.Type, asked, set);
     }
 
     /// <summary>Says what the variables of an expression are now, where its tables are and which functions its calls go to.</summary>
@@ -798,10 +802,32 @@ sealed class KernelWriter
     public int? CopiedInto(int column)
     {
         if (stored.GetValueOrDefault(column) is not { } value) return null;
-        if (value.Equals(Current)) return Parallel.Schedule.RowNumber;
-        foreach (var other in recorder.Read.ToList())
-            if (!changes.Contains(other) && recorder.StoredAs(other) == recorder.StoredAs(column) && LoadAny(other, Current, value.Kind, mayBeMissing: false).Equals(value)) return other;
-        return null;
+        return value.Equals(Current) ? Parallel.Schedule.RowNumber : ReadAsItIs(value.Of, recorder.StoredAs(column));
+    }
+
+    /// <summary>
+    /// Which column has at each row a number that the word is of that the body gives this one there, which bits are turned around in it for that, and which half
+    /// of the column it is, as in <see cref="Parallel.Sort"/>. It is null where the body computes something.
+    /// </summary>
+    public (int Column, int Turn, int Half)? WordOf(int column)
+    {
+        if (stored.GetValueOrDefault(column) is not { } value || bodies[value.Of] is not { Form: QuantityKind.Words, A: { } of } words) return null;
+        var (kind, isWide) = (bodies[of].Kind, words.Size == 2);
+        int? sign = kind switch { Primitive.I32 or Primitive.F32 when !isWide => int.MinValue, Primitive.U32 when !isWide => 0, Primitive.I64 or Primitive.F64 when isWide => int.MinValue, Primitive.U64 when isWide => 0, _ => null };
+        if (sign is not { } known || ReadAsItIs(of, isWide ? Primitive.I64 : Primitive.I32) is not { } other) return null;
+
+        // Of two halves the upper one comes first, and has the sign.
+        return (other, (value.Number == 0 ? known : 0) ^ (words.Number == 1 ? -1 : 0), isWide ? 2 - value.Number : 0);
+    }
+
+    /// <summary>The columns that rules read for an expression that is what a column has at the row at hand.</summary>
+    readonly Dictionary<Ref<Recorded>, int> columnsAsked = [];
+
+    int? ReadAsItIs(Ref<Recorded> of, Primitive stored)
+    {
+        int? column = columnsAsked.TryGetValue(of, out var asked) ? asked
+            : bodies[of] is { Form: QuantityKind.Load, Size: 1, Number: 0, Kept: { } kept, A: { } row } && row == Current.Of && bodies.ColumnsOf(kept) is [var loaded] ? loaded : null;
+        return column is { } known && !changes.Contains(known) && recorder.StoredAs(known) == stored ? known : null;
     }
 
     void StoreColumn(int column, Leaf place, Leaf value)

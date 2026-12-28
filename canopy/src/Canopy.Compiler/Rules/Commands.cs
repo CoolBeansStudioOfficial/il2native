@@ -28,7 +28,7 @@ public enum Parameter
     ApplyKernel = 32 * (int)CommandKind.Apply, ApplyRows, ApplyScale, ApplyReads, ApplyCounts, ApplyWrites, ApplyScales,
     KeepFlags = 32 * (int)CommandKind.Keep, KeepRows, KeepKept, KeepIndex,
     ExpandStart = 32 * (int)CommandKind.Expand, ExpandCount, ExpandRows, ExpandExpanded, ExpandOwner, ExpandRow, ExpandPlaces,
-    SortWords = 32 * (int)CommandKind.Sort, SortRows, SortOrder,
+    SortWords = 32 * (int)CommandKind.Sort, SortRows, SortOrder, SortTurns, SortHalves,
     DivideWords = 32 * (int)CommandKind.Divide, DivideOrder, DivideRows, DivideGroups, DivideStart,
     PickOrder = 32 * (int)CommandKind.Pick, PickStart, PickGroups, PickLast, PickRow,
     PickBestWords = 32 * (int)CommandKind.PickBest, PickBestOrder, PickBestRows, PickBestStart, PickBestGroups, PickBestLast, PickBestRow,

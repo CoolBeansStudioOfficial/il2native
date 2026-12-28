@@ -273,9 +273,11 @@ public partial class CommandTests
                 var bench = new Bench();
                 int[] word = [.. Numbers(random, size, 0, range).Select(n => n * times - 5)];
                 var (rows, table) = bench.Input(word);
-                var order = bench.Column();
-                bench.Output(rows, order);
-                bench.Check([new Sort(table, rows, order)], [[Sorted(size, [word])]], devices: Devices.On(library).Where(d => d.Backend == Backend.WebGpu));
+                var orders = new[] { bench.Column(), bench.Column() };
+                foreach (var order in orders) bench.Output(rows, order);
+                bench.Check(
+                    [new Sort(table, rows, orders[0]), new Sort(table, rows, orders[1], [int.MinValue])], [[Sorted(size, [word])], [Sorted(size, [.. word.Select(n => n ^ int.MinValue)])]],
+                    devices: Devices.On(library).Where(d => d.Backend == Backend.WebGpu));
             }
     });
 
@@ -292,15 +294,21 @@ public partial class CommandTests
             [100_000, 101_000, 7, 8, -500, 500, 0, 1000], [0, 1 << 16, -5, (1 << 16) - 5], [0, 1 << 20, 0, 1 << 20, 0, 1 << 20, 3, 4],
         ];
         foreach (var (shape, isSorted) in shapes.Select(s => (s, false)).Append((shapes[1], true)).Append((shapes[4], true)))
-        {
-            var bench = new Bench();
-            int[][] words = [.. shape.Chunk(2).Select(r => Numbers(random, size, r[0], r[1]))];
-            if (isSorted && Sorted(size, words) is var sorted) words = [.. words.Select(w => sorted.Select(i => w[i]).ToArray())];
-            var (rows, table) = bench.Input(words);
-            var order = bench.Column();
-            bench.Output(rows, order);
-            bench.Check([new Sort(table, rows, order)], [[Sorted(size, words)]], devices: devices);
-        }
+            foreach (var way in (int[])[0, 1, 2])
+            {
+                // As they are, with some bits turned around, or that and the first two as halves of one column.
+                if (way == 2 && shape.Length < 4) continue;
+                var bench = new Bench();
+                int[][] words = [.. shape.Chunk(2).Select(r => Numbers(random, size, r[0], r[1]))];
+                int[]? turns = way > 0 ? [.. words.Select(_ => ((int[])[0, int.MinValue, -1, int.MaxValue])[random.Next(4)])] : null;
+                int[][] Turned() => [.. words.Select((w, i) => turns is null ? w : [.. w.Select(n => n ^ turns[i])])];
+                if (isSorted && Sorted(size, Turned()) is var sorted) words = [.. words.Select(w => sorted.Select(i => w[i]).ToArray())];
+                var (rows, table) = way == 2 ? bench.Input([words[0].Zip(words[1], (high, low) => (long)high << 32 | (uint)low).ToArray(), .. words[2..]]) : bench.Input(words);
+                int[]? halves = way == 2 ? [2, 1, .. words[2..].Select(_ => 0)] : null;
+                var order = bench.Column();
+                bench.Output(rows, order);
+                bench.Check([new Sort(way == 2 ? [table[0], .. table] : table, rows, order, turns, halves)], [[Sorted(size, Turned())]], devices: devices);
+            }
     }
 
     /// <summary>Several sorts that need nothing from each other, of few rows and of many, in every round of a loop, and by more words than a key has bits.</summary>
@@ -480,11 +488,15 @@ public partial class CommandTests
             var groups = bench.Count();
             int order = bench.Column(), start = bench.Column(), first = bench.Column(), best = bench.Column(), last = bench.Column(), total = bench.Column('w');
             bench.Output(groups, first, best, last, total);
-            var sorted = second is null ? Sorted(size, word) : Sorted(size, word, second);
+            // Groups are in the order of numbers without a sign, of those with one, or of those the other way around.
+            var turn = size % 3 == 0 ? 0 : size % 3 == 1 ? int.MinValue : int.MaxValue;
+            int[]? turns = turn != 0 ? [.. words.Select(_ => turn)] : null;
+            int[] Turned(int[] numbers) => [.. numbers.Select(n => n ^ turn)];
+            var sorted = second is null ? Sorted(size, Turned(word)) : Sorted(size, Turned(word), Turned(second));
             var found = sorted.GroupBy(i => (word[i], second?[i] ?? 0)).ToList();
             bench.Check(
                 [
-                    new Sort(words, rows, order),
+                    new Sort(words, rows, order, turns),
                     new Divide(words, order, rows, groups, start),
                     new Pick(order, start, groups, false, first),
                     new PickBest([table[2]], order, rows, start, groups, false, best),
@@ -704,14 +716,27 @@ public partial class CommandTests
         bench.Output(both, first, second, far, ordered, one);
         var (farThere, orderedThere, oneThere) = (Enumerable.Repeat(-1, 2 * size).ToArray(), new long[2 * size], Enumerable.Repeat(-1, 2 * size).ToArray());
         for (var i = 0; i < size; i++) (farThere[shuffled[i]], orderedThere[inOrder[i]], oneThere[apart[i]]) = (words[i], large[i], i);
-        bench.Check(
-            [
-                new Concat([rows, rows], [[table[3], table[0]], [table[3], table[0]]], both, [first, second]),
-                new Scatter(table[0], table[3], rows, both, far, -1),
-                new Scatter(table[1], table[4], rows, both, ordered, 0),
-                new Scatter(table[2], Schedule.RowNumber, rows, both, one, -1),
-            ],
-            [[(int[])[.. words, .. words], (int[])[.. shuffled, .. shuffled], farThere, orderedThere, oneThere]]);
+        Command[] commands =
+        [
+            new Concat([rows, rows], [[table[3], table[0]], [table[3], table[0]]], both, [first, second]),
+            new Scatter(table[0], table[3], rows, both, far, -1),
+            new Scatter(table[1], table[4], rows, both, ordered, 0),
+            new Scatter(table[2], Schedule.RowNumber, rows, both, one, -1),
+        ];
+        Array[][] expected = [[(int[])[.. words, .. words], (int[])[.. shuffled, .. shuffled], farThere, orderedThere, oneThere]];
+        bench.Check(commands, expected);
+
+        // Cards put many rows together by where they go first. Here they do that with few too.
+        Devices.WithOwn(library =>
+        {
+            foreach (var card in Devices.On(library))
+            {
+                if (card is Canopy.WebGpu.GpuDevice gpu) gpu.Bounds = gpu.Bounds with { FarFrom = 0 };
+                if (card is Canopy.Cuda.CudaDevice cuda) cuda.Bounds = Canopy.Cuda.CudaBounds.Usual with { FarRows = 0 };
+            }
+
+            bench.Check(commands, expected, devices: Devices.On(library).Where(d => d.Backend != Backend.Cpu));
+        });
     }
 
     /// <summary>Lists of rows, more of them than the caches hold too, by one core and by several, with most rows in one list or in lists of their own.</summary>

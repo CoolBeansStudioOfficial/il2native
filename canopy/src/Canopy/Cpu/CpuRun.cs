@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using Canopy.Parallel;
@@ -25,6 +26,12 @@ partial class CpuRun
     long used;
     long most;
 
+    /// <summary>For each column whether the output has it.</summary>
+    readonly bool[] isOutput;
+
+    /// <summary>How many loops the command at hand is in.</summary>
+    int loops;
+
     public CpuRun(ParallelProgram program, Workers workers, RunOptions options, Arrays arrays)
     {
         (this.program, schedule, this.workers, this.options, this.arrays) = (program, program.CpuSchedule, workers, options, arrays);
@@ -33,6 +40,10 @@ partial class CpuRun
         counts[Schedule.One] = 1;
         liveness = options.Capture ? new(schedule, true, schedule.Commands) : schedule.Ends;
         ticks = new long[schedule.Rules.Count];
+        isOutput = new bool[schedule.Columns.Length];
+        foreach (var fact in schedule.Facts)
+            if (fact.IsOutput || options.Capture)
+                foreach (var column in fact.Columns) isOutput[column] = true;
     }
 
     // What the reference versions of commands need too.
@@ -135,9 +146,11 @@ partial class CpuRun
     void Execute(Loop loop)
     {
         var round = loop.Round;
+        loops++;
         for (var i = 0; loop.Limit == 0 || i < loop.Limit; i++)
             if (!Execute(loop.Body, round.Ends, round))
                 break;
+        loops--;
         foreach (var column in loop.Own) Release(column);
         foreach (var table in columns.Grown.Values) (table as Grown)?.Release();
         columns.Grown.Clear();
@@ -240,15 +253,27 @@ partial class CpuRun
 
     protected int[] NewNarrow(int column, int rows)
     {
-        var array = Narrow(rows);
+        var array = IsKept(column, rows) ? Exact<int>(rows) : Narrow(rows);
         columns[column] = array;
         return array;
     }
 
     protected long[] NewWide(int column, int rows)
     {
-        columns[column] = Wide(rows);
+        columns[column] = IsKept(column, rows) ? Exact<long>(rows) : Wide(rows);
         return columns.Wide(column);
+    }
+
+    /// <summary>
+    /// Whether a column is likely to be handed out as it is made now. Then it gets no longer array that is used again, because its rows would only be copied
+    /// from there in the end. In a loop most columns are made again.
+    /// </summary>
+    bool IsKept(int column, int rows) => rows >= Arrays.Large && loops == 0 && isOutput[column];
+
+    T[] Exact<T>(int rows) where T : struct
+    {
+        Charge((long)Unsafe.SizeOf<T>() * rows);
+        return GC.AllocateUninitializedArray<T>(rows);
     }
 
     long[] Wide(int rows)
@@ -1117,14 +1142,24 @@ partial class CpuRun
             foreach (var result in into.Results)
                 if (result is { Folds: not 0 }) result.FoldRest();
         }
-        if (along.Class >= 0) Tabulate(along, rows);
+        if (along.Class >= 0 && along.Totals == 0 && rows >= workers.Bounds.NearRows)
+        {
+            Tabulate(along, rows, (part, half, from, to) => Run(kernel, from, to, made[2 * part + half] ??= Some([])));
+            for (var i = 0; i < made.Length; i++)
+            {
+                made[i] ??= Some([], true);
+                foreach (var result in made[i].Results)
+                    if (result is { Folds: not 0 }) result.FoldRest();
+            }
+        }
+        else if (along.Class >= 0) Tabulate(along, rows, null);
         else if (along.Measure >= 0 && parts > 1)
             Measure(along, rows, starts, along.Totals > 0 ? null : (part, from, to, state) =>
             {
                 Go(from, to, made[2 * part + 1] = Some(state));
                 known[part] = from;
             });
-        dividing.For(rows, (part, from, to) =>
+        if (made[0] is null) dividing.For(rows, (part, from, to) =>
         {
             Go(from, known[part], made[halves * part] = Some(starts[part] ?? []));
             if (halves > 1) made[2 * part + 1] ??= Some([], true);
@@ -1166,7 +1201,11 @@ partial class CpuRun
     /// rows do to what is carried, over a column that has every byte once. On several cores each part is gone over from every state at once,
     /// and writes from where they have all met. What is left of it is written once the parts before it say where it begins.
     /// </summary>
-    void Tabulate(Along along, int rows)
+    /// <param name="finish">
+    /// What goes over rows whose states are known, for so many rows that a part of them does not stay near: it is given the number of the part, whether these are its last rows, and which
+    /// they are. Then a few rows at a time are classified, get their states and are finished, before the next. Null if whoever asks does that after all of it.
+    /// </param>
+    void Tabulate(Along along, int rows, Action<int, int, int, int>? finish)
     {
         var kernel = program.Cpu[along.Measure];
         var states = along.States.Length;
@@ -1176,10 +1215,9 @@ partial class CpuRun
 
         // The classes of rows are the bytes of a column, or a kernel says them. The table is filled from a row of each class that there is. Only
         // where many rows have a column of bytes is it filled from one that has every byte once, which is less than to look at all rows.
-        const int Many = 1 << 16;
         var bytes = columns[along.Class] as byte[];
         int[] of;
-        if (along.Classify >= 0 || rows < Many)
+        if ((along.Classify >= 0 && finish is null) || rows < workers.Bounds.NearRows)
         {
             var classify = along.Classify >= 0 ? program.Cpu[along.Classify] : null;
             var classes = classify is null ? bytes! : bytes = Column(along.Class)!;
@@ -1203,6 +1241,11 @@ partial class CpuRun
                 for (var i = 0; i < of.Length; i++)
                     if (of[i] <= 0 && other[i] >= 0) of[i] = other[i];
         }
+        else if (along.Classify >= 0)
+        {
+            of = [];
+            bytes = Column(along.Class)!;
+        }
         else
         {
             of = [.. Enumerable.Range(1, 256)];
@@ -1219,7 +1262,7 @@ partial class CpuRun
             if (row >= 0) classesFound++;
 
         // Each number of the table takes as long to find as going on by one row.
-        if (rows <= states * classesFound)
+        if (rows <= states * classesFound && finish is null)
         {
             kernel(columns, 0, 0, one);
             for (var row = 0; row < rows; row++)
@@ -1232,18 +1275,9 @@ partial class CpuRun
             return;
         }
 
-        var machine = new Machine(states);
-        for (var state = 0; state < states; state++) machine.Values[state] = (byte)along.States[state][0];
+        var machine = New();
         for (var byteRead = 0; byteRead < of.Length; byteRead++)
-        {
-            if (of[byteRead] < 0) continue;
-            for (var state = 0; state < states; state++)
-            {
-                along.States[state].CopyTo(carried, 0);
-                kernel(columns, of[byteRead], of[byteRead] + 1, one);
-                machine.Set(byteRead, state, (byte)Math.Max(Number(carried), 0));
-            }
-        }
+            if (of[byteRead] >= 0) Learn(machine, byteRead, of[byteRead], one);
 
         // The kernel says what the first row is given.
         kernel(columns, 0, 0, one);
@@ -1252,6 +1286,12 @@ partial class CpuRun
 
         var parts = workers.PartsOf(rows);
         var (ends, written) = (new byte[parts][], new int[parts]);
+        if (finish is not null)
+        {
+            Near();
+            return;
+        }
+
         workers.For(rows, (part, from, to) => written[part] = machine.Run(bytes!, before, after, from, to, part == 0 ? start : -1, ends[part] = new byte[Machine.Most]));
         var starts = new byte[parts];
         for (var part = 1; part < parts; part++) starts[part] = ends[part - 1][part == 1 ? 0 : starts[part - 1]];
@@ -1259,6 +1299,80 @@ partial class CpuRun
         {
             if (part > 0) machine.Write(bytes!, before, after, from, written[part], starts[part]);
         });
+
+        Machine New()
+        {
+            var made = new Machine(states);
+            for (var state = 0; state < states; state++) made.Values[state] = (byte)along.States[state][0];
+            return made;
+        }
+
+        // Finds what follows each state after a row of a class.
+        void Learn(Machine into, int byteRead, int row, CpuRows by)
+        {
+            for (var state = 0; state < states; state++)
+            {
+                along.States[state].CopyTo(by.Carried, 0);
+                kernel(columns, row, row + 1, by);
+                into.Set(byteRead, state, (byte)Math.Max(Number(by.Carried), 0));
+            }
+        }
+
+        // Everything is done with a few rows before the next. Each part has a table of its own then, and learns a class when it meets it.
+        void Near()
+        {
+            // Each few cost three calls, and what they have stays in a core's second cache.
+            const int Some = 1 << 14;
+            var classify = along.Classify >= 0 ? program.Cpu[along.Classify] : null;
+            var machines = new Machine[parts];
+            workers.For(rows, (part, from, to) =>
+            {
+                var own = machines[part] = classify is null ? machine : New();
+                var by = new CpuRows("") { Carried = new long[size + along.Totals] };
+                var (met, learned) = (Machine.NoRows(), Machine.NoRows());
+                var at = part == 0 ? start : -1;
+                own.Begin(ends[part] = new byte[Machine.Most], at);
+                written[part] = to;
+                for (var begin = from; begin < to; begin += Some)
+                {
+                    var end = Math.Min(begin + Some, to);
+                    if (classify is not null)
+                    {
+                        classify(columns, begin, end, new("") { Carried = [] });
+                        Machine.FindRows(bytes!, begin, end, met);
+
+                        // What the first row of all said of its class was only right for the start, so that is learned again from another one.
+                        for (var i = 0; i < met.Length; i++)
+                            if (met[i] != learned[i]) Learn(own, i, learned[i] = met[i], by);
+                    }
+
+                    if (at < 0 && own.IsOne(ends[part])) at = ends[part][0];
+                    if (at < 0)
+                    {
+                        own.Follow(bytes!, begin, end, ends[part]);
+                        continue;
+                    }
+
+                    written[part] = Math.Min(written[part], begin);
+                    at = own.Write(bytes!, before, after, begin, end, (byte)at);
+                    finish!(part, 1, begin, end);
+                }
+
+                if (at >= 0) own.Begin(ends[part], at);
+            });
+            var starts = new byte[parts];
+            for (var part = 1; part < parts; part++) starts[part] = ends[part - 1][part == 1 ? 0 : starts[part - 1]];
+            workers.For(rows, (part, from, _) =>
+            {
+                if (part == 0) return;
+                for (var (begin, at) = (from, starts[part]); begin < written[part]; begin += Some)
+                {
+                    var end = Math.Min(begin + Some, written[part]);
+                    at = machines[part].Write(bytes!, before, after, begin, end, at);
+                    finish!(part, 0, begin, end);
+                }
+            });
+        }
 
         byte[]? Column(int column)
         {
@@ -1778,12 +1892,12 @@ partial class CpuRun
 
         // Cores wait for each other several times, so one alone is as fast until there are far more rows than are worth a core elsewhere.
         var workers = this.workers.In(rows / this.workers.Grain >= this.workers.Bounds.SortGrainsForCores);
-        int[][] words = [.. sort.Words.Select(columns.Narrow)];
+        Sorting.Word[] words = [.. sort.Words.Select((w, i) => new Sorting.Word(columns[w]!, sort.HalfOfEach[i], (uint)sort.TurnOfEach[i]))];
         var parts = workers.PartsOf(rows);
         var ranges = new (uint Least, uint Most)[parts * words.Length];
         workers.For(rows, (part, from, to) =>
         {
-            for (var w = 0; w < words.Length; w++) ranges[part * words.Length + w] = Sorting.RangeOf(words[w].AsSpan(from, to - from));
+            for (var w = 0; w < words.Length; w++) ranges[part * words.Length + w] = words[w].RangeOf(from, to);
         });
         var (least, bits) = (new uint[words.Length], new int[words.Length]);
         for (var w = 0; w < words.Length; w++)
@@ -1823,8 +1937,8 @@ partial class CpuRun
                     var some = all[i..Math.Min(i + Some, stop)];
                     some.Clear();
                     for (var w = from; w < to; w++)
-                        if (isFirst) Sorting.Append(some, words[w].AsSpan(i), least[w], bits[w]);
-                        else Sorting.Append(some, words[w], order.AsSpan(i), least[w], bits[w]);
+                        if (isFirst) words[w].Append(some, i, least[w], bits[w]);
+                        else words[w].Append(some, order.AsSpan(i), least[w], bits[w]);
                     if (below > 0) Sorting.AppendPlaces(some, i, below);
                 }
 
@@ -2036,10 +2150,10 @@ partial class CpuRun
         if (grouped.Remove(sort.Order, out var left)) Return(left.Ids);
         if (!groupable.TryGetValue(sort, out var found)) groupable[sort] = found = Grouping.PartsOf(list, sort, lasts: true);
         var rows = counts[sort.Rows];
-        if (found is not var (_, parts) || rows < this.workers.Bounds.GroupByTableRows) return false;
+        if (sort.Halves is not null || found is not var (_, parts) || rows < this.workers.Bounds.GroupByTableRows) return false;
         var workers = this.workers.In(rows / this.workers.Grain >= this.workers.Bounds.SortGrainsForCores);
         var ids = Narrow(rows);
-        if (Hashing.Group([.. sort.Words.Select(columns.Narrow)], rows, ids, workers) is not { } firsts)
+        if (Hashing.Group([.. sort.Words.Select(columns.Narrow)], sort.TurnOfEach, rows, ids, workers) is not { } firsts)
         {
             Return(ids);
             return false;

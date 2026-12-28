@@ -41,6 +41,21 @@ public sealed class Schedule
     /// <summary>Where each column is used last, if only outputs are wanted at the end. Every run needs the same.</summary>
     internal Liveness Ends => field ??= new(this, keepsFacts: false, Commands);
 
+    /// <summary>
+    /// The columns of facts that only say of each row which it is, and whether any command reads them. A graphics card does not send those to the host, which writes them itself,
+    /// and does not make them if nobody reads them there.
+    /// </summary>
+    internal IReadOnlyDictionary<int, bool> Numbers => field ??= FindNumbers();
+
+    Dictionary<int, bool> FindNumbers()
+    {
+        var facts = Facts.SelectMany(f => f.Columns.Select(c => (c, f.Rows))).ToLookup(f => f.c, f => f.Rows);
+        return Commands.OfType<Scatter>()
+            .Where(s => s is { At: RowNumber, Value: RowNumber, Rest: null, IsWhole: true } && s.Rows == s.Places && facts[s.Result].Any() && facts[s.Result].All(rows => rows == s.Rows))
+            .Where(s => Commands.Sum(c => Liveness.WrittenBy(c).Count(w => w == s.Result)) == 1)
+            .ToDictionary(s => s.Result, s => Commands.Any(c => c != s && Liveness.ColumnsOf(c).Contains(s.Result)));
+    }
+
     /// <summary>Where <see cref="Texts"/> begin after so many bytes of input.</summary>
     internal static int TextsAfter(int bytes) => (bytes + 3) / 4 * 4;
 
@@ -106,7 +121,17 @@ public sealed record Keep(int Flags, int Rows, int Kept, int Index) : Command;
 public sealed record Expand(int Start, int Count, int Rows, int Expanded, int Owner, int Row, int? Places = null) : Command;
 
 /// <summary>Puts rows in the order of their words, first to last, each unsigned. Equal rows stay in order.</summary>
-public sealed record Sort(int[] Words, int Rows, int Order) : Command;
+/// <param name="Turns">
+/// For each word which bits are turned around in it before it is compared: the highest of a number with a sign, and all of them besides that where the largest comes first. Null if
+/// there are none in any.
+/// </param>
+/// <param name="Halves">For each word whether it is a column of 32 bits (0), or the lower (1) or the upper half (2) of one of 64. Null if all are columns of 32 bits.</param>
+public sealed record Sort(int[] Words, int Rows, int Order, int[]? Turns = null, int[]? Halves = null) : Command
+{
+    internal int[] TurnOfEach => Turns ?? new int[Words.Length];
+
+    internal int[] HalfOfEach => Halves ?? new int[Words.Length];
+}
 
 /// <summary>
 /// Finds where each group of sorted rows with equal words begins. The column of starts has one entry more than there

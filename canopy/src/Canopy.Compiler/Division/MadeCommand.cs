@@ -149,7 +149,7 @@ sealed class CommandTables
         {
             case Reads reads: Numbers(reads.All); break;
             case IEnumerable<int> list:
-                if (to is Parameter.ApplyScales) Say(ArgumentKind.LastList);
+                if (to is Parameter.ApplyScales or Parameter.SortTurns or Parameter.SortHalves) Say(ArgumentKind.LastList);
                 Numbers(list);
                 break;
             case IEnumerable<IReadOnlyList<int>> lists: Lists(lists, (item, list) => Numbers(list, item)); break;

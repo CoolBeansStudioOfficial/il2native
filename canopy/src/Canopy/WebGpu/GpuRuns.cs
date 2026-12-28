@@ -277,7 +277,7 @@ sealed partial class GpuSession
         }
 
         var size = 0L;
-        foreach (var output in recording.Outputs) size += (long)final[output.Rows] * output.WordsPerRow;
+        foreach (var output in recording.Outputs.Where(o => !o.IsNumbers)) size += (long)final[output.Rows] * output.WordsPerRow;
         var taken = new int[recording.LoopRounds.Count];
         for (var i = 0; i < taken.Length; i++)
         {
@@ -360,6 +360,12 @@ sealed partial class GpuSession
         foreach (var output in recording.Outputs)
         {
             var rows = (int)state[output.Rows];
+            if (output.IsNumbers)
+            {
+                columns[output.Column] = Numbered(rows);
+                continue;
+            }
+
             columns[output.Column] = sizes.TryGetValue(output.Column, out var size) ? Copied<byte>(bytes + at, (int)state[size])
                 : output.WordsPerRow == 2 ? Copied<long>(bytes + at, rows)
                 : Copied<int>(bytes + at, rows);
@@ -387,6 +393,24 @@ sealed partial class GpuSession
             new ReadOnlySpan<T>((T*)from + first, end - first).CopyTo(array.AsSpan(first));
         });
         return array;
+    }
+
+    /// <summary>The numbers of so many rows. Several cores write many.</summary>
+    internal static int[] Numbered(int length)
+    {
+        const int Part = 1 << 18;
+        var array = GC.AllocateUninitializedArray<int>(length);
+        var parts = length / Part;
+        if (parts <= 2 || Environment.ProcessorCount == 1) Write(0, length);
+        else System.Threading.Tasks.Parallel.For(0, parts, part => Write((int)((long)length * part / parts), (int)((long)length * (part + 1) / parts)));
+        return array;
+
+        void Write(int from, int to)
+        {
+            var i = from;
+            for (; i <= to - Vector<int>.Count; i += Vector<int>.Count) (new Vector<int>(i) + Vector<int>.Indices).CopyTo(array, i);
+            for (; i < to; i++) array[i] = i;
+        }
     }
 
     static IReadOnlyList<RuleCost> Costs(Schedule schedule, ReadOnlySpan<uint> state, IReadOnlyList<int> passes, ReadOnlySpan<ulong> times)

@@ -15,7 +15,7 @@ sealed record GpuStep(int Kernel, string? Command, int Script, int Work, int Rul
 /// <summary>An output in the order in which outputs are published.</summary>
 /// <param name="Slot">Where in the state its place is.</param>
 /// <param name="Rows">Where in the state its row count is.</param>
-sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow);
+sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow, bool IsNumbers = false);
 
 /// <summary>
 /// A schedule as the kernels of one submission. What each does depends only on the schedule and on the device's
@@ -87,7 +87,7 @@ sealed class GpuRecording
         rule = -1;
         foreach (var table in schedule.Facts.Where(f => f.IsOutput || capture))
         {
-            outputs.AddRange(table.Columns.Select(c => new GpuOutput(c, Slot(c), Rows(table.Rows), WordsPerRow(c))));
+            outputs.AddRange(table.Columns.Select(c => new GpuOutput(c, Slot(c), Rows(table.Rows), WordsPerRow(c), schedule.Numbers.ContainsKey(c))));
             outputs.AddRange(table.Unknown.Select(c => new GpuOutput(c, Slot(c), Rows(table.UnknownRows), WordsPerRow(c))));
         }
 
@@ -315,19 +315,21 @@ sealed class GpuRecording
     const int DigitsFromInSeveralPasses = 20;
 
     /// <param name="areSlots">Whether the words are places in the state already, and not columns.</param>
-    IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order, bool areSlots = false)
+    IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order, bool areSlots = false, int[]? turns = null, int[]? halves = null)
     {
         var slotsOfWords = areSlots ? words : [.. words.Select(Slot)];
-        if (doublings >= digitsFrom) return SortByDigits(slotsOfWords, rows, order);
-        Merge(slotsOfWords, rows, order);
+        turns ??= new int[words.Count];
+        halves ??= new int[words.Count];
+        if (doublings >= digitsFrom) return SortByDigits(slotsOfWords, turns, halves, rows, order);
+        Merge(slotsOfWords, turns, halves, rows, order);
         return [];
     }
 
-    void Merge(IReadOnlyList<int> words, int rows, int order)
+    void Merge(IReadOnlyList<int> words, int[] turns, int[] halves, int rows, int order)
     {
         var spare = NewSlot();
         Place(spare, rows);
-        int[] list = [words.Count, .. words];
+        int[] list = [words.Count, .. words, .. turns, .. halves];
         Run(GpuCommands.SortRuns, rows, [rows, order, spare, .. list], group: GpuCommands.RowsInRun);
         for (var i = 0; i < merges; i++)
             Run(GpuCommands.SortMerge, rows, [rows, order, spare, i, .. list], group: GpuCommands.RowsInRun, above: GpuCommands.RowsInRun << i);
@@ -339,7 +341,7 @@ sealed class GpuRecording
     /// to look at all. Then that number has no more bits than the values need, and rows that are in order by it stay where they are. Digits that do not
     /// differ take no time. A kernel always reads from the same slots, and slots exchange what they have after each digit that was sorted by.
     /// </summary>
-    IEnumerable<Pause> SortByDigits(IReadOnlyList<int> words, int rows, int order)
+    IEnumerable<Pause> SortByDigits(IReadOnlyList<int> words, int[] turns, int[] halves, int rows, int order)
     {
         var (one, few, many, some) = (Rows(Schedule.One), NewCount(), NewCount(), NewCount());
         Add(Step.Only, few, rows, GpuCommands.RowsInRun);
@@ -348,13 +350,13 @@ sealed class GpuRecording
         Place(spare, rows);
         Place(ranges, one, known);
         Place(difference, one);
-        int[] list = [words.Count, .. words];
+        int[] list = [words.Count, .. words, .. turns, .. halves];
         Run(GpuCommands.SortRuns, few, [few, order, spare, .. list], group: GpuCommands.RowsInRun);
         Add(Step.If, some, one, many);
         Run(GpuCommands.SortSample, some, [many, ranges, digits.Bits, .. list], group: 1);
 
         // Keys that are one column are read there by the first pass, which then also says where a row was.
-        var isColumn = digits.IsSwept && words.Count == 1;
+        var isColumn = digits.IsSwept && words.Count == 1 && halves[0] == 0;
         if (!isColumn)
         {
             Run(GpuCommands.Fill, one, [one, difference, 0]);
@@ -434,7 +436,7 @@ sealed class GpuRecording
             var all = NewCount();
             Add(Step.Scale, all, one, 4 * values);
             Run(GpuCommands.ClearSaid, all, [all]);
-            Run(GpuCommands.SweepCount, rows, [rows, isColumn ? words[0] : keys, differs, isColumn ? 1 : 0, ranges], group: digits.Rows);
+            Run(GpuCommands.SweepCount, rows, [rows, isColumn ? words[0] : keys, differs, isColumn ? 1 : 0, ranges, isColumn ? turns[0] : 0], group: digits.Rows);
             Run(GpuCommands.SweepStarts, one, [one, counts_, difference, isColumn ? 1 : 0, rows], group: values);
         }
 
@@ -451,9 +453,60 @@ sealed class GpuRecording
                 Add(Step.Digit, moved, rows, differs, shift, values - 1);
                 if (shift == 0 || !isClearedOnce) Run(GpuCommands.ClearSaid, said, [said]);
                 Run(digits.Scatter, moved,
-                    [moved, keys, order, counts_, nextKeys, spare, shift, differs, words[0], ranges, isColumn ? 1 : 0, isClearedOnce ? 28 : 30], group: digits.Rows);
+                    [moved, keys, order, counts_, nextKeys, spare, shift, differs, words[0], ranges, isColumn ? 1 : 0, isClearedOnce ? 28 : 30, turns[0], 0], group: digits.Rows);
             }
         }
+    }
+
+    void PlaceScattered(Scatter scatter)
+    {
+        if (scatter.Rest is not null || scatter.IsWhole == true) PlaceColumn(scatter.Result, Rows(scatter.Places));
+        if (scatter.Rest is not { } rest) return;
+        var words = Scaled(Rows(scatter.Places), WordsPerRow(scatter.Result));
+        Run(GpuCommands.Fill, words, [words, Slot(scatter.Result), rest]);
+    }
+
+    /// <summary>
+    /// Writes to places in any order. Many rows are first put together by the bits of their places above the lowest 16, in one pass of the sort. Then what is written at about the
+    /// same time is for a few stretches of 65,536 places, which are in the card's cache. What is written moves along.
+    /// </summary>
+    IEnumerable<Pause> ScatterFar(Scatter scatter)
+    {
+        const int Region = 16;
+        var (one, rows, at, value, result) = (Rows(Schedule.One), Rows(scatter.Rows), Slot(scatter.At), SlotOrNone(scatter.Value), Slot(scatter.Result));
+        var (near, far, values, known) = (NewCount(), NewCount(), 1 << digits.Bits, GpuCommands.WordsOfRanges(1));
+        Add(Step.Only, near, rows, 1 << bounds.FarFrom);
+        Add(Step.Only, far, rows, 1 << bounds.FarFrom, 1);
+        var (ranges, difference, counts_, all, words) = (NewSlot(), NewSlot(), NewSlot(), Scaled(one, 4 * values), Scaled(one, known));
+        Place(ranges, words);
+        Place(difference, one);
+        Place(counts_, all);
+        Run(GpuCommands.Scatter, near, [near, at, value, result]);
+        Run(GpuCommands.Fill, words, [words, ranges, -1]);
+        Run(GpuCommands.SortRange, far, [far, ranges, 1, at, 0, 0], group: 4096);
+        Run(GpuCommands.ClearSaid, all, [all]);
+
+        // The pass is told of a digit above its own that differs too, so that it keeps the places for whoever writes there.
+        var above = Scaled(Scaled(one, 1 << 12), 1 << 12);
+        Run(GpuCommands.SweepCount, far, [far, at, above, 1, ranges, 0], group: digits.Rows);
+        Run(GpuCommands.SweepStarts, one, [one, counts_, difference, 1, far], group: values);
+        yield return default;
+
+        // Places that are in order are near each other already.
+        var (isSorted, active, staying, blocks, said) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
+        Add(Step.Hear, isSorted, ranges, known - 3);
+        Add(Step.IfNot, active, far, isSorted);
+        Add(Step.If, staying, far, isSorted);
+        Add(Step.Divide, blocks, active, digits.Rows);
+        Add(Step.Scale, said, blocks, values, 4);
+        var (places, moved) = (NewSlot(), NewSlot());
+        Place(places, active);
+        Place(moved, active);
+        Run(GpuCommands.Scatter, staying, [staying, at, value, result]);
+        Run(GpuCommands.ClearSaid, said, [said]);
+        Run(digits.Scatter, active, [active, places, moved, counts_, places, moved, Region, above, at, ranges, 1, room / 4 < 1L << bounds.SweptRowsInAPass ? 28 : 30, 0, value], group: digits.Rows);
+        Run(GpuCommands.ScatterFar, active, [active, places, moved, result, ranges]);
+        finished.AddRange([ranges, difference, counts_, places, moved]);
     }
 
     /// <summary>Whether the device has what <see cref="GpuCommands.KeepAtOnce"/> and its like need.</summary>
@@ -1834,7 +1887,7 @@ sealed class GpuRecording
 
             case Sort sort:
                 PlaceColumn(sort.Order, Rows(sort.Rows));
-                foreach (var pause in Sort(sort.Words, Rows(sort.Rows), Slot(sort.Order))) yield return pause;
+                foreach (var pause in Sort(sort.Words, Rows(sort.Rows), Slot(sort.Order), turns: sort.Turns, halves: sort.Halves)) yield return pause;
                 break;
 
             case Grouping grouping:
@@ -1921,14 +1974,16 @@ sealed class GpuRecording
                 break;
             }
 
-            case Scatter scatter:
-                if (scatter.Rest is not null || scatter.IsWhole == true) PlaceColumn(scatter.Result, Rows(scatter.Places));
-                if (scatter.Rest is { } rest)
-                {
-                    var words = Scaled(Rows(scatter.Places), WordsPerRow(scatter.Result));
-                    Run(GpuCommands.Fill, words, [words, Slot(scatter.Result), rest]);
-                }
+            // Only the host wants that, and writes it itself.
+            case Scatter numbers when schedule.Numbers.TryGetValue(numbers.Result, out var isRead) && !isRead: break;
 
+            case Scatter scatter when scatter.At >= 0 && doublings > bounds.FarFrom && digits.IsSwept && WordsPerRow(scatter.Result) == 1:
+                PlaceScattered(scatter);
+                foreach (var pause in ScatterFar(scatter)) yield return pause;
+                break;
+
+            case Scatter scatter:
+                PlaceScattered(scatter);
                 Run(WordsPerRow(scatter.Result) == 2 ? GpuCommands.ScatterWide : GpuCommands.Scatter, Rows(scatter.Rows), [Rows(scatter.Rows), SlotOrNone(scatter.At), SlotOrNone(scatter.Value), Slot(scatter.Result)]);
                 break;
 
@@ -2335,7 +2390,7 @@ sealed class GpuRecording
         yield return default;
         finished.AddRange([counts_, flags, placeOf, slots_, counted]);
         Place(order, groups);
-        foreach (var pause in Sort(keys, groups, order, areSlots: true)) yield return pause;
+        foreach (var pause in Sort(keys, groups, order, areSlots: true, turns: sort.Turns)) yield return pause;
         yield return default;
         finished.AddRange(keys);
         var results = given.ConvertAll(g => (g.From, To: NewSlot(), g.Column, g.Width, g.Less));
@@ -2532,7 +2587,7 @@ sealed class GpuRecording
         ReleaseFinished();
         var before = NewCount();
         var works = new List<(GpuOutput Output, int Words, int Before)>();
-        foreach (var output in outputs)
+        foreach (var output in outputs.Where(o => !o.IsNumbers))
         {
             var words = Scaled(output.Rows, output.WordsPerRow);
             works.Add((output, words, before));
