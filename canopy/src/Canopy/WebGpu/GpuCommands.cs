@@ -521,7 +521,10 @@ static class GpuCommands
     public static readonly string TotalNarrow = Total(Narrow, false);
     public static readonly string TotalWide = Total(Wide, false);
 
-    /// <summary>Compares two rows word by word. The words are the last numbers of the script but for which bits are turned around in each of them, and whether it is half of a column with 64 bits.</summary>
+    /// <summary>
+    /// Compares two rows word by word. The words are at the end of the script, and after them what is said of each, as in <see cref="Parallel.Sort"/>: first which bits
+    /// are turned around in it, and then which half of a column with 64 bits it is, or 0.
+    /// </summary>
     const string Compare = """
         fn compare(first: u32, a: u32, b: u32) -> i32 { return compareFrom(1u, first, a, b); }
 
@@ -558,7 +561,7 @@ static class GpuCommands
     /// </summary>
     public static int WordsOfRanges(int words) => 2 * words + 3;
 
-    // Rows, ranges, how many bits digits have, how many words, words, which bits are turned around in each, which half of a column it is or 0. Some rows show whether it is worth it to find what is known of all: if they
+    // Rows, ranges, how many bits digits have, how many words, words and what is said of them. Some rows show whether it is worth it to find what is known of all: if they
     // are in order, or if digits need fewer passes then. If not, words are taken to need all of their bits.
     public static readonly string SortSample = Common + """
         const most = 32u;
@@ -610,7 +613,7 @@ static class GpuCommands
         }
         """;
 
-    // Rows, ranges, how many words, words, which bits are turned around in each, which half of a column it is or 0. Before it, all bits of the ranges are set, or none if it is not worth it to look. Whether any row should
+    // Rows, ranges, how many words, words and what is said of them. Before it, all bits of the ranges are set, or none if it is not worth it to look. Whether any row should
     // come before the one that is before it is only looked for until one is found.
     public static readonly string SortRange = (Common + """
         // Memory of a group begins as zero, so that the largest is found of both, the least with its bits turned around.
@@ -662,7 +665,7 @@ static class GpuCommands
         }
         """).Replace("heap: array<u32>", "heap: array<atomic<u32>>");
 
-    // Rows, order, keys, differences, which 32 bits from the end, ranges, how many words, words, which bits are turned around in each, which half of a column it is or 0. Makes the next key of each row, finds the bits in
+    // Rows, order, keys, differences, which 32 bits from the end, ranges, how many words, words and what is said of them. Makes the next key of each row, finds the bits in
     // which keys differ, and says whether there is another part. At first a row is where its number says.
     public static readonly string SortKey = (Common + """
         var<workgroup> differences: atomic<u32>;
@@ -1104,7 +1107,7 @@ static class GpuCommands
                 let peer = highest(mask, lane);
                 var before = 0u;
                 if (is_there && peer == lane) {
-                    let side = 16u * (digit & 1u);
+                    let half = 16u * (digit & 1u);
                     before = (atomicAdd(&shared_[own_digits + (digit >> 1u)], number(mask) << half) >> half) & 0xffffu;
                 }
                 {{(isWide
@@ -1241,7 +1244,7 @@ static class GpuCommands
     // Rows, result.
     public static readonly string Number = ForEach("heap[at(1u) + row] = row;");
 
-    // Rows, order, spare, how many words, words, which bits are turned around in each, which half of a column it is or 0.
+    // Rows, order, spare, how many words, words and what is said of them.
     public static readonly string SortRuns = Common + Compare + """
         var<workgroup> words: array<u32, 1024>;
         var<workgroup> runs: array<u32, 2048>;
@@ -1310,7 +1313,7 @@ static class GpuCommands
         }
         """;
 
-    // Rows, order, spare, which merge this is, how many words, words, which bits are turned around in each, which half of a column it is or 0.
+    // Rows, order, spare, which merge this is, how many words, words and what is said of them.
     public static readonly string SortMerge = Common + Compare + """
         var<workgroup> ends: array<u32, 2>;
         var<workgroup> words: array<u32, 1024>;

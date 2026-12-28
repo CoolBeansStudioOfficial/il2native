@@ -111,7 +111,8 @@ static class CudaSorting
     /// <summary>
     /// Its part of an epoch, rows, order, other order, keys, other keys, how often each digit occurs, for two parts, then its numbers
     /// in the state, how many words, whether anybody reads the keys in the end, two places for the next 32 bits of each row and where the state says that they are
-    /// there, or three zeros, then words, for each which bits are turned around in it, and for each which half of a column with 64 bits it is, or 0. If that is <see cref="OnlyRegions"/>, there is one word, and rows are only
+    /// there, or three zeros, then words, for each which bits are turned around in it, and for each which half of a column with
+    /// 64 bits it is, or 0. If whether anybody reads the keys is <see cref="OnlyRegions"/>, there is one word, and rows are only
     /// put together by its highest 8 bits. Then neither the order nor the keys have a place at first, and if the rows are in order already, nothing is written. In place of the
     /// first of the two places it is told that of a column then, or 0: what each row has there is moved, and not which row it is.
     /// </summary>
