@@ -50,7 +50,7 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Union)] public readonly partial record struct Explained(Ref<Node> State, Ref<Node> Variable);
 
 /// <summary>That something is looked into for what it asks of a row: it depends on the state, or is of a kind that has no bit of its own.</summary>
-[Fact(Combine.Any)] public readonly partial record struct LooksInto(Ref<Node> State, Ref<Node> Node);
+[Fact(Combine.Any)] public readonly partial record struct OpensUp(Ref<Node> State, Ref<Node> Node);
 
 /// <summary>That something asks what a state is after a row: said of the solution.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsReadAfter(Ref<Node> Solved);
@@ -223,29 +223,29 @@ static class StepFollowing
 
 /// <summary>Looks into the next value of a state from the whole on, down to the bools that depend on the row alone.</summary>
 [Repeat(BoundedBy = "how deep expressions and calls are")]
-static class Looking
+static class StepOpening
 {
     static bool IsCut(Ref<Node> state, Ref<Node> node) => node.IsTruth && !state.Moves.Contains(node);
 
     [Rule]
-    static Facts<LooksInto> Whole(Table<SolutionStates> all, Table<Inside> parts, Table<Inside> nexts) =>
+    static Facts<OpensUp> Whole(Table<SolutionStates> all, Table<Inside> parts, Table<Inside> nexts) =>
         from one in all.Rows
         where one.Count == 1
         join part in parts.Rows on one.Solution equals part.Of
         where part.Part.Kind == NodeKind.CarriedState && part.Part.Operator == 0
         join next in nexts.Rows on new { Of = part.Part, Role = 3 } equals new { next.Of, next.Role }
         where next.Part.Kind != NodeKind.Const && !IsCut(part.Part, next.Part)
-        select new LooksInto(part.Part, next.Part);
+        select new OpensUp(part.Part, next.Part);
 
     [Rule]
-    static Facts<LooksInto> Further(Table<LooksInto> all, Table<MadeOf> made) =>
+    static Facts<OpensUp> Further(Table<OpensUp> all, Table<MadeOf> made) =>
         from one in all
         join of in made on new { one.State, one.Node } equals new { of.State, of.Node }
         where of.Part.Kind != NodeKind.Const && !IsCut(one.State, of.Part)
-        select new LooksInto(one.State, of.Part);
+        select new OpensUp(one.State, of.Part);
 
     [Rule]
-    static Facts<Cut> Found(Table<LooksInto> all, Table<MadeOf> made) =>
+    static Facts<Cut> Found(Table<OpensUp> all, Table<MadeOf> made) =>
         from one in all
         join of in made on new { one.State, one.Node } equals new { of.State, of.Node }
         where of.Part.Kind != NodeKind.Const && IsCut(one.State, of.Part)
@@ -256,24 +256,24 @@ static class Looking
 [Stage(
     Reads = [
         typeof(Node), typeof(SolutionStates), typeof(Inside), typeof(InStep), typeof(MadeOf), typeof(Moves), typeof(Explained), typeof(IsTruth), typeof(NotSimple), typeof(PassedTo), typeof(Owner), typeof(Typed)],
-    Rules = [typeof(Looking)])]
+    Rules = [typeof(StepOpening)])]
 public static class Cutting
 {
     static bool IsPlain(NodeKind kind) =>
         kind is NodeKind.Local or NodeKind.Const or NodeKind.Unary or NodeKind.Binary or NodeKind.Convert or NodeKind.Choose or NodeKind.HasValue
             or NodeKind.ValueOf or NodeKind.Some or NodeKind.None or NodeKind.Call or NodeKind.Items or NodeKind.Append or NodeKind.Absent;
 
-    [Rule] static Facts<Refused> Other(Table<LooksInto> all) => from one in all where !IsPlain(one.Node.Kind) select new Refused(one.State);
+    [Rule] static Facts<Refused> Other(Table<OpensUp> all) => from one in all where !IsPlain(one.Node.Kind) select new Refused(one.State);
 
     /// <summary>A number of the row itself, which no bool says.</summary>
     [Rule]
-    static Facts<Refused> Unseen(Table<LooksInto> all) =>
+    static Facts<Refused> Unseen(Table<OpensUp> all) =>
         from one in all
         where one.Node.Kind == NodeKind.Local && one.Node != one.State.First && !one.State.Explained.Contains(one.Node)
         select new Refused(one.State);
 
     [Rule]
-    static Facts<Refused> Calls(Table<LooksInto> all, Table<Owner> owners) =>
+    static Facts<Refused> Calls(Table<OpensUp> all, Table<Owner> owners) =>
         from one in all
         where one.Node.Kind == NodeKind.Call
         join function in owners.Rows on new { one.Node.Name, one.Node.Owner.In, Kind = OwnerKind.Function } equals new { function.Name, function.In, function.Kind }
