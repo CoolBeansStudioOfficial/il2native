@@ -400,13 +400,15 @@ static class CudaCommands
         else { words(3u)[place] = arg(2u) != 0u ? words(2u)[row] : row; }
         """);
 
-    /// <summary>The same for rows that are together by the region of their places: which rows, their places above the least of them, and where the state says whether they are there and what the least is.</summary>
+    /// <summary>
+    /// The same for rows that are together by the region of their places: what is written there, or for numbers of 64 bits which rows have it, their places above
+    /// the least of them, and where the state says whether they are there and what the least is.
+    /// </summary>
     public static readonly string ScatterFar = CudaLibrary.ForEach("""
         var isThere = state[arg(7u)] != 0ul;
-        var from = isThere ? words(5u)[row] : row;
         var place = isThere ? words(6u)[row] + (uint)state[arg(8u)] : words(1u)[row];
-        if (arg(4u) == 8u) { wides(3u)[place] = wides(2u)[from]; }
-        else { words(3u)[place] = arg(2u) != 0u ? words(2u)[from] : from; }
+        if (arg(4u) == 8u) { wides(3u)[place] = wides(2u)[isThere ? words(5u)[row] : row]; }
+        else { words(3u)[place] = isThere ? words(5u)[row] : arg(2u) != 0u ? words(2u)[row] : row; }
         """);
 
     /// <summary>

@@ -110,7 +110,8 @@ static class CudaSorting
     /// Its part of an epoch, rows, order, other order, keys, other keys, how often each digit occurs, for two parts, then its numbers
     /// in the state, how many words, whether anybody reads the keys in the end, two places for the next 32 bits of each row and where the state says that they are
     /// there, or three zeros, then words. If that is <see cref="OnlyRegions"/>, there is one word, and rows are only
-    /// put together by its highest 8 bits. Then neither the order nor the keys have a place at first, and if the rows are in order already, nothing is written.
+    /// put together by its highest 8 bits. Then neither the order nor the keys have a place at first, and if the rows are in order already, nothing is written. In place of the
+    /// first of the two places it is told that of a column then, or 0: what each row has there is moved, and not which row it is.
     /// </summary>
     static string SortBy(bool carries) => $$"""
         const uint WORDS = 13u;
@@ -418,6 +419,7 @@ static class CudaSorting
             // The rows are in no order that memory knows once 32 bits have been sorted by, so to read the next ones takes about as long as four passes where
             // rows are many. There these bits move along with the rows, and the places of both change their roles when it is their turn. The last ones end
             // in the places of keys.
+            var isGiven = regions && arg(10u) != 0u;
             var carries = {{(carries ? "at(12u) != 0ul" : "false")}};
             for (uint part = 0u; part < size; part += 32u) {
                 var phase = 2u + part / 32u * 6u;
@@ -504,7 +506,7 @@ static class CudaSorting
                         places[1] = at(own_place + 1u - moved);
                         places[6] = at(rest_place + moved);
                         places[7] = at(rest_place + 1u - moved);
-                        places[2] = at(2u + moved);
+                        places[2] = isGiven ? at(10u) : at(2u + moved);
                         places[3] = at(3u - moved);
                         places[4] = at(6u) + (ulong)(4u * (1024u * (part / 32u & 1u) + 256u * digit));
                         places[5] = epoch_of(arg(0u) + pass);
@@ -529,7 +531,7 @@ static class CudaSorting
                         {{CudaLibrary.Each(Each, j => $"r{j} += counts[{DigitOf(j)}]; items[r{j}] = k{j};\n")}}
                         var order = place_of(2u);
                         {{CudaLibrary.Each(Each, j => $"var from{j} = row + {32 * j}u;\n")}}
-                        if (!isFirst) { {{CudaLibrary.Each(Each, j => $"if (from{j} < rows) {{ from{j} = order[from{j}]; }}\n")}} }
+                        if (!isFirst || isGiven) { {{CudaLibrary.Each(Each, j => $"if (from{j} < rows) {{ from{j} = order[from{j}]; }}\n")}} }
                         starts[tid] = place_of(4u)[tid] + rows_before(tile, mine) - place;
                         sync();
                         var here = min(rows - first, {{RowsInBlock}}u);

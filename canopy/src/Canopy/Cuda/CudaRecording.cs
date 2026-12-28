@@ -1750,8 +1750,8 @@ sealed class CudaRecording
                     break;
                 }
 
-                // Rows that go to places next to each other are put together first. Then all that is written at about the same time is in the card's cache: ranks of
-                // 100 million rows took 34 ms to write where they belong, and with this pass over them a third of that.
+                // Rows that go to places next to each other are put together first. Then all that is written at about the same time is in the card's cache. What
+                // is written moves along, because to read it from where it was would be as far. Ranks of 100 million rows took 34 ms to write where they belong.
                 var (many, far, near) = (NewCount(), NewCount(), NewCount());
                 Add(Step.IfMore, many, Rows(scatter.Rows), bounds.FarRows, Rows(Schedule.One));
                 Add(Step.If, far, Rows(scatter.Rows), many);
@@ -1761,7 +1761,7 @@ sealed class CudaRecording
                 for (var i = 1; i < CudaSorting.NumbersFor(1); i++) NewCount();
                 foreach (var slot in new[] { rowsThere, placesThere }) Place(slot, far);
                 Place(digits, many, 2 * 4 * 1024);
-                RunChain(CudaSorting.Sort, [far, 0, rowsThere, 0, placesThere, digits, known, 1, CudaSorting.OnlyRegions, 0, 0, 0, Slot(scatter.At)], total: known, each: 2048, phases: CudaSorting.PhasesFor(1));
+                RunChain(CudaSorting.Sort, [far, 0, rowsThere, 0, placesThere, digits, known, 1, CudaSorting.OnlyRegions, size == 4 ? SlotOrNone(scatter.Value) : 0, 0, 0, Slot(scatter.At)], total: known, each: 2048, phases: CudaSorting.PhasesFor(1));
                 yield return default;
                 Run(CudaCommands.ScatterFar, [far, .. numbers, rowsThere, placesThere, known + CudaSorting.KeysAreThere(1), known + CudaSorting.LeastOf(0)]);
                 yield return default;
