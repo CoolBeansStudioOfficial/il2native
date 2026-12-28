@@ -42,6 +42,9 @@ static class GpuState
     /// </summary>
     public const int PartFirst = 9, PartEnd = 10;
 
+    /// <summary>How many of the words in use nobody needs: room for rows of which it is not known yet how many there are.</summary>
+    public const int Spare = 11;
+
     /// <summary>Where row counts begin. The generator's <c>WgslKernels</c> has the same number.</summary>
     public const int FirstCount = 16;
 

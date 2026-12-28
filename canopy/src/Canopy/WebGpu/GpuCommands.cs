@@ -205,7 +205,7 @@ static class GpuCommands
                 }
             }
             if (is_full && can_fail) { return; }
-            if (!is_spare) { state[3] = max(state[3], used); }
+            if (!is_spare) { state[3] = max(state[3], used - min(used, state[{{GpuState.Spare}}])); }
             if (is_full) {
                 state[0] = 1u;
                 state[6] = select(used, add(state[4], size), used <= state[4]);
@@ -402,6 +402,7 @@ static class GpuCommands
                         can_fail = true;
                         is_spare = true;
                         place(a, multiply(min(state[b], state[4] / d), c));
+                        state[{{GpuState.Spare}}] += rounded(state[a + 1u]);
                         can_fail = false;
                         is_spare = false;
                     }
@@ -411,6 +412,7 @@ static class GpuCommands
                     case 33u: {
                         let size = multiply(state[b], c);
                         let had = state[a + 1u];
+                        state[{{GpuState.Spare}}] -= min(state[{{GpuState.Spare}}], rounded(had));
                         if (state[d] != 0u || size == 0u) {
                             release(a);
                             place(a, size);
@@ -419,7 +421,7 @@ static class GpuCommands
                             PLACES[find(a) + 2u] = rounded(size);
                             state[a + 1u] = size;
                         }
-                        state[3] = max(state[3], state[2]);
+                        state[3] = max(state[3], state[2] - min(state[2], state[{{GpuState.Spare}}]));
                     }
                     // A place inside another one.
                     case 28u: { state[a] = state[b] + state[c] * d; }

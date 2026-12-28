@@ -238,6 +238,8 @@ sealed class GpuRecording
     /// <summary>Ends a preparation. What follows can use what its kernels write, and the room of what only they needed.</summary>
     void Flush()
     {
+        foreach (var add in lastSteps) add();
+        lastSteps.Clear();
         if (preparation.Count == 0) return;
         CountPlaced();
         Add(Step.End, 0);
@@ -248,7 +250,15 @@ sealed class GpuRecording
         preparation.Clear();
         waiting.Clear();
         ReleaseFinished();
+        foreach (var add in nextSteps) add();
+        nextSteps.Clear();
     }
+
+    /// <summary>
+    /// What a preparation does after everything that commands have asked of it, and what the next one does before that. Room that nobody may need in the end is given out last
+    /// and given back first, so that no other column misses it.
+    /// </summary>
+    readonly List<Action> lastSteps = [], nextSteps = [];
 
     /// <summary>Follows what a preparation gives a place, and what it frees.</summary>
     void CountPlaced()
@@ -2148,14 +2158,20 @@ sealed class GpuRecording
             {
                 var (rows, made, again) = (Rows(emplace.Rows), Rows(emplace.Made), NewCount());
                 var said = Said(rows, 2);
-                foreach (var column in emplace.Writes) Add(Step.PlaceForNow, Slot(column), rows, WordsPerRow(column), PartForNow);
+                lastSteps.Add(() =>
+                {
+                    foreach (var column in emplace.Writes) Add(Step.PlaceForNow, Slot(column), rows, WordsPerRow(column), PartForNow);
+                });
                 Run(GpuCommands.ClearSaid, said.Words, [said.Words]);
                 Run(null, rows, [said.Total], emplace.Kernel + 1, group: GpuCommands.RowsAtOnce, isSaying: true);
+                nextSteps.Add(() =>
+                {
+                    Add(Step.Read, made, said.Total, Rows(Schedule.One));
+                    Add(Step.Subtract, again, Rows(Schedule.One), Rows(Schedule.One));
+                    foreach (var column in emplace.Writes) Add(Step.IfShort, again, made, WordsPerRow(column), Slot(column), rows);
+                    foreach (var column in emplace.Writes) Add(Step.Fit, Slot(column), made, WordsPerRow(column), again);
+                });
                 yield return default;
-                Add(Step.Read, made, said.Total, Rows(Schedule.One));
-                Add(Step.Subtract, again, Rows(Schedule.One), Rows(Schedule.One));
-                foreach (var column in emplace.Writes) Add(Step.IfShort, again, made, WordsPerRow(column), Slot(column), rows);
-                foreach (var column in emplace.Writes) Add(Step.Fit, Slot(column), made, WordsPerRow(column), again);
                 var words = NewCount();
                 Add(Step.If, words, said.Words, again);
                 Run(GpuCommands.ClearSaid, words, [said.Words]);
