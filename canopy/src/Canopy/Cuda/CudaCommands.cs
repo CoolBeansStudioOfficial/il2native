@@ -401,6 +401,17 @@ static class CudaCommands
         """);
 
     /// <summary>
+    /// The same for rows that are together by the region of their places: what is written there, or for numbers of 64 bits which rows have it, their places above
+    /// the least of them, and where the state says whether they are there and what the least is.
+    /// </summary>
+    public static readonly string ScatterFar = CudaLibrary.ForEach("""
+        var isThere = state[arg(7u)] != 0ul;
+        var place = isThere ? words(6u)[row] + (uint)state[arg(8u)] : words(1u)[row];
+        if (arg(4u) == 8u) { wides(3u)[place] = wides(2u)[isThere ? words(5u)[row] : row]; }
+        else { words(3u)[place] = isThere ? words(5u)[row] : arg(2u) != 0u ? words(2u)[row] : row; }
+        """);
+
+    /// <summary>
     /// A kernel that lets a warp's rows with the same key change its count together. If very many rows have one key, those would otherwise
     /// change the same number one after another. Its first numbers are rows, keys, places and counts.
     /// </summary>
@@ -622,7 +633,7 @@ static class CudaCommands
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static IReadOnlyList<string> All { get; } =
     [
-        Total, TotalWide, Keep, Groups, Unpack, Expand, Pick, PickBest, GroupTotal, Take, Append, Fill, Scatter, CountKeys, PlaceKeys, OrderKeys, WriteBytes,
-        Publish, CudaSorting.Sort, .. CudaHashing.All, .. CudaGrowing.All, .. CudaFlowing.All, .. CudaClosing.All, .. CudaComponents.All, .. CudaLeaping.All, .. CudaShortcuts.All,
+        Total, TotalWide, Keep, Groups, Unpack, Expand, Pick, PickBest, GroupTotal, Take, Append, Fill, Scatter, ScatterFar, CountKeys, PlaceKeys, OrderKeys, WriteBytes,
+        Publish, CudaSorting.Sort, CudaSorting.SortCarrying, .. CudaHashing.All, .. CudaGrowing.All, .. CudaFlowing.All, .. CudaClosing.All, .. CudaComponents.All, .. CudaLeaping.All, .. CudaShortcuts.All,
     ];
 }

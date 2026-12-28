@@ -68,11 +68,14 @@ sealed class CudaRecording
 
     readonly bool isAmple;
 
+    /// <summary>Whether there may be so many rows that what is written to places in any order is written by regions of them.</summary>
+    readonly bool isFar;
+
     /// <param name="isLarge">Whether tables may be so large that rows are grouped by a hash table.</param>
     /// <param name="isAmple">Whether there is room for as many rows of each counted result as it could have, so that no pass needs another one for that.</param>
-    public CudaRecording(Schedule schedule, bool capture, bool isLarge, bool isAmple, CudaBounds bounds)
+    public CudaRecording(Schedule schedule, bool capture, bool isLarge, bool isAmple, bool isFar, CudaBounds bounds)
     {
-        (this.schedule, this.bounds, this.isAmple) = (schedule, bounds, isAmple);
+        (this.schedule, this.bounds, this.isAmple, this.isFar) = (schedule, bounds, isAmple, isFar);
         (Blocks, Longest, Allowed) = (NewCount(), NewCount(), NewCount());
         var levels = Levels.Of(Skip.FoundIn(isLarge ? Grouping.FoundIn(schedule.Commands) : schedule.Commands, schedule.Inputs.Select(t => t.Rows)));
         var liveness = new Liveness(schedule, capture, [.. levels.SelectMany(l => l)]);
@@ -1553,12 +1556,23 @@ sealed class CudaRecording
         var (spare, keys, nextKeys, digits) = (NewSlot(), NewSlot(), NewSlot(), NewSlot());
         foreach (var slot in new[] { spare, keys, nextKeys }) Place(slot, many);
         Place(digits, large, 2 * 4 * 1024);
+        int[] carried = [0, 0, 0];
+        if (isFar && words.Count > 1)
+        {
+            carried = [NewSlot(), NewSlot(), NewCount()];
+            var isMany = NewCount();
+            Add(Step.IfMore, isMany, rows, bounds.FarRows, one);
+            Add(Step.If, carried[2], rows, isMany);
+            foreach (var slot in carried[..2]) Place(slot, carried[2]);
+        }
+
         var numbers = NewCount();
         for (var i = 1; i < CudaSorting.NumbersFor(words.Count); i++) NewCount();
-        RunChain(CudaSorting.Sort, [rows, order, spare, keys, nextKeys, digits, numbers, words.Count, isDivided ? 1 : 0, .. areSlots ? words : words.Select(Slot)], total: numbers, each: 2048, phases: CudaSorting.PhasesFor(words.Count));
+        RunChain(carried[0] != 0 ? CudaSorting.SortCarrying : CudaSorting.Sort, [rows, order, spare, keys, nextKeys, digits, numbers, words.Count, isDivided ? 1 : 0, .. carried, .. areSlots ? words : words.Select(Slot)], total: numbers, each: 2048, phases: CudaSorting.PhasesFor(words.Count));
         yield return default;
         Add(Step.Exchange, order, spare, numbers);
         finished.AddRange([spare, nextKeys, digits]);
+        if (carried[0] != 0) finished.AddRange(carried[..2]);
         if (!isDivided)
         {
             finished.Add(keys);
@@ -1729,7 +1743,29 @@ sealed class CudaRecording
                 if (scatter.Rest is not null || scatter.IsWhole == true) PlaceColumn(scatter.Result, Rows(scatter.Places));
                 if (scatter.Rest is { } rest) Run(CudaCommands.Fill, [Rows(scatter.Places), Slot(scatter.Result), rest, size]);
 
-                Run(CudaCommands.Scatter, [Rows(scatter.Rows), SlotOrNone(scatter.At), SlotOrNone(scatter.Value), Slot(scatter.Result), size]);
+                int[] numbers = [SlotOrNone(scatter.At), SlotOrNone(scatter.Value), Slot(scatter.Result), size];
+                if (!isFar || scatter.At < 0)
+                {
+                    Run(CudaCommands.Scatter, [Rows(scatter.Rows), .. numbers]);
+                    break;
+                }
+
+                // Rows that go to places next to each other are put together first. Then all that is written at about the same time is in the card's cache. What
+                // is written moves along, because to read it from where it was would be as far. Ranks of 100 million rows took 34 ms to write where they belong.
+                var (many, far, near) = (NewCount(), NewCount(), NewCount());
+                Add(Step.IfMore, many, Rows(scatter.Rows), bounds.FarRows, Rows(Schedule.One));
+                Add(Step.If, far, Rows(scatter.Rows), many);
+                Add(Step.Subtract, near, Rows(scatter.Rows), far);
+                Run(CudaCommands.Scatter, [near, .. numbers]);
+                var (rowsThere, placesThere, digits, known) = (NewSlot(), NewSlot(), NewSlot(), NewCount());
+                for (var i = 1; i < CudaSorting.NumbersFor(1); i++) NewCount();
+                foreach (var slot in new[] { rowsThere, placesThere }) Place(slot, far);
+                Place(digits, many, 2 * 4 * 1024);
+                RunChain(CudaSorting.Sort, [far, 0, rowsThere, 0, placesThere, digits, known, 1, CudaSorting.OnlyRegions, size == 4 ? SlotOrNone(scatter.Value) : 0, 0, 0, Slot(scatter.At)], total: known, each: 2048, phases: CudaSorting.PhasesFor(1));
+                yield return default;
+                Run(CudaCommands.ScatterFar, [far, .. numbers, rowsThere, placesThere, known + CudaSorting.KeysAreThere(1), known + CudaSorting.LeastOf(0)]);
+                yield return default;
+                finished.AddRange([rowsThere, placesThere, digits]);
                 break;
             }
 
