@@ -1803,13 +1803,12 @@ partial class CpuRun
 
         // Cores wait for each other several times, so one alone is as fast until there are far more rows than are worth a core elsewhere.
         var workers = this.workers.In(rows / this.workers.Grain >= this.workers.Bounds.SortGrainsForCores);
-        int[][] words = [.. sort.Words.Select(columns.Narrow)];
-        var signs = sort.SignOfEach;
+        Sorting.Word[] words = [.. sort.Words.Select((w, i) => new Sorting.Word(columns[w]!, sort.HalfOfEach[i], (uint)sort.TurnOfEach[i]))];
         var parts = workers.PartsOf(rows);
         var ranges = new (uint Least, uint Most)[parts * words.Length];
         workers.For(rows, (part, from, to) =>
         {
-            for (var w = 0; w < words.Length; w++) ranges[part * words.Length + w] = Sorting.RangeOf(words[w].AsSpan(from, to - from), (uint)signs[w]);
+            for (var w = 0; w < words.Length; w++) ranges[part * words.Length + w] = words[w].RangeOf(from, to);
         });
         var (least, bits) = (new uint[words.Length], new int[words.Length]);
         for (var w = 0; w < words.Length; w++)
@@ -1817,9 +1816,6 @@ partial class CpuRun
             (least[w], var most) = ranges[w];
             for (var at = w + words.Length; at < ranges.Length; at += words.Length) (least[w], most) = (Math.Min(least[w], ranges[at].Least), Math.Max(most, ranges[at].Most));
             bits[w] = 32 - BitOperations.LeadingZeroCount(most - least[w]);
-
-            // How far a word is above the least one is the same with its highest bit turned around in both.
-            least[w] ^= (uint)signs[w];
         }
 
         var rowBits = 32 - BitOperations.LeadingZeroCount((uint)(rows - 1));
@@ -1852,8 +1848,8 @@ partial class CpuRun
                     var some = all[i..Math.Min(i + Some, stop)];
                     some.Clear();
                     for (var w = from; w < to; w++)
-                        if (isFirst) Sorting.Append(some, words[w].AsSpan(i), least[w], bits[w]);
-                        else Sorting.Append(some, words[w], order.AsSpan(i), least[w], bits[w]);
+                        if (isFirst) words[w].Append(some, i, least[w], bits[w]);
+                        else words[w].Append(some, order.AsSpan(i), least[w], bits[w]);
                     if (below > 0) Sorting.AppendPlaces(some, i, below);
                 }
 
@@ -2065,10 +2061,10 @@ partial class CpuRun
         if (grouped.Remove(sort.Order, out var left)) Return(left.Ids);
         if (!groupable.TryGetValue(sort, out var found)) groupable[sort] = found = Grouping.PartsOf(list, sort, lasts: true);
         var rows = counts[sort.Rows];
-        if (found is not var (_, parts) || rows < this.workers.Bounds.GroupByTableRows) return false;
+        if (sort.Halves is not null || found is not var (_, parts) || rows < this.workers.Bounds.GroupByTableRows) return false;
         var workers = this.workers.In(rows / this.workers.Grain >= this.workers.Bounds.SortGrainsForCores);
         var ids = Narrow(rows);
-        if (Hashing.Group([.. sort.Words.Select(columns.Narrow)], sort.SignOfEach, rows, ids, workers) is not { } firsts)
+        if (Hashing.Group([.. sort.Words.Select(columns.Narrow)], sort.TurnOfEach, rows, ids, workers) is not { } firsts)
         {
             Return(ids);
             return false;

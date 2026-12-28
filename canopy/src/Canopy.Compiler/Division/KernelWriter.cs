@@ -802,14 +802,18 @@ sealed class KernelWriter
     }
 
     /// <summary>
-    /// Which column has at each row a number that the word is of that the body gives this one there, and what is turned around in it for that: the highest bit
-    /// if it has a sign, or nothing. It is null where the body computes something.
+    /// Which column has at each row a number that the word is of that the body gives this one there, which bits are turned around in it for that, and which half
+    /// of the column it is, as in <see cref="Parallel.Sort"/>. It is null where the body computes something.
     /// </summary>
-    public (int Column, int Sign)? WordOf(int column)
+    public (int Column, int Turn, int Half)? WordOf(int column)
     {
-        if (stored.GetValueOrDefault(column) is not { } value || bodies[value.Of] is not { Form: QuantityKind.Words, Size: 1, Number: 0, A: { } of }) return null;
-        int? sign = bodies[of].Kind switch { Primitive.I32 => int.MinValue, Primitive.U32 or Primitive.Bool => 0, _ => null };
-        return sign is { } known && ReadAsItIs(of, Primitive.I32) is { } other ? (other, known) : null;
+        if (stored.GetValueOrDefault(column) is not { } value || bodies[value.Of] is not { Form: QuantityKind.Words, A: { } of } words) return null;
+        var (kind, isWide) = (bodies[of].Kind, words.Size == 2);
+        int? sign = kind switch { Primitive.I32 or Primitive.F32 when !isWide => int.MinValue, Primitive.U32 when !isWide => 0, Primitive.I64 or Primitive.F64 when isWide => int.MinValue, Primitive.U64 when isWide => 0, _ => null };
+        if (sign is not { } known || ReadAsItIs(of, isWide ? Primitive.I64 : Primitive.I32) is not { } other) return null;
+
+        // Of two halves the upper one comes first, and has the sign.
+        return (other, (value.Number == 0 ? known : 0) ^ (words.Number == 1 ? -1 : 0), isWide ? 2 - value.Number : 0);
     }
 
     int? ReadAsItIs(Ref<Recorded> of, Primitive stored) =>

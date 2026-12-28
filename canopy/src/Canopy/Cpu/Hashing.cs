@@ -22,51 +22,48 @@ static class Hashing
     /// Writes the number of each row's group into <paramref name="ids"/> and gives the first row of each group, or null if sorting is
     /// faster: rows that are in order already, keys of more than 64 bits, or nearly as many groups as rows.
     /// </summary>
-    public static int[]? Group(int[][] words, int[] signs, int rows, int[] ids, Workers workers)
+    public static int[]? Group(int[][] words, int[] turns, int rows, int[] ids, Workers workers)
     {
-        if (rows < workers.Bounds.GroupByTableRows || IsInOrder(words, signs, rows)) return null;
+        if (rows < workers.Bounds.GroupByTableRows || IsInOrder(words, turns, rows)) return null;
         var parts = workers.Count;
         var (least, bits) = (new uint[words.Length], new int[words.Length]);
         var total = 0;
         for (var w = 0; w < words.Length; w++)
         {
             var ranges = new (uint Least, uint Most)[parts];
-            var (word, sign) = (words[w], (uint)signs[w]);
-            workers.Each(parts, p => ranges[p] = Sorting.RangeOf(word.AsSpan(Workers.FirstOf(p, parts, rows), Workers.FirstOf(p + 1, parts, rows) - Workers.FirstOf(p, parts, rows)), sign));
+            var (word, turn) = (words[w], (uint)turns[w]);
+            workers.Each(parts, p => ranges[p] = Sorting.RangeOf(word.AsSpan(Workers.FirstOf(p, parts, rows), Workers.FirstOf(p + 1, parts, rows) - Workers.FirstOf(p, parts, rows)), turn));
             (least[w], var most) = (ranges.Min(r => r.Least), ranges.Max(r => r.Most));
             bits[w] = 32 - BitOperations.LeadingZeroCount(most - least[w]);
-
-            // How far a word is above the least one is the same with its highest bit turned around in both.
-            least[w] ^= sign;
             total += bits[w];
         }
 
         if (total > 64) return null;
-        return total <= DirectBits && 1 << total <= Math.Max(rows / 8, 256) ? Direct(words, least, bits, total, rows, ids, workers) : Table(words, least, bits, total, rows, ids, workers);
+        return total <= DirectBits && 1 << total <= Math.Max(rows / 8, 256) ? Direct(words, turns, least, bits, total, rows, ids, workers) : Table(words, turns, least, bits, total, rows, ids, workers);
     }
 
-    static bool IsInOrder(int[][] words, int[] signs, int rows)
+    static bool IsInOrder(int[][] words, int[] turns, int rows)
     {
-        if (words is [var only]) return Sorting.IsRisingOrEqual(only.AsSpan(0, rows), (uint)signs[0]);
+        if (words is [var only]) return Sorting.IsRisingOrEqual(only.AsSpan(0, rows), (uint)turns[0]);
         for (var i = 1; i < rows; i++)
         {
             var w = 0;
             while (w < words.Length && words[w][i] == words[w][i - 1]) w++;
-            if (w < words.Length && (uint)(words[w][i] ^ signs[w]) < (uint)(words[w][i - 1] ^ signs[w])) return false;
+            if (w < words.Length && (uint)(words[w][i] ^ turns[w]) < (uint)(words[w][i - 1] ^ turns[w])) return false;
         }
 
         return true;
     }
 
-    static ulong Key(int[][] words, uint[] least, int[] bits, int row)
+    static ulong Key(int[][] words, int[] turns, uint[] least, int[] bits, int row)
     {
         var key = 0UL;
-        for (var w = 0; w < words.Length; w++) key = key << bits[w] | ((uint)words[w][row] - least[w]);
+        for (var w = 0; w < words.Length; w++) key = key << bits[w] | ((uint)(words[w][row] ^ turns[w]) - least[w]);
         return key;
     }
 
     /// <summary>Keys are places of an array, so groups are in order without a sort.</summary>
-    static int[] Direct(int[][] words, uint[] least, int[] bits, int total, int rows, int[] ids, Workers workers)
+    static int[] Direct(int[][] words, int[] turns, uint[] least, int[] bits, int total, int rows, int[] ids, Workers workers)
     {
         var size = 1 << total;
         var parts = Math.Max(1, Math.Min(workers.Count, rows / (4 * size)));
@@ -90,7 +87,7 @@ static class Hashing
             {
                 for (var i = from; i < to; i++)
                 {
-                    var key = (int)Key(words, least, bits, i);
+                    var key = (int)Key(words, turns, least, bits, i);
                     ids[i] = key;
                     if (first[key] < 0) first[key] = i;
                 }
@@ -122,7 +119,7 @@ static class Hashing
     /// How many groups there may be, by how many of a few rows are seen once and twice (Chao, 1984). All of them may be different, and
     /// then this says so.
     /// </summary>
-    static long Estimate(int[][] words, uint[] least, int[] bits, int rows)
+    static long Estimate(int[][] words, int[] turns, uint[] least, int[] bits, int rows)
     {
         var sampled = Math.Min(Sample, rows);
         var seen = new Dictionary<ulong, int>(sampled * 2);
@@ -130,7 +127,7 @@ static class Hashing
         for (var i = 0; i < sampled; i++)
         {
             // Not always the same place of a step, or rows that come again after so many would look alike.
-            var key = Key(words, least, bits, i * step + i * 7 % step);
+            var key = Key(words, turns, least, bits, i * step + i * 7 % step);
             seen[key] = seen.GetValueOrDefault(key) + 1;
         }
 
@@ -197,9 +194,9 @@ static class Hashing
         }
     }
 
-    static int[]? Table(int[][] words, uint[] least, int[] bits, int total, int rows, int[] ids, Workers workers)
+    static int[]? Table(int[][] words, int[] turns, uint[] least, int[] bits, int total, int rows, int[] ids, Workers workers)
     {
-        var guess = Estimate(words, least, bits, rows);
+        var guess = Estimate(words, turns, least, bits, rows);
         if (guess > rows / 32 || workers.Count > 1 && guess * workers.Count > rows / 4) return null;
         var parts = Math.Max(1, Math.Min(workers.Count, rows / workers.Bounds.GroupByTableRows));
         var found = new Keys[parts];
@@ -214,7 +211,7 @@ static class Hashing
             }
             else
             {
-                for (var i = from; i < to; i++) ids[i] = table.Of(Key(words, least, bits, i), i);
+                for (var i = from; i < to; i++) ids[i] = table.Of(Key(words, turns, least, bits, i), i);
             }
 
             found[p] = table;

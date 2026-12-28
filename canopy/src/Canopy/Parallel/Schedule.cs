@@ -106,10 +106,16 @@ public sealed record Keep(int Flags, int Rows, int Kept, int Index) : Command;
 public sealed record Expand(int Start, int Count, int Rows, int Expanded, int Owner, int Row, int? Places = null) : Command;
 
 /// <summary>Puts rows in the order of their words, first to last, each unsigned. Equal rows stay in order.</summary>
-/// <param name="Signs">For each word what is turned around in it before it is compared: its highest bit where it is a number with a sign, or nothing. Null if that is so for all.</param>
-public sealed record Sort(int[] Words, int Rows, int Order, int[]? Signs = null) : Command
+/// <param name="Turns">
+/// For each word which bits are turned around in it before it is compared: the highest of a number with a sign, and all of them besides that where the largest comes first. Null if
+/// there are none in any.
+/// </param>
+/// <param name="Halves">For each word whether it is a column of 32 bits (0), or the lower (1) or the upper half (2) of one of 64. Null if all are columns of 32 bits.</param>
+public sealed record Sort(int[] Words, int Rows, int Order, int[]? Turns = null, int[]? Halves = null) : Command
 {
-    internal int[] SignOfEach => Signs ?? new int[Words.Length];
+    internal int[] TurnOfEach => Turns ?? new int[Words.Length];
+
+    internal int[] HalfOfEach => Halves ?? new int[Words.Length];
 }
 
 /// <summary>

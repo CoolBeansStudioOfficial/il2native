@@ -294,17 +294,20 @@ public partial class CommandTests
             [100_000, 101_000, 7, 8, -500, 500, 0, 1000], [0, 1 << 16, -5, (1 << 16) - 5], [0, 1 << 20, 0, 1 << 20, 0, 1 << 20, 3, 4],
         ];
         foreach (var (shape, isSorted) in shapes.Select(s => (s, false)).Append((shapes[1], true)).Append((shapes[4], true)))
-            foreach (var isSigned in (bool[])[false, true])
+            foreach (var way in (int[])[0, 1, 2])
             {
+                // As they are, with some bits turned around, or that and the first two as halves of one column.
+                if (way == 2 && shape.Length < 4) continue;
                 var bench = new Bench();
                 int[][] words = [.. shape.Chunk(2).Select(r => Numbers(random, size, r[0], r[1]))];
-                int[]? signs = isSigned ? [.. words.Select((_, i) => i % 2 == 0 || size % 2 == 0 ? int.MinValue : 0)] : null;
-                int[][] Turned() => [.. words.Select((w, i) => signs is null ? w : [.. w.Select(n => n ^ signs[i])])];
+                int[]? turns = way > 0 ? [.. words.Select(_ => ((int[])[0, int.MinValue, -1, int.MaxValue])[random.Next(4)])] : null;
+                int[][] Turned() => [.. words.Select((w, i) => turns is null ? w : [.. w.Select(n => n ^ turns[i])])];
                 if (isSorted && Sorted(size, Turned()) is var sorted) words = [.. words.Select(w => sorted.Select(i => w[i]).ToArray())];
-                var (rows, table) = bench.Input(words);
+                var (rows, table) = way == 2 ? bench.Input([words[0].Zip(words[1], (high, low) => (long)high << 32 | (uint)low).ToArray(), .. words[2..]]) : bench.Input(words);
+                int[]? halves = way == 2 ? [2, 1, .. words[2..].Select(_ => 0)] : null;
                 var order = bench.Column();
                 bench.Output(rows, order);
-                bench.Check([new Sort(table, rows, order, signs)], [[Sorted(size, Turned())]], devices: devices);
+                bench.Check([new Sort(way == 2 ? [table[0], .. table] : table, rows, order, turns, halves)], [[Sorted(size, Turned())]], devices: devices);
             }
     }
 
@@ -485,14 +488,15 @@ public partial class CommandTests
             var groups = bench.Count();
             int order = bench.Column(), start = bench.Column(), first = bench.Column(), best = bench.Column(), last = bench.Column(), total = bench.Column('w');
             bench.Output(groups, first, best, last, total);
-            // Groups are in the order of numbers with a sign, or of those without one.
-            int[]? signs = size % 2 == 0 ? [.. words.Select(_ => int.MinValue)] : null;
-            int[] Turned(int[] numbers) => signs is null ? numbers : [.. numbers.Select(n => n ^ int.MinValue)];
+            // Groups are in the order of numbers without a sign, of those with one, or of those the other way around.
+            var turn = size % 3 == 0 ? 0 : size % 3 == 1 ? int.MinValue : int.MaxValue;
+            int[]? turns = turn != 0 ? [.. words.Select(_ => turn)] : null;
+            int[] Turned(int[] numbers) => [.. numbers.Select(n => n ^ turn)];
             var sorted = second is null ? Sorted(size, Turned(word)) : Sorted(size, Turned(word), Turned(second));
             var found = sorted.GroupBy(i => (word[i], second?[i] ?? 0)).ToList();
             bench.Check(
                 [
-                    new Sort(words, rows, order, signs),
+                    new Sort(words, rows, order, turns),
                     new Divide(words, order, rows, groups, start),
                     new Pick(order, start, groups, false, first),
                     new PickBest([table[2]], order, rows, start, groups, false, best),

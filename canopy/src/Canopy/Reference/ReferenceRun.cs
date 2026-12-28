@@ -34,7 +34,7 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
             }
 
             case Expand expand: Execute(expand); break;
-            case Sort sort: Store(sort.Order, -1, Sorted(Counts[sort.Rows], [.. sort.Words.Zip(sort.SignOfEach, (w, sign) => Array.ConvertAll(Columns.Narrow(w), v => v ^ sign))])); break;
+            case Sort sort: Store(sort.Order, -1, Sorted(Counts[sort.Rows], [.. sort.Words.Select((w, i) => WordOf(w, sort.TurnOfEach[i], sort.HalfOfEach[i]))])); break;
             case Divide divide:
             {
                 var order = Order(divide.Order, Counts[divide.Rows]);
@@ -357,6 +357,9 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
         });
         return kept;
     }
+
+    int[] WordOf(int column, int turn, int half) =>
+        half == 0 ? Array.ConvertAll(Columns.Narrow(column), v => v ^ turn) : Array.ConvertAll(Columns.Wide(column), v => (int)(half == 1 ? v : v >> 32) ^ turn);
 
     /// <summary>Sorts one bit at a time, from the last to the first. Those without the bit come first, and equal rows stay in order.</summary>
     internal int[] Sorted(int rows, IReadOnlyList<int[]> words)

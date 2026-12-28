@@ -206,8 +206,8 @@ sealed partial class Divider
         var together = new List<(Action<KernelWriter> Store, IReadOnlyList<int> Writes)>();
         KernelWriter? joined = null;
 
-        // What is turned around in the columns that rows are sorted by as they are.
-        var signs = new Dictionary<Label, int>();
+        // The columns that rows are sorted by as they are: which bits are turned around in each, and which half of it is meant.
+        var asTheyAre = new Dictionary<Label, (int Turn, int Half)>();
         var parted = step.Commands.SelectMany(PartsOf).ToList();
         for (var at = 0; at < parted.Count; at++)
         {
@@ -283,8 +283,12 @@ sealed partial class Divider
                 together.Clear();
             }
 
-            if (command.Do == CommandKind.Sort && step.Arguments[command.At].Where(a => a.As == Parameter.SortWords && a.Place > 0).OrderBy(a => a.Place).ToList() is var sorted && sorted.Exists(a => signs.ContainsKey(a.Value.Label)))
-                arguments[(int)Parameter.SortSigns % 32] = sorted.ConvertAll(a => signs.GetValueOrDefault(a.Value.Label));
+            if (command.Do == CommandKind.Sort && step.Arguments[command.At].Where(a => a.As == Parameter.SortWords && a.Place > 0).OrderBy(a => a.Place).ToList() is var sorted && sorted.Exists(a => asTheyAre.ContainsKey(a.Value.Label)))
+            {
+                var read = sorted.ConvertAll(a => asTheyAre.GetValueOrDefault(a.Value.Label));
+                arguments[(int)Parameter.SortTurns % 32] = read.ConvertAll(r => r.Turn);
+                if (read.Exists(r => r.Half != 0)) arguments[(int)Parameter.SortHalves % 32] = read.ConvertAll(r => r.Half);
+            }
 
             if (command.Do == CommandKind.Loop)
             {
@@ -317,8 +321,8 @@ sealed partial class Divider
             return true;
         }
 
-        // Where the words that rows are sorted by are the numbers of columns that are there, those are sorted by as they are. What is turned around in a number
-        // with a sign matters only for which comes first, and the sort is told of it. Nobody else reads the words but who asks whether they are equal.
+        // Where the words that rows are sorted by are the numbers of columns that are there, those are sorted by as they are, and the sort is told which bits it has to
+        // turn around. Nobody else reads the words but who asks whether they are equal, which is the same without that. That asks for whole columns.
         bool IsOnlySorted(Command command, int part)
         {
             if (command.At.Inside > 0 || together.Count > 0 || !IsPlain(command)) return false;
@@ -328,9 +332,9 @@ sealed partial class Divider
             if (!readers.Contains(Parameter.SortWords) || readers.Exists(a => a is not (Parameter.SortWords or Parameter.DivideWords))) return false;
             if (step.Arguments.SelectMany(a => a).Any(a => a.Value.Is == Giving.KernelMade && a.Value.Label == KernelOf(command).Label)) return false;
             var writer = recorder.Try(StoreOf(command, part));
-            List<(int Column, int Sign)?> words = [.. given.Select(name => writer.WordOf(named[name]))];
-            if (writer.CanStop || words.Contains(null)) return false;
-            foreach (var (name, word) in given.Zip(words)) (named[name], signs[name]) = (word!.Value.Column, word.Value.Sign);
+            List<(int Column, int Turn, int Half)?> words = [.. given.Select(name => writer.WordOf(named[name]))];
+            if (writer.CanStop || words.Contains(null) || (readers.Count > 1 && words.Exists(w => w!.Value.Half != 0))) return false;
+            foreach (var (name, word) in given.Zip(words)) (named[name], asTheyAre[name]) = (word!.Value.Column, (word.Value.Turn, word.Value.Half));
             return true;
         }
 
