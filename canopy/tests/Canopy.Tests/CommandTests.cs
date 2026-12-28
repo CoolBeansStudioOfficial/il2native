@@ -771,43 +771,61 @@ public partial class CommandTests
 
     /// <summary>
     /// Several commands that each sort many rows on the way and may run at the same time: lists that are long, which are put in order by sorting all rows, and places in any order.
-    /// A card has room for what the tiles of one sort at a time say to each other. A run has little more memory than its tables need, and so the least room for that.
+    /// A card has room for what the tiles of one sort at a time say to each other. A run has little more memory than its tables need, and so the least room for that. With three small lists
+    /// before it, one that sorts was the fourth beside others on CUDA, whose part of that room was the last and much too small for it.
     /// </summary>
     [Theory]
-    [InlineData(2, 0)]
-    [InlineData(3, 0)]
-    [InlineData(1, 2)]
-    [InlineData(5, 2)]
+    [InlineData(5_000_000, 0, 2, 0)]
+    [InlineData(5_000_000, 0, 1, 2)]
+    [InlineData(5_000_000, 0, 5, 2)]
+    [InlineData(12_000_000, 3, 1, 0)]
     [Trait("Needs", "Cards")]
-    public void Several_that_sort_on_the_way_run_side_by_side(int lists, int scattered)
+    public void Several_that_sort_on_the_way_run_side_by_side(int size, int small, int lists, int scattered)
     {
-        const int Size = 5_000_000, Places = 1000;
+        const int Places = 1000;
         var random = new Random(5);
         var bench = new Bench();
-        int[][] keys = [.. Enumerable.Range(0, Math.Max(lists, scattered)).Select(k => Numbers(random, Size, 0, Places).Select(n => n % 4 == 0 ? n : k).ToArray())];
-        var shuffled = Enumerable.Range(0, Size).ToArray();
+        int[][] keys = [.. Enumerable.Range(0, Math.Max(lists, scattered)).Select(k => Numbers(random, size, 0, Places).Select(n => n % 4 == 0 ? n : k).ToArray())];
+        var shuffled = Enumerable.Range(0, size).ToArray();
         random.Shuffle(shuffled);
         var (rows, table) = scattered > 0 ? bench.Input([.. keys, shuffled]) : bench.Input([.. keys]);
         var (places, _) = bench.Input(new int[Places]);
+        int[][] fewKeys = [.. Enumerable.Range(0, Math.Max(small, 1)).Select(_ => Numbers(random, Places, 0, Places))];
+        var (fewRows, few) = bench.Input([.. fewKeys]);
+        int[] fewStarts = [.. Enumerable.Range(0, small).Select(_ => bench.Column())], fewMembers = [.. Enumerable.Range(0, small).Select(_ => bench.Column())];
         int[] starts = [.. Enumerable.Range(0, lists).Select(_ => bench.Column())], members = [.. Enumerable.Range(0, lists).Select(_ => bench.Column())];
         int[] results = [.. Enumerable.Range(0, scattered).Select(_ => bench.Column())];
         bench.Output(rows, [.. members, .. results]);
+        if (small > 0) bench.Output(fewRows, fewMembers);
         Array Scattered(int[] key)
         {
-            var there = new int[Size];
-            for (var i = 0; i < Size; i++) there[shuffled[i]] = key[i];
+            var there = new int[size];
+            for (var i = 0; i < size; i++) there[shuffled[i]] = key[i];
             return there;
         }
 
-        Array[] expected = [.. keys.Take(lists).Select(key => (Array)Enumerable.Range(0, Size).OrderBy(i => key[i]).ToArray()), .. keys.Take(scattered).Select(Scattered)];
+        // By counting, because to sort so many rows here would take longer than the test.
+        static Array InOrder(int[] key)
+        {
+            var next = new int[Places + 1];
+            foreach (var k in key) next[k + 1]++;
+            for (var k = 0; k < Places; k++) next[k + 1] += next[k];
+            var order = new int[key.Length];
+            for (var i = 0; i < key.Length; i++) order[next[key[i]]++] = i;
+            return order;
+        }
+
+        Array[] expected = [.. keys.Take(lists).Select(InOrder), .. keys.Take(scattered).Select(Scattered)];
+        Array[][] all = small > 0 ? [expected, [.. fewKeys.Select(InOrder)]] : [expected];
 
         // On cards of its own, because the room for what tiles say stays as large as any program before has needed it.
         Devices.WithOwn(library => bench.Check(
             [
+                .. fewMembers.Select((m, k) => new Gather(few[k], Schedule.RowNumber, fewRows, places, fewStarts[k], m, true)),
                 .. members.Select((m, k) => new Gather(table[k], Schedule.RowNumber, rows, places, starts[k], m, true)),
                 .. results.Select((r, k) => new Scatter(table[^1], table[k], rows, rows, r, null, true)),
             ],
-            [expected], devices: Devices.On(library).Where(d => d.Backend != Backend.Cpu), memory: 3L << 30, again: 4));
+            all, devices: Devices.On(library).Where(d => small > 0 ? d.Backend == Backend.Cuda : d.Backend != Backend.Cpu), memory: 3L << 30, again: 4));
     }
 
     /// <summary>Each round doubles how far the links lead. The last loop has nothing to do from the start.</summary>
