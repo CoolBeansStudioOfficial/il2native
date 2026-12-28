@@ -694,15 +694,22 @@ static class TreeLines
         _ => Say.Nothing(),
     };
 
+    /// <summary>Whether a row has what it adds itself from the start. Then its state before that is not known any more.</summary>
+    static bool BeginsWithOwn(Ref<TreeBody> t) => t.Tree.HasOwnFirst && !t.Tree.NeedsValue.Contains(0);
+
     /// <summary>The state of no children has no bits.</summary>
     static SaidLine FreeBegin(Ref<TreeBody> t, int i) => i switch
     {
         0 => StateAt(t, Here),
-        1 => Say.Put(CellsOf(t), Zero, 0),
+        1 => Say.Put(CellsOf(t), BeginsWithOwn(t) ? Found(t, OwnCodes, true) : Zero, 0),
         2 => ToComeAt(t, Here),
         3 => IsPacked(t) ? Say.Nothing() : Say.Put(CellsOf(t), Zero, 2),
+        >= OwnPart and < OwnPart + NextLines => BeginsWithOwn(t) ? Next(i - OwnPart, OwnPart, Here, Say.Number(t.Tree.IsFree ?? 0)) : Say.Nothing(),
+        >= OwnCodes and < OwnCodes + CodeLines => BeginsWithOwn(t) ? Find(t, i - OwnCodes, OwnCodes, OwnPart + NextLines - 1, true) : Say.Nothing(),
         _ => Say.Nothing(),
     };
+
+    const int OwnPart = 4, OwnCodes = OwnPart + NextLines;
 
     /// <summary>Whether a row of those that walk does not reach a root within so many steps.</summary>
     static SaidLine FreeDeep(Ref<TreeBody> t, int i) => i switch
@@ -760,9 +767,14 @@ static class TreeLines
     {
         var cells = CellsOf(t);
         const int At = 8, Turns = 9, Going = 11, Known = 12, Held = 16, Mine = 17, Up = 21, Seen = 25, Left = 32;
-        var bits = Found(t, ClimbCodes, true);
+        var isOwn = BeginsWithOwn(t);
+        var bits = isOwn ? Mine : Found(t, ClimbCodes, true);
         return i switch
         {
+            // What the row has itself, if it is not in the word that says how many are still to come.
+            0 => isOwn && !IsPacked(t) ? StateAt(t, Here) : Say.Nothing(),
+            1 => isOwn && !IsPacked(t) ? Say.See(cells, 0) : Say.Nothing(),
+            2 => isOwn ? OnlyState(t, IsPacked(t) ? 4 : 1) : Say.Nothing(),
             3 => ToComeAt(t, Here),
             4 => Say.See(cells, 3),
             5 => Say.And(4, Say.Number(HasAny(t))),
@@ -772,13 +784,13 @@ static class TreeLines
             Turns => Say.Vary(Zero),
             10 => Say.AreSame(Zero, Zero),
             Going => Say.Vary(10),
-            Known => Say.Vary(Zero),
+            Known => Say.Vary(isOwn ? 2 : Zero),
             13 => Say.Loop(),
             14 => Say.Look(Going),
             15 => Say.While(14),
             Held => Say.Look(At),
             Mine => Say.Look(Known),
-            > Mine and <= Mine + NextLines => Next(i - Mine - 1, Mine + 1, Held, Found(t, ClimbNumbers, false)),
+            > Mine and <= Mine + NextLines => isOwn ? Say.Nothing() : Next(i - Mine - 1, Mine + 1, Held, Found(t, ClimbNumbers, false)),
             Up => Say.Get(Link(t), Held),
             22 => Say.IsRow(Up),
             23 => Say.When(22),
@@ -809,6 +821,7 @@ static class TreeLines
             47 => Say.Set(Going, 22),
             48 => Say.End(),
             49 => Say.End(),
+            >= ClimbNumbers when isOwn => Say.Nothing(),
             >= ClimbNumbers and < ClimbNumbers + CodeLines => Find(t, i - ClimbNumbers, ClimbNumbers, Mine, false),
             >= ClimbCodes and < ClimbCodes + CodeLines => Find(t, i - ClimbCodes, ClimbCodes, Mine + NextLines, true),
             _ => Say.Nothing(),
@@ -819,7 +832,10 @@ static class TreeLines
     static SaidLine GiveRisen(Ref<TreeBody> t, int i)
     {
         // One number for both, so that what the row gets is worked out once.
-        const int Number = 2, Rest = 9, Ends = Rest + 10, Numbers = 40;
+        const int Number = 2, Rest = 9, Ends = Rest + 10 + NextLines, Numbers = 40;
+
+        // It is that before the row, or after it if rows begin with what they add.
+        var isOwn = BeginsWithOwn(t);
         return i switch
         {
             0 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeLeft)),
@@ -839,13 +855,14 @@ static class TreeLines
             Rest + 5 => Say.IsRow(Rest + 4),
             Rest + 6 => Say.GetOrNothing(Tree.Up(t.Tree.Number), Rest + 4),
             Rest + 7 => Say.If(Rest + 5, Rest + 6, Rest + 3),
-            Rest + 8 => Say.Set(Number, Rest + 7),
-            Rest + 9 => Say.End(),
+            < Rest + 8 + NextLines => isOwn ? Next(i - Rest - 8, Rest + 8, Here, Rest + 7) : Say.Nothing(),
+            Rest + 8 + NextLines => Say.Set(Number, isOwn ? Rest + 7 + NextLines : Rest + 7),
+            Rest + 9 + NextLines => Say.End(),
             Ends => Say.Look(Number),
             Ends + 1 => Say.StateOf(Ends, Start),
             Ends + 2 => PutValue(t, 0, Ends + 1),
-            Ends + 3 => Say.ValueUnder(Result, Here, Ends + 1),
-            Ends + 4 => PutValue(t, 1, Ends + 3),
+            Ends + 3 => isOwn ? Say.Nothing() : Say.ValueUnder(Result, Here, Ends + 1),
+            Ends + 4 => PutValue(t, 1, isOwn ? Ends + 1 : Ends + 3),
             _ => Say.Nothing(),
         };
     }
@@ -1568,7 +1585,7 @@ public static class TreeReading
 /// <summary>Writes the lines.</summary>
 [Stage(Reads = [
     typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(TreeBody), typeof(GoesOverRange), typeof(NeedsValue),
-    typeof(RowIs), typeof(IsFree), typeof(CanRise), typeof(CodeBits), typeof(StateCodes)])]
+    typeof(RowIs), typeof(IsFree), typeof(CanRise), typeof(CodeBits), typeof(HasOwnFirst), typeof(StateCodes)])]
 public static class TreeWriting
 {
     /// <summary>How many slots there are.</summary>

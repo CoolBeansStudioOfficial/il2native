@@ -319,7 +319,7 @@ sealed class PlanDivision
                         writtenBy.Add(nodes[i].Index, (plan, ListPieces(plan, nodes[i], write.Pieces).Index));
                         break;
                     case SolveSequence: inputs.Add(nodes[i].Index, input.Node[nodes[i]].First!.Index); break;
-                    case SolveUp up when Together.TryGetValue(up, out var known): input.ChildrenOf.Add(new(nodes[i], known.States, known.Start, input.Joined.AddRange([.. known.All.Select(s => new Joined(s))]))); break;
+                    case SolveUp up when Together.TryGetValue(up, out var known): input.ChildrenOf.Add(new(nodes[i], known.States, known.Start, input.Joined.AddRange([.. known.All.Select(s => new Joined(s))]), known.AddsOwn)); break;
                 }
         }
 

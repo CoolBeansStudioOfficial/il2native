@@ -56,7 +56,14 @@ namespace Canopy.Compiler.Rules;
 /// <param name="States">How many there are.</param>
 /// <param name="Start">The one that they begin with.</param>
 /// <param name="All">For each state all others, one after another.</param>
-[Table] public readonly partial record struct ChildrenOf(Ref<Node> Tree, int States, int Start, Range<Joined> All);
+/// <param name="AddsOwn">Whether what a row makes of a state is that together with what it makes of the start.</param>
+[Table] public readonly partial record struct ChildrenOf(Ref<Node> Tree, int States, int Start, Range<Joined> All, bool AddsOwn);
+
+/// <summary>
+/// That each row of a tree that is climbed can begin with what it adds itself. Then a climb only passes bits on, and looks at no column of the rows that it
+/// comes through.
+/// </summary>
+[Fact(Combine.Any)] public readonly partial record struct HasOwnFirst(Ref<Node> Tree);
 
 /// <summary>That the states of children may be put together in any order and grouping.</summary>
 [Fact(Combine.Only)] public readonly partial record struct IsFree(Ref<Node> Tree, int Start);
@@ -422,6 +429,8 @@ public static class Climbing
     [Rule] static Facts<CanRise> Rising(Table<ChildrenOf> all) => from one in all.Rows where IsAnyOrder(one) && OnlyRises(one) select new CanRise(one.Tree, one.States);
 
     [Rule] static Facts<CodeBits> Bits(Table<ChildrenOf> all) => from one in all.Rows where IsAnyOrder(one) && OnlyRises(one) select new CodeBits(one.Tree, BitsOf(one));
+
+    [Rule] static Facts<HasOwnFirst> OwnFirst(Table<ChildrenOf> all) => from one in all.Rows where one.AddsOwn && IsAnyOrder(one) && OnlyRises(one) select new HasOwnFirst(one.Tree);
 
     [Rule] static Facts<StateCodes> Codes(Table<ChildrenOf> all) => from one in all.Rows where IsAnyOrder(one) && OnlyRises(one) select new StateCodes(one.Tree, CodesOf(one));
 
