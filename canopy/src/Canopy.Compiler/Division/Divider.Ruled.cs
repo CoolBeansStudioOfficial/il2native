@@ -206,9 +206,9 @@ sealed partial class Divider
         var together = new List<(Action<KernelWriter> Store, IReadOnlyList<int> Writes)>();
         KernelWriter? joined = null;
 
-        // The only parts of facts whose values are each put at the place of its row.
+        // The facts of one rule whose values are each put at the place of its row.
         var scattered = divided.Finished.Where(f => f.Key.Partition == partition).SelectMany(f => f)
-            .Where(f => f.How is { Way: FinishingWay.Scattered, Parts: 1 }).Select(f => Completing.PartOf(f.How.Fact, 0)).ToHashSet();
+            .Where(f => f.How is { Way: FinishingWay.Scattered, Parts: 1 }).Select(f => f.Fact.Name).ToHashSet();
 
         // The columns that rows are sorted by as they are: which bits are turned around in each, and which half of it is meant.
         var asTheyAre = new Dictionary<Label, (int Turn, int Half)>();
@@ -343,8 +343,8 @@ sealed partial class Divider
         }
 
         bool IsPutInPlace(Label name) =>
-            divided.StandingFor(partition, name).ToList() is { Count: > 0 } all && all.TrueForAll(one => one.As == Parameter.PartColumn && scattered.Contains(one.Of))
-            && !step.Arguments.SelectMany(a => a).Any(a => a.Value.Is == Giving.Column && a.Value.Label == name);
+            step.Made.Any(m => m.First.As == name.As && m.First.Of == name.Of && divided.Parts[m.Output.Index] is Emit emit && scattered.Contains(emit.Fact))
+            && !divided.StandingFor(partition, name).Any() && !step.Arguments.SelectMany(a => a).Any(a => a.Value.Is == Giving.Column && a.Value.Label == name);
 
         // Whether a command and the next one, with those that are put together already, can be one.
         bool GoesWith(Command command, int part, (Command Command, int Part) next)

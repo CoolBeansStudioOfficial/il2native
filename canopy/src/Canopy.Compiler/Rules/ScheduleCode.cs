@@ -238,7 +238,7 @@ public static class ScheduleCode
 
     // As C#.
 
-    static Write Number(int number) => number < 0 ? Write.Text("-") + Texts.Decimal(-number) : Texts.Decimal(number);
+    static Write Number(int number) => number == int.MinValue ? Write.Text("int.MinValue") : number < 0 ? Write.Text("-") + Texts.Decimal(-number) : Texts.Decimal(number);
 
     internal static Write Code(Ref<SchedulePiece> piece) =>
         piece.Table is { } table ? OfTable(piece, table)
