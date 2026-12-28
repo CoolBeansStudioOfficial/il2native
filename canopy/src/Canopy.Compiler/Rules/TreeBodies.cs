@@ -28,8 +28,11 @@ static class TreeLines
     /// </summary>
     const int Furthest = 4096;
 
-    /// <summary>How many rows of its way a thread remembers. A longer way is done in parts.</summary>
-    const int Remembered = 64;
+    /// <summary>
+    /// How many rows of its way a thread remembers. A longer way is done in parts. WebGPU makes what a thread declares zero, which for so many took more than
+    /// the climb itself: most ways are short. So there the last few rows of a way have a list of their own, and the long one is only made for what is above them.
+    /// </summary>
+    const int Remembered = 64, RememberedOfFew = 8;
 
     /// <summary>How many rows a thread goes on with at once when it climbs from the leaves.</summary>
     const int Turn = 64;
@@ -409,27 +412,48 @@ static class TreeLines
     /// </summary>
     static SaidLine Fill(Ref<TreeBody> t, int i, int at, int row, int length, int above, Label known)
     {
+        const int Few = PartOfFill + 2;
+        if (t.In.Target != Target.WebGpu) return i < Few ? Say.Nothing() : FillPart(t, i - Few, at + Few, row, length, above, known, Remembered, 0);
+        return i switch
+        {
+            < PartOfFill => FillPart(t, i, at, row, length, above, known, Remembered, RememberedOfFew),
+            PartOfFill => Say.Look(at + LeftOfFill),
+            PartOfFill + 1 => Say.Look(at + 1),
+            _ => FillPart(t, i - Few, at + Few, row, at + PartOfFill, -1 - (at + PartOfFill + 1), known, RememberedOfFew, 0),
+        };
+    }
+
+    const int PartOfFill = 46, LeftOfFill = 2, FillLines = 2 * PartOfFill + 2, StateOfFill = PartOfFill + 3;
+
+    /// <summary>What a body with that has at most, which is more than what one that climbs from the leaves has.</summary>
+    const int FilledLines = 40 + FillLines;
+
+    /// <param name="above">The row above the way, or if it is negative, -1 less the line that has the number of its state.</param>
+    /// <param name="most">How many rows are remembered at once.</param>
+    /// <param name="until">Ends once so many rows or fewer are left.</param>
+    static SaidLine FillPart(Ref<TreeBody> t, int i, int at, int row, int length, int above, Label known, int most, int until)
+    {
         var state = at + 1;
-        var path = at + 2;
-        var left = at + 3;
-        var last = at + 5;
+        var left = at + LeftOfFill;
+        var last = at + 4;
+        var path = at + 7;
         var first = at + 9;
         var to = at + 10;
         var passed = at + 11;
         var below = at + 29;
         return i switch
         {
-            0 => Say.See(known, above),
-            1 => Say.Vary(at),
-            2 => Say.Room(Remembered),
-            3 => Say.Vary(length),
-            4 => Say.Loop(),
+            0 => above < 0 ? Say.Nothing() : Say.See(known, above),
+            1 => Say.Vary(above < 0 ? -1 - above : at),
+            2 => Say.Vary(length),
+            3 => Say.Loop(),
 
             // The rows are counted from the lower end. This turn has those from after the first up to the last.
-            5 => Say.Look(left),
-            6 => Say.Less(Zero, last),
-            7 => Say.While(at + 6),
-            8 => Say.Subtract(last, Say.Number(Remembered)),
+            4 => Say.Look(left),
+            5 => Say.Less(Say.Number(until), last),
+            6 => Say.While(at + 5),
+            7 => Say.Room(most),
+            8 => Say.Subtract(last, Say.Number(most)),
             9 => Say.Op(BinaryKind.Max, at + 8, Zero),
             10 => Say.Vary(row),
             11 => Say.Vary(Zero),
@@ -467,8 +491,6 @@ static class TreeLines
             _ => Say.End(),
         };
     }
-
-    const int FillLines = 46;
 
     static SaidLine DownWays(Ref<TreeBody> t, int i) =>
         i < WayLines ? Way(t, i, Tree.Down(t.Tree.Number)) : i < WayLines + FillLines ? Fill(t, i - WayLines, WayLines, WayRow, WayLength, WayAbove, Tree.Down(t.Tree.Number)) : Say.Nothing();
@@ -512,7 +534,7 @@ static class TreeLines
             25 => Say.And(at + 22, at + 24),
             26 => Say.Require(at + 25),
             < OwnFrom => Fill(t, i - FillFrom, at + FillFrom, Here, at + 23, at + 21, known),
-            OwnFrom => Say.Look(at + FillFrom + 1),
+            OwnFrom => Say.Look(at + FillFrom + StateOfFill),
             < OwnFrom + 1 + NextLines => Next(i - OwnFrom - 1, own + 1, Here, own),
             OwnFrom + 1 + NextLines => Say.Put(known, own + NextLines, Here),
             _ => Say.Nothing(),
@@ -1475,7 +1497,7 @@ static class TreeLines
             Tree.WaitMaps => 2 + 5 * states,
             Tree.WaitNextMaps => KnowsLines + 4 + states * (NodeLines + 10),
             Tree.Once => Parts * PartLines,
-            Tree.FreeClimb => ClimbLines,
+            Tree.FreeClimb or Tree.DownRows or Tree.DownWays => FilledLines,
             _ => 80,
         };
 
