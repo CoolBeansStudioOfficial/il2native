@@ -177,7 +177,31 @@ sealed class Machine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     static unsafe byte LookedUp(byte* next, byte* values, byte* read, byte* write, int from, int to, nint state)
     {
-        for (var i = from; i < to; i++)
+        var i = from;
+        for (; i + 8 <= to; i += 8)
+        {
+            // Eight are read and written at once. One at a time, 20 M rows took 110 ms in some runs on a Core Ultra 9 285H and 16 in others, with no other difference than where the arrays were.
+            var given = Unsafe.ReadUnaligned<ulong>(read + i);
+            ulong made = values[state];
+            state = next[Most * (nint)(byte)given + state];
+            made |= (ulong)values[state] << 8;
+            state = next[Most * (nint)(byte)(given >> 8) + state];
+            made |= (ulong)values[state] << 16;
+            state = next[Most * (nint)(byte)(given >> 16) + state];
+            made |= (ulong)values[state] << 24;
+            state = next[Most * (nint)(byte)(given >> 24) + state];
+            made |= (ulong)values[state] << 32;
+            state = next[Most * (nint)(byte)(given >> 32) + state];
+            made |= (ulong)values[state] << 40;
+            state = next[Most * (nint)(byte)(given >> 40) + state];
+            made |= (ulong)values[state] << 48;
+            state = next[Most * (nint)(byte)(given >> 48) + state];
+            made |= (ulong)values[state] << 56;
+            state = next[Most * (nint)(given >> 56) + state];
+            Unsafe.WriteUnaligned(write + i, made);
+        }
+
+        for (; i < to; i++)
         {
             write[i] = values[state];
             state = next[Most * read[i] + state];
@@ -198,15 +222,16 @@ sealed class Machine
         if (Sse2.IsSupported)
             for (; i + 8 <= to; i += 8)
             {
+                var given = Unsafe.ReadUnaligned<ulong>(read + i);
                 var a0 = at;
-                var a1 = table.After(read[i], a0);
-                var a2 = table.After(read[i + 1], a1);
-                var a3 = table.After(read[i + 2], a2);
-                var a4 = table.After(read[i + 3], a3);
-                var a5 = table.After(read[i + 4], a4);
-                var a6 = table.After(read[i + 5], a5);
-                var a7 = table.After(read[i + 6], a6);
-                at = table.After(read[i + 7], a7);
+                var a1 = table.After((byte)given, a0);
+                var a2 = table.After((byte)(given >> 8), a1);
+                var a3 = table.After((byte)(given >> 16), a2);
+                var a4 = table.After((byte)(given >> 24), a3);
+                var a5 = table.After((byte)(given >> 32), a4);
+                var a6 = table.After((byte)(given >> 40), a5);
+                var a7 = table.After((byte)(given >> 48), a6);
+                at = table.After((byte)(given >> 56), a7);
                 var low = Sse2.UnpackLow(Sse2.UnpackLow(a0, a1).AsUInt16(), Sse2.UnpackLow(a2, a3).AsUInt16()).AsUInt32();
                 var high = Sse2.UnpackLow(Sse2.UnpackLow(a4, a5).AsUInt16(), Sse2.UnpackLow(a6, a7).AsUInt16()).AsUInt32();
                 Unsafe.WriteUnaligned(write + i, values.After(0, Sse2.UnpackLow(low, high).AsByte()).AsUInt64().ToScalar());
