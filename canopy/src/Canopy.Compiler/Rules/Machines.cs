@@ -20,8 +20,8 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct IsNamedValue(Ref<Node> Variable);
 
 /// <summary>
-/// That a state cannot be found by classes of rows: it, or what says its next value, is not one of those that a table takes, or what depends on
-/// the state needs something of a row that is not a bool.
+/// That a state cannot be found by classes of rows: it, or what says its next value, is not one of those that a table takes, or it needs something
+/// of a row that no bools say.
 /// </summary>
 [Fact(Combine.Any)] public readonly partial record struct Refused(Ref<Node> State);
 
@@ -45,6 +45,15 @@ namespace Canopy.Compiler.Rules;
 
 /// <summary>That a value depends on the state before the row.</summary>
 [Fact(Combine.Union)] public readonly partial record struct Moves(Ref<Node> State, Ref<Node> Node);
+
+/// <summary>That what a value is made of is known: a name, or a parameter that a call gives something.</summary>
+[Fact(Combine.Union)] public readonly partial record struct Explained(Ref<Node> State, Ref<Node> Variable);
+
+/// <summary>That something is looked into for what it asks of a row: it depends on the state, or is of a kind that has no bit of its own.</summary>
+[Fact(Combine.Any)] public readonly partial record struct LooksInto(Ref<Node> State, Ref<Node> Node);
+
+/// <summary>That something asks what a state is after a row: said of the solution.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsReadAfter(Ref<Node> Solved);
 
 /// <summary>That a value is a bool.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsTruth(Ref<Node> Node);
@@ -104,7 +113,7 @@ static class Machines
 }
 
 /// <summary>Follows the next value of a state into the functions that it calls, and finds what of it depends on the state.</summary>
-[Stage(Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(SolutionStates)], Rules = [typeof(StepFollowing)])]
+[Stage(Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Typed), typeof(SolutionStates)], Rules = [typeof(StepFollowing)])]
 public static class StepFinding
 {
     static bool IsStatement(NodeKind kind) => kind is NodeKind.Assign or NodeKind.If or NodeKind.Loop or NodeKind.Break or NodeKind.Continue;
@@ -130,6 +139,10 @@ public static class StepFinding
         from other in function.Nodes.Rows
         where other.Kind == NodeKind.Return && other != one
         select new NotSimple(function);
+
+    [Rule]
+    static Facts<IsTruth> Truths(Table<Node> nodes) =>
+        from node in nodes.Rows from type in node.Type where type.Form == TypeForm.Primitive && type.Primitive == Primitive.Bool select new IsTruth(node);
 }
 
 [Repeat(BoundedBy = "how deep expressions and calls are")]
@@ -190,6 +203,8 @@ static class StepFollowing
     [Rule]
     static Facts<Moves> Itself(Table<InStep> all) => from one in all where one.Node.Kind == NodeKind.Local && one.Node == one.State.First select new Moves(one.State, one.Node);
 
+    [Rule] static Facts<Explained> Known(Table<MadeOf> all) => from one in all where one.Node.Kind == NodeKind.Local select new Explained(one.State, one.Node);
+
     // A call moves with what it is given, whether or not the function reads it.
     [Rule]
     static Facts<Moves> ByArgument(Table<Moves> all, Table<Inside> arguments, Table<InStep> steps) =>
@@ -206,35 +221,59 @@ static class StepFollowing
         select new Moves(one.State, of.Node);
 }
 
+/// <summary>Looks into the next value of a state from the whole on, down to the bools that depend on the row alone.</summary>
+[Repeat(BoundedBy = "how deep expressions and calls are")]
+static class Looking
+{
+    static bool IsCut(Ref<Node> state, Ref<Node> node) => node.IsTruth && !state.Moves.Contains(node);
+
+    [Rule]
+    static Facts<LooksInto> Whole(Table<SolutionStates> all, Table<Inside> parts, Table<Inside> nexts) =>
+        from one in all.Rows
+        where one.Count == 1
+        join part in parts.Rows on one.Solution equals part.Of
+        where part.Part.Kind == NodeKind.CarriedState && part.Part.Operator == 0
+        join next in nexts.Rows on new { Of = part.Part, Role = 3 } equals new { next.Of, next.Role }
+        where next.Part.Kind != NodeKind.Const && !IsCut(part.Part, next.Part)
+        select new LooksInto(part.Part, next.Part);
+
+    [Rule]
+    static Facts<LooksInto> Further(Table<LooksInto> all, Table<MadeOf> made) =>
+        from one in all
+        join of in made on new { one.State, one.Node } equals new { of.State, of.Node }
+        where of.Part.Kind != NodeKind.Const && !IsCut(one.State, of.Part)
+        select new LooksInto(one.State, of.Part);
+
+    [Rule]
+    static Facts<Cut> Found(Table<LooksInto> all, Table<MadeOf> made) =>
+        from one in all
+        join of in made on new { one.State, one.Node } equals new { of.State, of.Node }
+        where of.Part.Kind != NodeKind.Const && IsCut(one.State, of.Part)
+        select new Cut(one.State, of.Part);
+}
+
 /// <summary>Finds the classes of rows that the next value of a state can tell apart.</summary>
-[Stage(Reads = [typeof(Node), typeof(SolutionStates), typeof(Inside), typeof(InStep), typeof(MadeOf), typeof(Moves), typeof(NotSimple), typeof(PassedTo), typeof(Owner), typeof(Typed)])]
+[Stage(
+    Reads = [
+        typeof(Node), typeof(SolutionStates), typeof(Inside), typeof(InStep), typeof(MadeOf), typeof(Moves), typeof(Explained), typeof(IsTruth), typeof(NotSimple), typeof(PassedTo), typeof(Owner), typeof(Typed)],
+    Rules = [typeof(Looking)])]
 public static class Cutting
 {
     static bool IsPlain(NodeKind kind) =>
         kind is NodeKind.Local or NodeKind.Const or NodeKind.Unary or NodeKind.Binary or NodeKind.Convert or NodeKind.Choose or NodeKind.HasValue
             or NodeKind.ValueOf or NodeKind.Some or NodeKind.None or NodeKind.Call or NodeKind.Items or NodeKind.Append or NodeKind.Absent;
 
-    [Rule]
-    static Facts<IsTruth> Truths(Table<Node> nodes) =>
-        from node in nodes.Rows from type in node.Type where type.Form == TypeForm.Primitive && type.Primitive == Primitive.Bool select new IsTruth(node);
+    [Rule] static Facts<Refused> Other(Table<LooksInto> all) => from one in all where !IsPlain(one.Node.Kind) select new Refused(one.State);
 
+    /// <summary>A number of the row itself, which no bool says.</summary>
     [Rule]
-    static Facts<Cut> Found(Table<MadeOf> all) =>
+    static Facts<Refused> Unseen(Table<LooksInto> all) =>
         from one in all
-        where one.State.Moves.Contains(one.Node) && !one.State.Moves.Contains(one.Part) && one.Part.Kind != NodeKind.Const && one.Part.IsTruth
-        select new Cut(one.State, one.Part);
-
-    [Rule]
-    static Facts<Refused> Unseen(Table<MadeOf> all) =>
-        from one in all
-        where one.State.Moves.Contains(one.Node) && !one.State.Moves.Contains(one.Part) && one.Part.Kind != NodeKind.Const && !one.Part.IsTruth
+        where one.Node.Kind == NodeKind.Local && one.Node != one.State.First && !one.State.Explained.Contains(one.Node)
         select new Refused(one.State);
 
     [Rule]
-    static Facts<Refused> Other(Table<Moves> all) => from one in all where !IsPlain(one.Node.Kind) select new Refused(one.State);
-
-    [Rule]
-    static Facts<Refused> Calls(Table<Moves> all, Table<Owner> owners) =>
+    static Facts<Refused> Calls(Table<LooksInto> all, Table<Owner> owners) =>
         from one in all
         where one.Node.Kind == NodeKind.Call
         join function in owners.Rows on new { one.Node.Name, one.Node.Owner.In, Kind = OwnerKind.Function } equals new { function.Name, function.In, function.Kind }
@@ -342,6 +381,15 @@ public static class MachineTabling
         join column in columns.Rows on new { Table = table, one.Column, Leaf = 0 } equals new { column.Table, column.Column, column.Leaf }
         where column.As == Stored.Small
         select new TabledBy(one.State.Owner.Root, table, one.Column);
+
+    [Rule]
+    static Facts<IsReadAfter> Afterwards(Table<Inside> states, Table<Inside> uses) =>
+        from state in states.Rows
+        where state.Part.Kind == NodeKind.CarriedState
+        from after in state.Part.Second
+        join use in uses.Rows on after equals use.Part
+        where use.Of != state.Part
+        select new IsReadAfter(state.Of);
 
     [Rule] static Facts<IsTabledByColumn> ByColumn(Table<TabledBy> all) => from one in all select new IsTabledByColumn(one.Solved);
 

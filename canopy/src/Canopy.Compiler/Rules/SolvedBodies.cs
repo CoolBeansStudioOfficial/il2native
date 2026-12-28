@@ -108,7 +108,7 @@ static class SolvedMarks
     // For something that is carried: the variable that has it on the CPU, what it is before a row and what it becomes, both as a value, and what
     // it starts with. For states on cards there are numbers: of the state before the row, of that which it starts with and of the next, each also
     // multiplied, and whether a range begins at the row.
-    public const int Variable = 0, Before = 1, After = 2, Starts = 3, Amount = 4, Digit = 5, StartDigit = 6, ScaledStart = 7, NextDigit = 8, ScaledNext = 9, Quotient = 10, Begins = 11, HasBegun = 12;
+    public const int Variable = 0, Before = 1, After = 2, Starts = 3, Amount = 4, Digit = 5, StartDigit = 6, ScaledStart = 7, NextDigit = 8, ScaledNext = 9, Quotient = 10, Begins = 11, HasBegun = 12, FoundAfter = 13;
 
     // For a result: whether there is one, as a condition, as a number and as a reference, and the row that it goes to.
     public const int Holds = 0, IsOne = 1, Reference = 2, To = 3;
@@ -138,7 +138,7 @@ static class SolvedMarks
 [Stage(Reads = [
     typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(RowPart), typeof(AlongBody), typeof(FoldBody),
     typeof(FoldCommand), typeof(Folding), typeof(GoingAlong), typeof(HeldFor), typeof(DigitOf), typeof(StatesBefore), typeof(OnwardBefore), typeof(TotalsBefore), typeof(StatesCarried), typeof(StatesOnward), typeof(TotalsOf),
-    typeof(RowOfAll), typeof(UsesOwner), typeof(IsTabled)])]
+    typeof(RowOfAll), typeof(UsesOwner), typeof(IsTabled), typeof(IsReadAfter)])]
 public static class CarryTelling
 {
     static bool IsOver(Ref<Node> solved) => solved.First is { } rows && rows.Kind == NodeKind.Expand;
@@ -470,7 +470,7 @@ public static class ClassTelling
 [Stage(Reads = [
     typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(RowPart), typeof(AlongBody), typeof(FoldBody),
     typeof(FoldCommand), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(CountedBefore), typeof(GoingAlong), typeof(ResultAlong), typeof(AlongStep), typeof(QuickIn),
-    typeof(StatesOnward), typeof(OnwardBefore), typeof(TotalsBefore), typeof(TotalsOf), typeof(RowOfAll), typeof(IsTabled)])]
+    typeof(StatesOnward), typeof(OnwardBefore), typeof(TotalsBefore), typeof(TotalsOf), typeof(RowOfAll), typeof(IsTabled), typeof(IsReadAfter)])]
 public static class ResultTelling
 {
     static int PartOf(Ref<AlongStep> step) => 2 * SolvedMarks.Steps + step.Place;
@@ -488,30 +488,32 @@ public static class ResultTelling
         select new Binding(
             one.Of.In, one.Body, new Moment(1, PartOf(step), 0), variable, BoundAs.Marked, null, SolvedMarks.Of(step.Node, SolvedMarks.After), new Label(Parameter.RowNumber, 0, 0));
 
-    // A state that a table finds is in a column, which was filled before the rows are gone over. What it is after a row is what the rule says, if
-    // anything asks.
+    // A state that a table finds is in a column, which was filled before the rows are gone over, and so is what it is after each row, if anything
+    // asks.
 
     [Rule]
     static Facts<Reckoning> FromTable(Table<AlongBody> all, Table<Inside> parts) =>
         from one in all.Rows
         where !one.IsMeasure
+        from slot in one.Of.In.Slots.Part(0, one.Of.Solved.IsReadAfter ? 2 : 1).Rows
         join part in parts.Rows on one.Of.Solved equals part.Of
         where part.Part.Kind == NodeKind.CarriedState && part.Part.IsTabled
         from variable in part.Part.First
         from type in variable.Type
         select new Reckoning(
-            one.Of.In, one.Body, SolvedMarks.Of(part.Part, SolvedMarks.Before), type.Form == TypeForm.Primitive && type.Primitive == Primitive.Bool ? Reckoned.Flag : Reckoned.Stored, 0,
-            new Label(Parameter.AlongBefore, one.Of.At.At, 0), SolvedMarks.Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+            one.Of.In, one.Body, SolvedMarks.Of(part.Part, slot.Number == 0 ? SolvedMarks.Before : SolvedMarks.FoundAfter),
+            type.Form == TypeForm.Primitive && type.Primitive == Primitive.Bool ? Reckoned.Flag : Reckoned.Stored, 0,
+            new Label(slot.Number == 0 ? Parameter.AlongBefore : Parameter.AlongAfter, one.Of.At.At, 0), SolvedMarks.Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
 
     [Rule]
-    static Facts<Binding> StaysSoTabled(Table<AlongBody> all, Table<AlongStep> steps, Table<Inside> parts) =>
+    static Facts<Binding> StaysSoTabled(Table<AlongBody> all, Table<AlongStep> steps) =>
         from one in all.Rows
         where !one.IsMeasure
         join step in steps.Rows on one.Of.Solved equals step.Solved
-        where step.Node.Kind == NodeKind.CarriedState && step.Node.IsTabled
-        join next in parts.Rows on new { Of = step.Node, Role = 3 } equals new { next.Of, next.Role }
+        where step.Node.Kind == NodeKind.CarriedState && step.Node.IsTabled && one.Of.Solved.IsReadAfter
         from variable in step.Node.Second
-        select new Binding(one.Of.In, one.Body, new Moment(1, PartOf(step), 0), variable, BoundAs.Value, next.Part, Marks.Kernel(), new Label(Parameter.RowNumber, 0, 0));
+        select new Binding(
+            one.Of.In, one.Body, new Moment(1, PartOf(step), 0), variable, BoundAs.Marked, null, SolvedMarks.Of(step.Node, SolvedMarks.FoundAfter), new Label(Parameter.RowNumber, 0, 0));
 
     [Rule]
     static Facts<Reckoning> Totals(Table<AlongBody> all, Table<AlongStep> steps) =>

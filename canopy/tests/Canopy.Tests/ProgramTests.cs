@@ -224,6 +224,59 @@ public class ProgramTests
     }
 
     /// <summary>
+    /// A text of whole characters is read by a table as well: what the next state asks of a row are a few bools, also where a part of it that
+    /// chooses a state asks nothing but the row. What the state is before a row and after it are both read.
+    /// </summary>
+    [Fact]
+    public void Machines_that_read_characters_agree()
+    {
+        const string source = """
+            using Canopy;
+            public enum At : byte { RowStart, FieldStart, Unquoted, Quoted, QuoteSeen, Returned }
+            [Table] public readonly partial record struct Letter(ushort C);
+            [Fact(Combine.Any)] public readonly partial record struct RowEnd(Ref<Letter> At);
+            [Fact(Combine.Only)] public readonly partial record struct Then(Ref<Letter> At, At Is);
+            static class Rules
+            {
+                static bool IsLetter(ushort c) => c >= 'a' && c <= 'z';
+
+                static At Outside(ushort c) => c == ',' ? At.FieldStart : c == '\n' ? At.RowStart : c == '\r' ? At.Returned : At.Unquoted;
+
+                static At Next(ushort c, At s) =>
+                    s == At.Quoted ? (c == '"' ? At.QuoteSeen : At.Quoted)
+                    : c == '"' ? (s == At.Unquoted ? At.Unquoted : At.Quoted)
+                    : IsLetter(c) ? At.Unquoted : Outside(c);
+
+                [Rule] static Facts<RowEnd> Ends(Table<Letter> all) => from s in all.SolveSequence(At.RowStart, (Letter l, At was) => Next(l.C, was)) where s.Row.C == '\n' && s.Before != At.Quoted select new RowEnd(s.Row);
+                [Rule] static Facts<Then> All(Table<Letter> all) => from s in all.SolveSequence(At.RowStart, (Letter l, At was) => Next(l.C, was)) select new Then(s.Row, s.After);
+            }
+            [Stage(Reads = [typeof(Letter)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(Letter)], Stages = [typeof(S)], Outputs = [typeof(RowEnd), typeof(Then)])] public static partial class Text;
+            public static class Host
+            {
+                public static object Fill(int rows, int quotes)
+                {
+                    var (input, random) = (new Text.Input(), new System.Random(rows + quotes));
+                    for (var i = 0; i < rows; i++) input.Letter.Add(new((ushort)(random.Next(100) < quotes ? '"' : ",\n\rab7\u4e2d"[random.Next(7)])));
+                    return input;
+                }
+            }
+            """;
+        var along = Build.Compile(source).Compilation.SyntaxTrees.SelectMany(t => t.ToString().Split('\n')).Where(l => l.Contains("Parallel.Along(")).ToList();
+        Assert.NotEmpty(along);
+        Assert.All(along, line => Assert.DoesNotContain(", -1, -1, -1, -1) {", line));
+        var program = Build.Load(source);
+        var type = program.GetType("Text")!;
+        foreach (var (rows, quotes) in (ValueTuple<int, int>[])[(0, 10), (1, 0), (2, 100), (50, 20), (3000, 10), (70_001, 0), (200_000, 1), (100_001, 60)])
+        {
+            var input = program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [rows, quotes])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in Devices.For(rows).Append(Device.Cores).Append(new CpuDevice(new(16, 4096))))
+                Agreement.SameSolved(type, input, expected, device, $"{rows} rows, {quotes} quotes, {device.Name}");
+        }
+    }
+
+    /// <summary>
     /// A machine of more than 16 states is found by a table too, by more shuffles a row. Here the states are turned round by one letter and
     /// halved by another, so that they stay apart over some stretches and meet over others.
     /// </summary>
@@ -262,7 +315,7 @@ public class ProgramTests
             """;
         var generated = Build.Compile(source).Compilation.SyntaxTrees.SelectMany(t => t.ToString().Split('\n')).Where(l => l.Contains("Parallel.Along(")).ToList();
         Assert.NotEmpty(generated);
-        Assert.All(generated, line => Assert.DoesNotContain(", -1, -1)", line));
+        Assert.All(generated, line => Assert.DoesNotContain(", -1, -1, -1, -1)", line));
         var program = Build.Load(source);
         var type = program.GetType("P")!;
         foreach (var (rows, halves) in (ValueTuple<int, int>[])[(0, 0), (1, 0), (9, 0), (10_000, 0), (70_001, 1), (300_000, 100)])
@@ -320,8 +373,8 @@ public class ProgramTests
         // The step sees a row through what two comparisons say, so a table finds the state, for classes of rows that a kernel writes.
         var along = Build.Compile(source).Compilation.SyntaxTrees.SelectMany(t => t.ToString().Split('\n')).Single(l => l.Contains("Parallel.Along("));
         // With a running total beside them a table does not take the states, which is what keeps that way of dividing tested.
-        if (isMeeting) Assert.Contains(", -1) {", along);
-        else Assert.DoesNotContain(", -1) {", along);
+        if (isMeeting) Assert.Contains(", -1, -1, -1, -1) {", along);
+        else Assert.DoesNotContain(", -1, -1, -1, -1) {", along);
         var program = Build.Load(source);
         var type = program.GetType("P")!;
         foreach (var rows in (int[])[1000, 70_000, 300_001])

@@ -92,7 +92,7 @@ sealed class Machine
     /// <param name="start">The state at the first row, or -1 if that is not known.</param>
     /// <param name="ends">For each state that there can be at the first row, what it has become at the end.</param>
     /// <returns>The first row that was written, or <paramref name="to"/>.</returns>
-    public int Run(byte[] bytes, byte[] before, int from, int to, int start, byte[] ends)
+    public int Run(byte[] bytes, byte[] before, byte[]? after, int from, int to, int start, byte[] ends)
     {
         // The identity: each place says what the state of its number becomes.
         for (var i = 0; i < Most; i++) ends[i] = (byte)(start >= 0 ? start : i < states ? i : 0);
@@ -101,7 +101,7 @@ sealed class Machine
         {
             var end = Math.Min(begin + Block, to);
             if (written == to && IsOne(ends)) written = begin;
-            if (written < to) Array.Fill(ends, Write(bytes, before, begin, end, ends[0]));
+            if (written < to) Array.Fill(ends, Write(bytes, before, after, begin, end, ends[0]));
             else Follow(bytes, begin, end, ends);
         }
 
@@ -111,9 +111,25 @@ sealed class Machine
     /// <summary>Whether all states have become the same.</summary>
     bool IsOne(byte[] at) => !at.AsSpan(1, states - 1).ContainsAnyExcept(at[0]);
 
-    /// <summary>Writes the state before each row, given the one before the first of them, and gives the one after the last.</summary>
+    /// <summary>Writes the state before each row and, if there is room for it, after each, given the one before the first of them. Gives the one after the last.</summary>
+    public byte Write(byte[] bytes, byte[] before, byte[]? after, int from, int to, byte state)
+    {
+        for (var begin = from; begin < to; begin += Block)
+        {
+            var end = Math.Min(begin + Block, to);
+            state = Write(bytes, before, begin, end, state);
+            if (after is null) continue;
+
+            // What it is after a row is what it is before the next.
+            before.AsSpan(begin + 1, end - begin - 1).CopyTo(after.AsSpan(begin));
+            after[end - 1] = Values[state];
+        }
+
+        return state;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public unsafe byte Write(byte[] bytes, byte[] before, int from, int to, byte state)
+    unsafe byte Write(byte[] bytes, byte[] before, int from, int to, byte state)
     {
         var i = from;
         if (one is null)

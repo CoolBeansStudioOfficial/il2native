@@ -41,7 +41,7 @@ public enum Parameter
     GatherKey = 32 * (int)CommandKind.Gather, GatherValue, GatherRows, GatherPlaces, GatherStart, GatherMembers, GatherInOrder,
     FoldKernel = 32 * (int)CommandKind.Fold, FoldRows, FoldReads, FoldCounts, FoldGroupRows, FoldMapWords, FoldStartWords, FoldResults,
     ProduceKernel = 32 * (int)CommandKind.Produce, ProduceRows, ProduceReads, ProduceCounts, ProduceMade, ProduceWrites, ProduceChanges, ProduceIsSet, ProduceInto, ProduceWords, ProduceFolds,
-    AlongKernel = 32 * (int)CommandKind.Along, AlongMeasure, AlongRows, AlongReads, AlongCounts, AlongStates, AlongTotals, AlongResults, AlongChanges, AlongClass, AlongBefore, AlongClassify,
+    AlongKernel = 32 * (int)CommandKind.Along, AlongMeasure, AlongRows, AlongReads, AlongCounts, AlongStates, AlongTotals, AlongResults, AlongChanges, AlongClass, AlongBefore, AlongClassify, AlongAfter,
     ClimbKernel = 32 * (int)CommandKind.Climb, ClimbRows, ClimbReads, ClimbCounts, ClimbLink, ClimbDone, ClimbWrites, ClimbLoops,
     AscendKernel = 32 * (int)CommandKind.Ascend, AscendRows, AscendReads, AscendCounts, AscendLink, AscendStart, AscendMembers, AscendWaits, AscendWrites, AscendLoops,
     RiseKernel = 32 * (int)CommandKind.Rise, RiseRows, RiseReads, RiseCounts, RiseLink, RiseWords, RiseStart, RiseWrites, RiseLoops,

@@ -59,7 +59,7 @@ public enum Landing
 [Stage(
     Reads = [
         typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(TableColumn),
-        typeof(FactIn), typeof(CoveredBy), typeof(Slot), typeof(IsTabled), typeof(TabledBy), typeof(ClassedBy), typeof(Chosen)])]
+        typeof(FactIn), typeof(CoveredBy), typeof(Slot), typeof(IsTabled), typeof(TabledBy), typeof(ClassedBy), typeof(IsReadAfter), typeof(Chosen)])]
 public static class Carrying
 {
     [Rule]
@@ -232,11 +232,18 @@ public static class Carrying
         where one.Solved.IsTabled
         select new Argument(one.In, one.At, Parameter.AlongBefore, 0, 0, 0, Hand.NewColumn(Stored.Text), null);
 
+    /// <summary>What the state is after each row has a column too if anything asks.</summary>
+    [Rule]
+    static Facts<Argument> AfterOfTable(Table<GoingAlong> all) =>
+        from one in all.Rows
+        where one.Solved.IsTabled
+        select new Argument(one.In, one.At, Parameter.AlongAfter, 0, 0, 0, one.Solved.IsReadAfter ? Hand.NewColumn(Stored.Text) : Hand.Number(-1), null);
+
     [Rule]
     static Facts<Argument> NoTable(Table<GoingAlong> all) =>
         from one in all.Rows
         where !one.Solved.IsTabled
-        from slot in one.In.Slots.Part(0, 3).Rows
+        from slot in one.In.Slots.Part(0, 4).Rows
         select new Argument(one.In, one.At, Parameter.AlongClass + slot.Number, 0, 0, 0, Hand.Number(-1), null);
 
     /// <summary>The rows of the table that a solution goes through.</summary>

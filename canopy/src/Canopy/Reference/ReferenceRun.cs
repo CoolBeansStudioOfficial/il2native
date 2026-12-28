@@ -631,6 +631,17 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
             // The kernel says what the first row is given when it is given no rows.
             if (rows > 0) Program.Cpu[along.Measure](Columns, 0, 0, new("") { Carried = carried[0] });
             Columns[along.Before] = Array.ConvertAll(carried, c => (byte)c[0]);
+            if (along.After >= 0)
+            {
+                var after = new byte[rows];
+                all.Apply(rows, i =>
+                {
+                    long[] one = [.. carried[i]];
+                    Program.Cpu[along.Measure](Columns, i, i + 1, new("") { Carried = one });
+                    after[i] = (byte)one[0];
+                });
+                Columns[along.After] = after;
+            }
         }
 
         foreach (var result in along.Results.Where(r => r.Every >= 0))
