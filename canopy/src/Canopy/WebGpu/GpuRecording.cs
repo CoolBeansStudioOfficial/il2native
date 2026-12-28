@@ -1125,11 +1125,14 @@ sealed class GpuRecording
         var (one, facts, sources, stride) = (Rows(Schedule.One), advance.Facts, advance.Uses.Length, advance.RecordWords);
         var (before, first, rows) = (NewCounts(sources + 1), NewCounts(sources), NewCounts(sources));
 
-        // Where the new rows of each fact are put, and how many of its rows have been gone over. There may be more of them than one round takes.
-        var (writeFirst, done) = (NewCounts(facts.Length), NewCounts(sources));
+        // Where the new rows of each fact are put.
+        var writeFirst = NewCounts(facts.Length);
 
-        // How many rows of each source a round takes, how many rows a part may find from them, and how many each part has found.
-        var (portion, mostFound, eachFound) = (NewCount(), NewCount(), NewCounts(advance.Parts.Length));
+        // How many rows a part may find in a round, up to which item everything was done in it, and how many the first item has led to.
+        var (mostFound, reached, ofFirst) = (NewCount(), NewCount(), NewCount());
+
+        // How many items of each source were done in rounds before, of the rows that are being gone over.
+        var done = NewCounts(sources);
         var grows = Array.ConvertAll(facts, _ => NewCount());
         var known = Array.ConvertAll(facts, f => Rows(f.Rows));
         var (logged, loggedBefore, nothing) = (NewCount(), NewCount(), NewCount());
@@ -1209,9 +1212,12 @@ sealed class GpuRecording
             // Every part of rules goes over what the one before it has found, which is counted first.
             var (items, owner, member, nexts) = (NewCount(), 0, 0, 0);
             Add(Step.Scale, items, before + sources, 1);
+            Add(Step.Scale, reached, before + sources, 1);
+            Add(Step.Scale, ofFirst, one, 1);
             stop?.Invoke(items);
             Add(Step.Break, items);
             var records = new List<(int Count, int Slot)>();
+            var owners = new List<int>();
             for (var p = 0; p < advance.Parts.Length; p++)
             {
                 var part = advance.Parts[p];
@@ -1230,20 +1236,19 @@ sealed class GpuRecording
                     Place(record, items, stride);
                 }
 
-                Run(null, items, [items, firsts, counted, next, record, nexts, owner, member, before, first, rows, sources], advance.Kernel + p);
-                if (p > 0) finished.AddRange([nexts, owner, member]);
+                Run(null, items, [items, firsts, counted, next, record, nexts, owner, member, before, first, rows, sources, done], advance.Kernel + p);
+                if (p > 0) finished.AddRange([nexts, member]);
                 if (!part.GoesOn) break;
                 var places = PlaceTotals(items);
                 foreach (var _ in Totals(counted, items, places)) Flush();
+
+                // What is too much for this round is left for the next one.
+                var (found, those, total, shares) = (NewCount(), NewCount(), NewCount(), NewCount());
+                Run(GpuAdvancing.Limit, one, [items, places, mostFound, those, found, reached, ofFirst, owners.Count, .. owners], group: 1);
                 Flush();
                 finished.Add(counted);
-                var (found, those, total, shares) = (NewCount(), NewCount(), NewCount(), NewCount());
-
-                // If that is too much, nothing more is done with it, by any kernel, and the next round takes fewer of the same rows.
-                Add(Step.Read, eachFound + p, places, items);
-                Add(Step.IfAtMost, found, eachFound + p, mostFound, eachFound + p);
-                Add(Step.IfAtMost, those, eachFound + p, mostFound, items);
                 (owner, member) = (NewSlot(), NewSlot());
+                owners.Insert(0, owner);
                 Place(owner, found);
                 Place(member, found);
                 Add(Step.Add, total, those, found);
@@ -1254,6 +1259,7 @@ sealed class GpuRecording
                 (items, nexts) = (found, next);
             }
 
+            finished.AddRange(owners);
             Flush();
 
             // Every record could need a place of its own, and at most half of the places are used.
@@ -1296,10 +1302,9 @@ sealed class GpuRecording
         void Settle(bool isFirst) => Run(
             GpuAdvancing.Settle, one,
             [
-                isFirst ? 1 : 0, added, placed, begins, logged, loggedBefore, before, first, rows, facts.Length, sources, writeFirst, done, Allowed, portion, mostFound,
+                isFirst ? 1 : 0, added, placed, begins, logged, loggedBefore, before, first, rows, facts.Length, sources, writeFirst, mostFound, Allowed, reached, done,
                 .. facts.SelectMany((f, i) => new[] { advance.Uses[i], known[i], grows[i], Slot(f.Columns[0]), WordsPerRow(f.Columns[0]) }),
                 .. advance.Given.SelectMany((g, i) => new[] { advance.Uses[facts.Length + i], Rows(g), 0, 0, 0 }),
-                advance.Parts.Length, .. Enumerable.Range(eachFound, advance.Parts.Length),
             ], group: 1);
 
         // Tables whose rows have no room get larger, and with them what has a place for each of their rows.
