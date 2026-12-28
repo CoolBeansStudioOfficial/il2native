@@ -128,58 +128,85 @@ sealed class Machine
         return state;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     unsafe byte Write(byte[] bytes, byte[] before, int from, int to, byte state)
     {
+        fixed (byte* read = bytes, write = before, values = Values)
+        {
+            if (one is not null)
+                fixed (Vector128<byte>* next = one) return Written(new One(next), new One((Vector128<byte>*)values), read, write, from, to, state);
+            fixed (byte* next = many)
+                return states <= 32 ? Written(new Two(next), new Two(values), read, write, from, to, state) : Written(new Four(next), new Four(values), read, write, from, to, state);
+        }
+    }
+
+    /// <summary>What follows a state after a byte, for as many states as a table has parts of 16.</summary>
+    interface ITable
+    {
+        Vector128<byte> After(byte read, Vector128<byte> at);
+    }
+
+    readonly unsafe struct One(Vector128<byte>* next) : ITable
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Vector128<byte> After(byte read, Vector128<byte> at) => Vector128.ShuffleNative(next[read], at);
+    }
+
+    readonly unsafe struct Two(byte* next) : ITable
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Vector128<byte> After(byte read, Vector128<byte> at) => Of(next + Most * read, at);
+    }
+
+    readonly unsafe struct Four(byte* next) : ITable
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Vector128<byte> After(byte read, Vector128<byte> at) =>
+            Vector128.ConditionalSelect(Vector128.LessThan(at, Vector128.Create((byte)32)), Of(next + Most * read, at), Of(next + Most * read + 32, at));
+    }
+
+    /// <summary>What two parts of a table have for numbers below 32. The fifth bit of a number says which part.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static unsafe Vector128<byte> Of(byte* table, Vector128<byte> at)
+    {
+        var (first, second) = (Vector128.Load(table), Vector128.Load(table + 16));
+        if (Sse41.IsSupported) return Sse41.BlendVariable(Ssse3.Shuffle(first, at), Ssse3.Shuffle(second, at), Sse2.ShiftLeftLogical(at.AsInt16(), 3).AsByte());
+        var low = at & Vector128.Create((byte)15);
+        return Vector128.ConditionalSelect(Vector128.Equals(at & Vector128.Create((byte)16), Vector128<byte>.Zero), Vector128.Shuffle(first, low), Vector128.Shuffle(second, low));
+    }
+
+    /// <summary>
+    /// The state is in a register, in each of its bytes, and not in one that says where in memory the next is: a shuffle and a choice take two or three
+    /// cycles, and a number from memory five.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    static unsafe byte Written<T>(T table, T values, byte* read, byte* write, int from, int to, byte state) where T : struct, ITable
+    {
         var i = from;
-        if (one is null)
-        {
-            var at = (int)state;
-            fixed (byte* read = bytes, write = before, next = many, values = Values)
-            {
-                for (; i < to; i++)
-                {
-                    write[i] = values[at];
-                    at = next[Most * read[i] + at];
-                }
-            }
-
-            return (byte)at;
-        }
-
-        var all = Vector128.Create(state);
-        var lookup = Vector128.Create(Values.AsSpan(0, 16));
+        var at = Vector128.Create(state);
         if (Sse2.IsSupported)
-        {
-            fixed (byte* read = bytes, write = before)
-            fixed (Vector128<byte>* next = one)
+            for (; i + 8 <= to; i += 8)
             {
-                for (; i + 8 <= to; i += 8)
-                {
-                    var a0 = all;
-                    var a1 = Vector128.ShuffleNative(next[read[i]], a0);
-                    var a2 = Vector128.ShuffleNative(next[read[i + 1]], a1);
-                    var a3 = Vector128.ShuffleNative(next[read[i + 2]], a2);
-                    var a4 = Vector128.ShuffleNative(next[read[i + 3]], a3);
-                    var a5 = Vector128.ShuffleNative(next[read[i + 4]], a4);
-                    var a6 = Vector128.ShuffleNative(next[read[i + 5]], a5);
-                    var a7 = Vector128.ShuffleNative(next[read[i + 6]], a6);
-                    all = Vector128.ShuffleNative(next[read[i + 7]], a7);
-                    var low = Sse2.UnpackLow(Sse2.UnpackLow(a0, a1).AsUInt16(), Sse2.UnpackLow(a2, a3).AsUInt16()).AsUInt32();
-                    var high = Sse2.UnpackLow(Sse2.UnpackLow(a4, a5).AsUInt16(), Sse2.UnpackLow(a6, a7).AsUInt16()).AsUInt32();
-                    var eight = Vector128.ShuffleNative(lookup, Sse2.UnpackLow(low, high).AsByte());
-                    Unsafe.WriteUnaligned(write + i, eight.AsUInt64().ToScalar());
-                }
+                var a0 = at;
+                var a1 = table.After(read[i], a0);
+                var a2 = table.After(read[i + 1], a1);
+                var a3 = table.After(read[i + 2], a2);
+                var a4 = table.After(read[i + 3], a3);
+                var a5 = table.After(read[i + 4], a4);
+                var a6 = table.After(read[i + 5], a5);
+                var a7 = table.After(read[i + 6], a6);
+                at = table.After(read[i + 7], a7);
+                var low = Sse2.UnpackLow(Sse2.UnpackLow(a0, a1).AsUInt16(), Sse2.UnpackLow(a2, a3).AsUInt16()).AsUInt32();
+                var high = Sse2.UnpackLow(Sse2.UnpackLow(a4, a5).AsUInt16(), Sse2.UnpackLow(a6, a7).AsUInt16()).AsUInt32();
+                Unsafe.WriteUnaligned(write + i, values.After(0, Sse2.UnpackLow(low, high).AsByte()).AsUInt64().ToScalar());
             }
-        }
 
         for (; i < to; i++)
         {
-            before[i] = lookup.GetElement(all.ToScalar());
-            all = Vector128.ShuffleNative(one[bytes[i]], all);
+            write[i] = values.After(0, at).ToScalar();
+            at = table.After(read[i], at);
         }
 
-        return all.ToScalar();
+        return at.ToScalar();
     }
 
     /// <summary>Moves every state on over rows.</summary>
@@ -206,31 +233,17 @@ sealed class Machine
                 }
                 else if (states <= 32)
                 {
-                    var (low, high) = (Vector128.Load(at), Vector128.Load(at + 16));
-                    for (var i = from; i < to; i++)
-                    {
-                        var table = next + Most * bytes[i];
-                        var (first, second) = (Vector128.Load(table), Vector128.Load(table + 16));
-                        low = Of(first, second, low);
-                        high = Of(first, second, high);
-                    }
-
-                    low.Store(at);
-                    high.Store(at + 16);
+                    var table = new Two(next);
+                    var (a, b) = (Vector128.Load(at), Vector128.Load(at + 16));
+                    for (var i = from; i < to; i++) (a, b) = (table.After(bytes[i], a), table.After(bytes[i], b));
+                    a.Store(at);
+                    b.Store(at + 16);
                 }
                 else
                 {
+                    var table = new Four(next);
                     var (a, b, c, d) = (Vector128.Load(at), Vector128.Load(at + 16), Vector128.Load(at + 32), Vector128.Load(at + 48));
-                    for (var i = from; i < to; i++)
-                    {
-                        var table = next + Most * bytes[i];
-                        var (first, second, third, fourth) = (Vector128.Load(table), Vector128.Load(table + 16), Vector128.Load(table + 32), Vector128.Load(table + 48));
-                        a = Of(first, second, a) | Of(third, fourth, a - Vector128.Create((byte)32));
-                        b = Of(first, second, b) | Of(third, fourth, b - Vector128.Create((byte)32));
-                        c = Of(first, second, c) | Of(third, fourth, c - Vector128.Create((byte)32));
-                        d = Of(first, second, d) | Of(third, fourth, d - Vector128.Create((byte)32));
-                    }
-
+                    for (var i = from; i < to; i++) (a, b, c, d) = (table.After(bytes[i], a), table.After(bytes[i], b), table.After(bytes[i], c), table.After(bytes[i], d));
                     a.Store(at);
                     b.Store(at + 16);
                     c.Store(at + 32);
@@ -238,10 +251,5 @@ sealed class Machine
                 }
             }
         }
-
-        // A shuffle gives zero for a number that its table does not have, so the parts of a table are joined.
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static Vector128<byte> Of(Vector128<byte> first, Vector128<byte> second, Vector128<byte> at) =>
-            Vector128.Shuffle(first, at) | Vector128.Shuffle(second, at - Vector128.Create((byte)16));
     }
 }
