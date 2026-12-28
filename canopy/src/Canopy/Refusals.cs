@@ -25,7 +25,7 @@ sealed record Tried
     public int Refusals { get; init; }
 
     /// <summary>
-    /// What a run had that finished after others had too little. Zero if none lacked any. The next one gets as much: with less, tables grow by other steps, and it may
+    /// What a run had that finished after others had too little. Zero if none lacked any. The next one asks for exactly as much: a full card may refuse more, and with less, tables grow by other steps, and it may
     /// need more than the one that finished had in use.
     /// </summary>
     public long Enough { get; init; }
