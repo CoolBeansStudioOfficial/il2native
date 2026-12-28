@@ -83,10 +83,14 @@ static partial class CudaLibrary
     /// <param name="isFlag">Whether the number is only ever zero or one. Then one operation counts for a whole warp.</param>
     /// <param name="each">How many rows each lane has of a tile, or 0 if their number says that when it runs. That is only for flags that a loop goes over.</param>
     /// <param name="before">What each thread does first.</param>
+    /// <param name="isMany">
+    /// Whether the numbers of a tile may have a sum with more than 32 bits. If it has more than 31, only about how much it is is said, which is what is left of the numbers without
+    /// their last 12 bits.
+    /// </param>
     /// <param name="keep">What to do after finding the number of a lane's row, and what before it is stored. If there is such, each row has statements of its own, so that registers can hold what is kept.</param>
     public static string Chain(
         string rows, string value, string store, string done, bool isFlag = false, int each = RowsInLane, string helpers = "",
-        string before = "", Func<int, string>? keep = null, Func<int, string>? give = null)
+        string before = "", Func<int, string>? keep = null, Func<int, string>? give = null, bool isMany = false)
     {
         // Behind the last row some lanes have none and find no number. Whoever asks the others for something there waits for them for ever.
         if (value.Contains("shuffle(") || value.Contains("ballot(") || value.Contains("warp_sum")) throw new ArgumentException("Not every lane finds a number, so none may ask the others for something.", nameof(value));
@@ -94,12 +98,13 @@ static partial class CudaLibrary
         // The numbers of a lane's rows are bits of one register if they are flags, and otherwise are in memory of the thread's own.
         string Kept(string j) => isFlag ? $"(flags >> {j}) & 1u" : $"numbers[{j}]";
         string Finding(string j) => $"uint number = 0u; if (row + 32u * {j} < rows) {{ number = value_of(row + 32u * {j}); }}\n"
-            + (isFlag ? $"if (number != 0u) {{ flags = flags | (1u << {j}); }} total += popc(ballot(number != 0u));" : $"numbers[{j}] = number; total += shuffle(warp_sum(number), 31u);");
+            + (isFlag ? $"if (number != 0u) {{ flags = flags | (1u << {j}); }} total += popc(ballot(number != 0u));" : $"numbers[{j}] = number; total += shuffle(warp_sum(number), 31u);{(isMany ? " many += number >> 12;" : "")}");
         string Storing(string j) => $"var number = {Kept(j)};\n"
             + (isFlag ? "var mask = ballot(number != 0u); var place = before + popc(mask & ((1u << lane) - 1u)); before += popc(mask);" : "var sum = warp_sum(number); var place = before + sum - number; before += shuffle(sum, 31u);");
         var isLoop = keep is null;
         var (size, rowsOfWarp, most) = each > 0 ? ($"{256 * each}u", $"{32 * each}u", $"{each}u") : ("256u * each_", "32u * each_", "each_");
-        return helpers + $$"""
+        var own = isMany ? "tile_sum" : "warp_sums[8]";
+        return helpers + (isMany ? "shared uint coarse[8];\n" : "") + $$"""
             uint value_of(uint row) { {{value}} }
             void store_row(uint row, uint place, uint value) { {{store}} }
             void finish_all(uint rows, ulong total) { {{done}} }
@@ -117,14 +122,17 @@ static partial class CudaLibrary
                     var row = first + warp * {{rowsOfWarp}} + lane;
                     {{(isLoop ? $"var lines = row - lane < rows ? min((rows - (row - lane) + 31u) / 32u, {most}) : 0u;" : "")}}
                     uint total = 0u;
+                    {{(isMany ? "uint many = 0u;" : "")}}
                     uint flags = 0u;
                     {{(isLoop
                         ? $"for (uint j = 0u; j < lines; j++) {{ {Finding("j")} }}\n"
                         : Each(each, j => $"{Finding($"{j}u").Replace("number", $"number{j}")}\n{keep!(j)}\n"))}}
+                    {{(isMany ? "var many_ = shuffle(warp_sum(many), 31u);\n                    if (lane == 0u) { coarse[warp] = many_; }" : "")}}
                     var before = warps_before(total);
                     if (tid == 0u) {
-                        tile_start = chained(status, epoch, tile, (ulong)warp_sums[8], 1u);
-                        if (first + {{size}} >= rows) { finish_all(rows, tile_start + warp_sums[8]); }
+                        {{(isMany ? "ulong rough = 0ul;\n                        for (uint i = 0u; i < 8u; i++) { rough += (ulong)coarse[i]; }\n                        ulong tile_sum = (ulong)warp_sums[8];\n                        if (rough >= 0x80000ul) { tile_sum = (rough + 4096ul) << 12; }" : "")}}
+                        tile_start = chained(status, epoch, tile, (ulong){{own}}, 1u);
+                        if (first + {{size}} >= rows) { finish_all(rows, tile_start + {{own}}); }
                     }
                     sync();
                     before += (uint)tile_start;

@@ -1485,7 +1485,11 @@ static class GpuCommands
     /// <param name="isWide">Whether the amounts and the totals have two words.</param>
     /// <param name="empty">What the one workgroup of no rows does.</param>
     /// <param name="of">The amount of a narrow <c>row</c>.</param>
-    static string AtOnce(string body, bool isWide = false, string empty = "", string of = "v", string first = "", string together = "", string? amounts = null)
+    /// <param name="isMany">
+    /// Whether narrow amounts may have a total with more than 32 bits. One with more than 31 is as large as a number can be then, which is said by what is left of the amounts
+    /// without their last 12 bits: that cannot run over.
+    /// </param>
+    static string AtOnce(string body, bool isWide = false, string empty = "", string of = "v", string first = "", string together = "", string? amounts = null, bool isMany = false)
     {
         var (part, value, words) = isWide ? ("vec4<u32>", "vec2<u32>", 4) : ("u32", "u32", 2);
         var helpers = amounts is not null ? amounts + Adding : isWide
@@ -1522,7 +1526,7 @@ static class GpuCommands
                   return select(vec4<u32>(), amounts_of(heap[(at(1u) + row) >> 2u]), vec4<u32>(row, row + 1u, row + 2u, row + 3u) < vec4<u32>(rows));
               }
 
-              """.Replace("AMOUNTS", of) + Adding;
+              """.Replace("AMOUNTS", of) + (isMany ? Adding.Replace("return a + b;", "return select(a + b, 0xffffffffu, a + b < a);") : Adding);
 
         // Four rows that follow each other are read by one access where a row takes one word.
         var read = isWide
@@ -1546,7 +1550,7 @@ static class GpuCommands
                           amounts[4u * k + j] = four[j];
                           held += four[j];
                       }
-              """;
+              """ + (isMany ? "\n                      let coarse = four >> vec4<u32>(12u);\n                      many += coarse.x + coarse.y + coarse.z + coarse.w;" : "");
         return (Subgroups + AtOnceCommon + helpers + "\n\n" + $$"""
             var<workgroup> tile_: u32;
             var<workgroup> parts: array<{{part}}, 32>;
@@ -1554,6 +1558,7 @@ static class GpuCommands
             var<workgroup> looks_at: u32;
             var<workgroup> stalls: u32;
             var<workgroup> found: array<atomic<u32>, 4>;
+            {{(isMany ? "var<workgroup> manys: array<u32, 32>;" : "")}}
 
             fn say(tile: u32, sum: {{value}}, kind: u32) {
                 let place = {{words}}u + {{words}}u * tile;
@@ -1580,21 +1585,25 @@ static class GpuCommands
                 var amounts: array<{{part}}, 16>;
                 var helds: array<{{part}}, 4>;
                 var sum = {{part}}();
+                {{(isMany ? "var many = 0u;" : "")}}
                 for (var k = 0u; k < 4u; k++) {
                     var held = {{part}}();
                     {{read}}
                     helds[k] = held;
                     sum += subgroupAdd(held);
                 }
+                {{(isMany ? "let coarse_sum = subgroupAdd(many);\n                if (lane == 0u) { manys[subgroup] = coarse_sum; }" : "")}}
                 if (lane == 0u) { parts[subgroup] = sum; }
                 workgroupBarrier();
                 var place_ = {{part}}();
                 var all = {{part}}();
+                {{(isMany ? "var coarse_all = 0u;" : "")}}
                 for (var i = 0u; i < 256u / lanes; i++) {
                     if (i == subgroup) { place_ = all; }
                     all += parts[i];
+                    {{(isMany ? "coarse_all += manys[i];" : "")}}
                 }
-                let total = whole_of(all);
+                let total = {{(isMany ? "select(whole_of(all), 0xffffffffu, coarse_all >= 0x80000u)" : "whole_of(all)")}};
                 if (member == 0u) {
                     before = {{value}}();
                     looks_at = tile;
@@ -1626,7 +1635,9 @@ static class GpuCommands
                     // Nobody knows whether that workgroup ever goes on.
                     let theirs = (stalled - 1u) * {{RowsAtOnce}}u + member;
                     var own = {{part}}();
-                    for (var i = 0u; i < 16u; i++) { own += amount_of(theirs + 256u * i, rows); }
+                    {{(isMany
+                        ? "var own_coarse = 0u;\n                    for (var i = 0u; i < 16u; i++) { let one = amount_of(theirs + 256u * i, rows); own += one; own_coarse += one >> 12u; }\n                    let coarse_there = subgroupAdd(own_coarse);\n                    if (lane == 0u) { atomicAdd(&found[1], coarse_there); }"
+                        : "for (var i = 0u; i < 16u; i++) { own += amount_of(theirs + 256u * i, rows); }")}}
                     let together = subgroupAdd(own);
                     if (lane == 0u) {
                         {{(isWide ? "for (var i = 0u; i < 4u; i++) { atomicAdd(&found[i], together[i]); }" : "atomicAdd(&found[0], together);")}}
@@ -1634,7 +1645,7 @@ static class GpuCommands
                     workgroupBarrier();
                     if (member == 0u) {
                         var theirsAll = {{part}}();
-                        {{(isWide ? "for (var i = 0u; i < 4u; i++) { theirsAll[i] = atomicLoad(&found[i]); }" : "theirsAll = atomicLoad(&found[0]);")}}
+                        {{(isWide ? "for (var i = 0u; i < 4u; i++) { theirsAll[i] = atomicLoad(&found[i]); }" : isMany ? "theirsAll = select(atomicLoad(&found[0]), 0xffffffffu, atomicLoad(&found[1]) >= 0x80000u);" : "theirsAll = atomicLoad(&found[0]);")}}
                         let whole = whole_of(theirsAll);
                         say(stalled - 1u, whole, select(1u, 2u, stalled == 1u));
                         before = plus(before, whole);
@@ -1760,7 +1771,7 @@ static class GpuCommands
 
     // Rows, amounts, unused, totals before each row. There is one entry after the last row, for the total of all.
     public static readonly string TotalsAtOnce = AtOnce(
-        "stored[j] = place;", empty: "set_word(at(3u), 0u);", first: SayLast, together: StoreFour);
+        "stored[j] = place;", empty: "set_word(at(3u), 0u);", first: SayLast, together: StoreFour, isMany: true);
 
     // Rows, words of bits, unused, how many bits are set before each word. There is one entry after the last word.
     public static readonly string BitTotalsAtOnce = AtOnce(

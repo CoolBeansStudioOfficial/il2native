@@ -607,18 +607,18 @@ public class JoinTests
         {
             static readonly System.Collections.Generic.HashSet<int> ones = new(), others = new();
 
-            public static P.Input Fill(int rows)
+            public static P.Input Fill(int rows, int more)
             {
                 var (random, input) = (new System.Random(rows), new P.Input());
                 ones.Clear();
                 others.Clear();
-                for (var i = 0; i < rows; i++)
+                for (var i = 0; i < System.Math.Max(rows, more); i++)
                 {
                     var (one, other) = (random.Next(1 << 20), random.Next(1 << 20));
-                    input.A.Add(new(5, one));
-                    input.B.Add(new(5, other));
-                    ones.Add(one);
-                    others.Add(other);
+                    if (i < rows) input.A.Add(new(5, one));
+                    if (i < more) input.B.Add(new(5, other));
+                    if (i < rows) ones.Add(one);
+                    if (i < more) others.Add(other);
                 }
 
                 return input;
@@ -646,15 +646,16 @@ public class JoinTests
         """;
 
     /// <summary>
-    /// A pair has a number of 31 bits where nobody stores it. A join with more of them says that it does not fit, and never gives something else than all of its pairs.
+    /// A pair has a number of 31 bits where nobody stores it. A join with more of them says that it does not fit, and never gives something else than all of its pairs. With 2^32
+    /// of them a total of 32 bits is zero again, and with few rows that each have very many that is so for the first ones already that a card adds up together.
     /// </summary>
-    [Fact]
+    [Theory, InlineData(65_536, 65_536), InlineData(70_000, 70_000), InlineData(4_096, 1_100_000)]
     [Trait("Needs", "Cards")]
-    public void More_pairs_than_have_numbers_do_not_fit()
+    public void More_pairs_than_have_numbers_do_not_fit(int rows, int others)
     {
         var program = Build.Load(ManyPairs);
         var host = program.GetType("Host")!;
-        var input = host.GetMethod("Fill")!.Invoke(null, [70_000])!;
+        var input = host.GetMethod("Fill")!.Invoke(null, [rows, others])!;
         var expected = $"{host.GetMethod("Expected")!.Invoke(null, [])}";
         foreach (var device in Devices.Parallel.Where(d => d.Backend != Backend.Cpu))
         {
@@ -671,7 +672,7 @@ public class JoinTests
     {
         var program = Build.Load(ManyPairs);
         var host = program.GetType("Host")!;
-        var input = host.GetMethod("Fill")!.Invoke(null, [rows])!;
+        var input = host.GetMethod("Fill")!.Invoke(null, [rows, rows])!;
         var expected = $"{host.GetMethod("Expected")!.Invoke(null, [])}";
 
         // On WebGPU that needs subgroups, which all cards here have. Without them what each pair makes is counted first, in a word for each.
