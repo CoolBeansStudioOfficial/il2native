@@ -531,9 +531,6 @@ sealed class GpuRecording
     /// <summary>The row counts of pairs that nobody stores, because the one kernel that reads them finds them.</summary>
     readonly HashSet<int> unstored = [];
 
-    /// <summary>What is kept of such pairs has room at first for as many rows as this part of the words of the heap.</summary>
-    const int PartForNow = 64;
-
     /// <summary>
     /// Whether the kernel that stores, of that number, has one after it that counts too, and the run takes that one. A kernel that is run in
     /// parts, so that a submission does not take long, is not one of them.
@@ -2160,7 +2157,7 @@ sealed class GpuRecording
                 break;
             }
 
-            // There may be far more pairs than there is room for, if few of them are kept. So what is kept gets some of the room at first. Only if that was too little is
+            // There may be far more pairs than there is room for, if few of them are kept. So what is kept gets the room that is free. Only if that was too little is
             // it done again, when it is known how much is needed.
             case Emplace emplace when IsInOnePass(emplace.Kernel, emplace.Rows) && !emplace.FindsSizes && unstored.Contains(emplace.Rows):
             {
@@ -2168,7 +2165,8 @@ sealed class GpuRecording
                 var said = Said(rows, 2);
                 lastSteps.Add(() =>
                 {
-                    foreach (var column in emplace.Writes) Add(Step.PlaceForNow, Slot(column), rows, WordsPerRow(column), PartForNow);
+                    for (var (i, words) = (0, emplace.Writes.Sum(WordsPerRow)); i < emplace.Writes.Length; words -= WordsPerRow(emplace.Writes[i++]))
+                        Add(Step.PlaceForNow, Slot(emplace.Writes[i]), rows, WordsPerRow(emplace.Writes[i]), words);
                 });
                 Run(GpuCommands.ClearSaid, said.Words, [said.Words]);
                 Run(null, rows, [said.Total], emplace.Kernel + 1, group: GpuCommands.RowsAtOnce, isSaying: true);
