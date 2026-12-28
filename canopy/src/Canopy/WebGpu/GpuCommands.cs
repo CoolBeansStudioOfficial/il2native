@@ -1801,10 +1801,10 @@ static class GpuCommands
                 a = heap[at(1u) + a];
                 b = heap[at(1u) + b];
             }
-            begins = compare(3u, a, b) != 0i;
+            for (var i = 1u; i <= script[3] && !begins; i++) { begins = heap[at(3u + i) + a] != heap[at(3u + i) + b]; }
         }
         heap[at(2u) + row] = select(0u, 1u, begins);
-        """, Compare);
+        """);
 
     // Rows, flags, places, starts, groups. There is one entry after the last group.
     public static readonly string Starts = Placed("heap[at(3u) + place] = row;", end: "heap[at(3u) + at(4u)] = rows;");
