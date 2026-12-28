@@ -771,7 +771,7 @@ public partial class CommandTests
 
     /// <summary>
     /// Several commands that each sort many rows on the way and may run at the same time: lists that are long, which are put in order by sorting all rows, and places in any order.
-    /// A card has room for what the tiles of one sort at a time say to each other. The later runs have little more memory than they need, and so the least room for that.
+    /// A card has room for what the tiles of one sort at a time say to each other. A run has little more memory than its tables need, and so the least room for that.
     /// </summary>
     [Theory]
     [InlineData(2, 0)]
@@ -800,12 +800,14 @@ public partial class CommandTests
         }
 
         Array[] expected = [.. keys.Take(lists).Select(key => (Array)Enumerable.Range(0, Size).OrderBy(i => key[i]).ToArray()), .. keys.Take(scattered).Select(Scattered)];
-        bench.Check(
+
+        // On cards of its own, because the room for what tiles say stays as large as any program before has needed it.
+        Devices.WithOwn(library => bench.Check(
             [
                 .. members.Select((m, k) => new Gather(table[k], Schedule.RowNumber, rows, places, starts[k], m, true)),
                 .. results.Select((r, k) => new Scatter(table[^1], table[k], rows, rows, r, null, true)),
             ],
-            [expected], devices: Devices.Parallel.Where(d => d.Backend != Backend.Cpu), memory: 3L << 30, again: 4);
+            [expected], devices: Devices.On(library).Where(d => d.Backend != Backend.Cpu), memory: 3L << 30, again: 4));
     }
 
     /// <summary>Each round doubles how far the links lead. The last loop has nothing to do from the start.</summary>
