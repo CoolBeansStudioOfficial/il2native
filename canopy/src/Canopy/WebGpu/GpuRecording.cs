@@ -1240,18 +1240,19 @@ sealed class GpuRecording
                 foreach (var _ in Totals(counted, items, places)) Flush();
                 Flush();
                 finished.Add(counted);
-                var (found, total, shares) = (NewCount(), NewCount(), NewCount());
+                var (found, those, total, shares) = (NewCount(), NewCount(), NewCount(), NewCount());
 
-                // If that is too much, nothing more is done with it, and the next round takes fewer of the same rows.
+                // If that is too much, nothing more is done with it, by any kernel, and the next round takes fewer of the same rows.
                 Add(Step.Read, eachFound + p, places, items);
                 Add(Step.IfAtMost, found, eachFound + p, mostFound, eachFound + p);
+                Add(Step.IfAtMost, those, eachFound + p, mostFound, items);
                 (owner, member) = (NewSlot(), NewSlot());
                 Place(owner, found);
                 Place(member, found);
-                Add(Step.Add, total, items, found);
+                Add(Step.Add, total, those, found);
                 Add(Step.Divide, shares, total, GpuCommands.StepsInShare);
-                Run(GpuCommands.Expand, shares, [shares, items, places, firsts, owner, member, total]);
-                if (part.HasLists) Run(GpuAdvancing.Walk, items, [items, places, firsts, next, p + 3, member]);
+                Run(GpuCommands.Expand, shares, [shares, those, places, firsts, owner, member, total]);
+                if (part.HasLists) Run(GpuAdvancing.Walk, those, [those, places, firsts, next, p + 3, member]);
                 finished.AddRange([firsts, places]);
                 (items, nexts) = (found, next);
             }
