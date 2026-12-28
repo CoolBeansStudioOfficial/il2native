@@ -548,6 +548,9 @@ sealed class GpuRecording
     /// <summary>The row counts of pairs that nobody stores, because the one kernel that reads them finds them.</summary>
     readonly HashSet<int> unstored = [];
 
+    /// <summary>Whether there are such pairs.</summary>
+    public bool HasPairs => unstored.Count > 0;
+
     /// <summary>
     /// Whether the kernel that stores, of that number, has one after it that counts too, and the run takes that one. A kernel that is run in
     /// parts, so that a submission does not take long, is not one of them.

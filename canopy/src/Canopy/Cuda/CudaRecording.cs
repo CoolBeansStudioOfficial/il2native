@@ -219,11 +219,12 @@ sealed class CudaRecording
     /// they have counts as needed.
     /// </summary>
     /// <param name="isAmple">Whether there is room for a result from each row.</param>
-    void PlaceForNow(IReadOnlyList<FoldResult> results, int rows, int room, bool isAmple)
+    /// <param name="isDoneAgain">Whether even a single result is made again if it had too little room. Then columns are only pushed together where that is needed.</param>
+    void PlaceForNow(IReadOnlyList<FoldResult> results, int rows, int room, bool isAmple, bool isDoneAgain = false)
     {
         // One result gets all that is free, so that there is nothing to do again if that is too little: the run lacks room. So does one that has less
         // than was expected where there is room for all.
-        var (bytes, isOnly) = (Math.Max(1, results.Sum(r => r.Scale * r.Columns.Sum(SizeOf))), results.Count == 1 || isAmple);
+        var (bytes, isOnly) = (Math.Max(1, results.Sum(r => r.Scale * r.Columns.Sum(SizeOf))), (results.Count == 1 && !isDoneAgain) || isAmple);
         if (isAmple) room = rows;
         else Add(Step.RoomFor, room, rows, bytes, isOnly ? 1 : 0, results.Sum(r => r.Columns.Length));
         if (isOnly) nextSteps.Add(TrimAll);
@@ -1927,14 +1928,22 @@ sealed class CudaRecording
                 break;
             }
 
-            // There may be far more pairs than there is room for, if few of them are kept. So what is kept gets what is free.
+            // There may be far more pairs than there is room for, if few of them are kept. So what is kept gets the longest free piece. If that was too little it is done again,
+            // when it is known how much is needed: to push all columns together before would take longer than most joins.
             case Compact compact when IsOfPairs(compact):
             {
                 var (room, ofTile) = (NewCount(), 256 * CudaLibrary.RowsKept(compact.Writes.Sum(c => (SizeOf(c) + 3) / 4)));
-                lastSteps.Add(() => PlaceForNow([new(compact.Made, compact.Writes, 0, -1, 1)], Rows(compact.Rows), room, isAmple: false));
+                lastSteps.Add(() => PlaceForNow([new(compact.Made, compact.Writes, 0, -1, 1)], Rows(compact.Rows), room, isAmple: false, isDoneAgain: true));
                 Add(Step.Tiles, Rows(compact.Rows), ofTile, 1);
                 RunChain(null, [Rows(compact.Made)], compact.Kernel, total: Rows(compact.Made), rows: Rows(compact.Rows), each: ofTile);
                 yield return default;
+                var (more, again) = (NewCount(), NewCount());
+                Add(Step.Above, more, Rows(compact.Made), room);
+                Add(Step.If, again, Rows(compact.Rows), more);
+                foreach (var column in compact.Writes) Add(Step.RenewExactly, Slot(column), more, SizeOf(column), NewCount());
+                RunChain(null, [Rows(compact.Made)], compact.Kernel, total: 0, rows: again, each: ofTile);
+                yield return default;
+                foreach (var column in compact.Writes) TrimColumn(column, Rows(compact.Made));
                 break;
             }
 
