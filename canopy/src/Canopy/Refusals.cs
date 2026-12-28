@@ -39,6 +39,13 @@ sealed record Tried
     /// <summary>How many rounds each loop is given, if a run that finished has shown it. A round that has nothing to do takes time too.</summary>
     public IReadOnlyList<int> Taken { get; init; } = [];
 
+    /// <summary>Which of a recording's dispatches had nothing to do in a run that finished, and of how many. Null if none has.</summary>
+    public IReadOnlyList<int>? Idle { get; init; }
+
+    public int Steady { get; init; }
+
+    /// <summary>Whether one of them had something to do in a later run. From then on all are recorded, because the inputs differ.</summary>
+    public bool IsIdleWrong { get; init; }
 
     /// <summary>
     /// Whether it is time to look for what the card holds. One refusal may be only that the card was full for a moment, so a program that

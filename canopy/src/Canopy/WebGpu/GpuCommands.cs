@@ -291,6 +291,16 @@ static class GpuCommands
                     arguments[3u * a + 2u] = 1u;
                     continue;
                 }
+                if (step == 35u) {
+                    // A dispatch that is left out, because it had nothing to do in the runs before.
+                    if (arguments[3u * a] != 0u) { state[0] = 3u; }
+                    continue;
+                }
+                if (step == 36u) {
+                    // If one of them has something to do after all, nothing begins that was prepared with it.
+                    if (state[0] != 0u) { for (var i = a; i < b; i++) { arguments[3u * i] = 0u; } }
+                    continue;
+                }
                 if (step == 12u) {
                     // The rounds of a loop are over.
                     if (state[0] == 0u && state[1] == 0u && a != 0u) { state[0] = 3u; }
