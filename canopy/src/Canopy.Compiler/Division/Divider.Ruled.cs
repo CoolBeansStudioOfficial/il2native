@@ -213,6 +213,7 @@ sealed partial class Divider
             // Rules say what is part of a flow, and so is not a command of its own.
             if (divided.InFlows.Contains((partition, command.At))) continue;
             commands = command.At.Inside > 0 ? loops[command.At.At] : all;
+            if (IsOnlyCopied(command, part)) continue;
             if (at + 1 < parted.Count && GoesWith(command, part, parted[at + 1]))
             {
                 together.Add((StoreOf(command, part), WritesOf(command)));
@@ -294,6 +295,25 @@ sealed partial class Divider
         }
 
         (commands, rule) = (all, one);
+
+        // Where a rule only hands on columns that are there, or the numbers of rows, to a fact whose values are then put at their places, those are read
+        // where they are, and nothing is copied. Nobody else reads what such a rule gives.
+        bool IsOnlyCopied(Command command, int part)
+        {
+            if (command.At.Inside > 0 || together.Count > 0 || !IsPlain(command)) return false;
+            List<Label> given = [.. step.Arguments[command.At].Where(a => a.Value.Is == Giving.NewColumn && a.Place > 0).Select(NameOf)];
+            if (given.Count == 0 || !given.TrueForAll(IsPutInPlace)) return false;
+            if (step.Arguments.SelectMany(a => a).Any(a => a.Value.Is == Giving.KernelMade && a.Value.Label == KernelOf(command).Label)) return false;
+            var writer = recorder.Try(StoreOf(command, part));
+            List<int?> copied = [.. given.Select(name => writer.CopiedInto(named[name]))];
+            if (writer.CanStop || copied.Contains(null)) return false;
+            foreach (var (name, column) in given.Zip(copied)) named[name] = column!.Value;
+            return true;
+        }
+
+        bool IsPutInPlace(Label name) =>
+            name.As == Parameter.PartColumn && divided.Finished.Where(f => f.Key.Partition == partition).SelectMany(f => f)
+                .Any(f => f.How is { Way: FinishingWay.Scattered, Parts: 1 } && Completing.PartOf(f.How.Fact, 0) == name.Of);
 
         // Whether a command and the next one, with those that are put together already, can be one.
         bool GoesWith(Command command, int part, (Command Command, int Part) next)
