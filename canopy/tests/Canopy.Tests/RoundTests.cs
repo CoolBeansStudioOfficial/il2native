@@ -957,6 +957,34 @@ public class RoundTests
     }
 
     /// <summary>
+    /// Every way leads through one place, so that a card finds more facts at the same moment than its first table has places. Threads that have claimed one
+    /// wait for those of their group that look for one, and those have to find out by themselves that there is none. No closure is found as bits here.
+    /// </summary>
+    [Theory]
+    [InlineData(300)]
+    [InlineData(1000)]
+    [InlineData(2000)]
+    [Trait("Needs", "Cards")]
+    public void More_facts_at_once_than_a_table_has_places_are_found(int ends)
+    {
+        (int From, int To)[] edges = [.. Enumerable.Range(0, ends).SelectMany(i => new[] { (i, 1_000_000), (1_000_000, 2_000_000 + i) })];
+        foreach (var (pipeline, fill) in new[] { ("Forward", "Forwards"), ("Backward", "Backwards") })
+        {
+            var type = Along.Value.GetType(pipeline)!;
+            var input = Along.Value.GetType("Host")!.GetMethod(fill)!.Invoke(null, [edges])!;
+            var expected = Agreement.Run(type, input, Device.Cores);
+            Devices.WithOwn(library =>
+            {
+                foreach (var device in Devices.On(library).Where(d => d.Backend != Backend.Cpu))
+                {
+                    if (device is Canopy.Cuda.CudaDevice card) card.Bounds = Canopy.Cuda.CudaBounds.Usual with { CloseAfter = int.MaxValue };
+                    Agreement.SameSolved(type, input, expected, device, $"{ends} ends, {pipeline}, {device.Name}");
+                }
+            });
+        }
+    }
+
+    /// <summary>
     /// The same graphs, with several links for each place as rows of bits need, on devices whose bounds let them be taken however few links and facts there are. Ways of
     /// hundreds of places, each of which needs the next few, are gone through by the one workgroup that makes them ready, level after level.
     /// </summary>

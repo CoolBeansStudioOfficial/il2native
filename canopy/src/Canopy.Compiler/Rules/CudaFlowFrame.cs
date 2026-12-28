@@ -69,6 +69,7 @@ static class CudaFlowFrame
             var slots_ = (live ulong*)§slots_of§;
             var place = hash % places;
             §end§
+            uint rounds_ = 0u;
             §if placed§
             var place_ = §index§ + (turn != 0u ? x§one§ : 0u);
             §end§
@@ -86,9 +87,15 @@ static class CudaFlowFrame
                     if (other == key) { turn = 0u; }
                     place += 1u;
                     if (place >= places) {
-                        // Once a table is full, facts without a row may have taken all places.
+                        // Once a table is full, facts without a row may have taken all places. Lanes that have claimed one count it only when no lane of their
+                        // warp looks any longer. So where more threads than there are places come at the same time, all can be taken before anybody has found
+                        // that the table is full, and whoever has gone round it says so.
                         place = 0u;
-                        if (turn == 1u) { if (read({{Stop}}) != 0u) { turn = 4u; } }
+                        if (turn == 1u) {
+                            if (rounds_ != 0u) { atomicOr({{Stop}}, 1u); turn = 4u; }
+                            else { if (read({{Stop}}) != 0u) { turn = 4u; } }
+                            rounds_ += 1u;
+                        }
                     }
                 }
                 §end§
@@ -121,9 +128,11 @@ static class CudaFlowFrame
                     }
                     place += 1u;
                     if (place == places) {
-                        // Once a table is full, facts without a row may have taken all places.
+                        // As above.
                         place = 0u;
-                        if (read({{Stop}}) != 0u) { turn = 4u; }
+                        if (rounds_ != 0u) { atomicOr({{Stop}}, 1u); turn = 4u; }
+                        else { if (read({{Stop}}) != 0u) { turn = 4u; } }
+                        rounds_ += 1u;
                     }
                 }
                 §end§
