@@ -281,8 +281,8 @@ sealed partial class GpuSession
         var taken = new int[recording.LoopRounds.Count];
         for (var i = 0; i < taken.Length; i++)
         {
-            var (at, times) = recording.LoopRounds[i];
-            taken[i] = at < 0 ? times : times == 0 ? (int)Math.Min(final[at], 1) : Math.Min(RoundsAfter((int)final[at] * times), recording.MostRounds);
+            var (counter, times) = recording.LoopRounds[i];
+            taken[i] = counter < 0 ? times : times == 0 ? (int)Math.Min(final[counter], 1) : Math.Min(RoundsAfter((int)final[counter] * times), recording.MostRounds);
         }
 
         var next = options with { StartingMemory = most * 4, Tried = new() { Answer = Math.Max(size * 4, 1), Rounds = tried.Rounds, Taken = taken } };
