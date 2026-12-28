@@ -131,6 +131,7 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
         const int MostDelayed = 8;
         var isCounting = states == 1 && totals.Count > 0 && !totals.Contains(true);
         var delayed = new List<(int Column, int By)>();
+        var ofRows = new HashSet<int>();
         var making = isCounting && writes.Count is > 0 and <= MostDelayed && counted.All(c => c >= 0) ? Make(isDelayed: true) : Make(isDelayed: false);
         if (delayed.Any(d => d.By < 0))
         {
@@ -138,7 +139,7 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
             making = Make(isDelayed: false);
         }
 
-        var words = delayed.Sum(d => recorder.IsWide(d.Column) ? 2 : 1);
+        var words = delayed.Sum(d => ofRows.Contains(d.Column) ? 0 : recorder.IsWide(d.Column) ? 2 : 1);
         var form = !isCounting ? Fold.FormOf(states) : delayed.Count == 0 ? StateForm.One : words <= 2 ? StateForm.DelayedLittle : words <= 4 ? StateForm.DelayedMany : words <= 6 ? StateForm.Delayed : StateForm.DelayedFew;
         return (kernels.Add(() => new(Role.Finishing, rows, states, totals.Count)
         {
@@ -150,7 +151,7 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
                 .. Fold.IsWrittenOut(Target.Cuda, states) ? Enumerable.Range(0, states).Select(k => new Fill(Role.Case) { Texts = [$"{k}u"] }) : [new Fill(Role.Case) { Traits = Traits.Many, Texts = ["k"] }],
                 .. totals.Select((isWide, i) => new Fill(Role.Total) { Kind = isWide ? Primitive.U64 : Primitive.U32, Texts = [moving.Lines.Given[1 + i], making.Lines.Given[1 + i]] }),
                 .. counted.Select((c, r) => (c, r)).Where(p => p.c >= 0).Select(p => new Fill(Role.Counted, 2 + p.r, p.c)),
-                .. delayed.Select(d => new Fill(Role.Delayed, d.Column, d.By) { Kind = RegisterOf(d.Column) }),
+                .. delayed.Select(d => new Fill(Role.Delayed, d.Column, d.By) { Kind = RegisterOf(d.Column), Traits = ofRows.Contains(d.Column) ? Traits.Itself : Traits.None }),
             ],
         }, [begin, moving, making], rows), 1);
 
@@ -169,6 +170,7 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
                 return [after, .. amounts];
             });
             delayed.AddRange(places.Select(p => (p.Column, sums.IndexOf(p.Place))));
+            ofRows.UnionWith(made.DelayedRows);
             return made;
         }
     }

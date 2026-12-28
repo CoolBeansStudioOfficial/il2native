@@ -867,11 +867,11 @@ static class CudaFrames
         """;
 
         static string Kept(int each) => "Carried zero_; zero_.s = 0u; §for total§zero_.a§total§ = 0u; §end§\n" + CudaLibrary.Each(each, j => $$"""
-            §for delayed§§kind§ k{{j}}_§delayed§ = 0u; §end§
+            §for delayed§§if itself§§else§§kind§ k{{j}}_§delayed§ = 0u; §end§§end§
             if (row + {{32 * j}}u < rows) {
                 var step{{j}} = finish(row + {{32 * j}}u, zero_);
                 §for total§if (step{{j}}.a§total§ != 0u) { has§total§ = has§total§ | {{1u << j}}u; } §end§
-                §for delayed§k{{j}}_§delayed§ = x§delayed§; §end§
+                §for delayed§§if itself§§else§k{{j}}_§delayed§ = x§delayed§; §end§§end§
             }
             §for total§sum§total§ += popc(ballot((has§total§ & {{1u << j}}u) != 0u)); §end§
 
@@ -880,7 +880,7 @@ static class CudaFrames
         static string Put(int each) => CudaLibrary.Each(each, j => $$"""
             {
                 §for total§var mask§total§ = ballot((has§total§ & {{1u << j}}u) != 0u); var place§total§ = carried.a§total§ + popc(mask§total§ & ((1u << lane) - 1u)); carried.a§total§ += popc(mask§total§); §end§
-                §for delayed§if ((has§by§ & {{1u << j}}u) != 0u && place§by§ < §size column§) { §column§[place§by§] = k{{j}}_§delayed§; } §end§
+                §for delayed§if ((has§by§ & {{1u << j}}u) != 0u && place§by§ < §size column§) { §column§[place§by§] = §if itself§row + {{32 * j}}u§else§k{{j}}_§delayed§§end§; } §end§
             }
 
             """);

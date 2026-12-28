@@ -49,7 +49,7 @@ static class Roles
         Role.Library => ("", "text, shared", ""),
         Role.Counted => ("number script, number by", "", ""),
         Role.Bounded => ("sized column", "", ""),
-        Role.Delayed => ("sized column, number by", "", ""),
+        Role.Delayed => ("sized column, number by", "", "itself"),
         Role.Grown => ("sized slots_of, column index, sized ready, column first, column count_of, column follower", "one, two, depth, deepest", "keyed, hashed, placed, paired, listed, nested, awaited"),
         Role.Index => ("column next, sized heads", "hash", ""),
         Role.Word or Role.Other => ("column column, number register", "", ""),

@@ -866,6 +866,9 @@ sealed class KernelWriter
     /// <summary>If there is such, what would be stored waits in registers instead. It gets the columns, in their order, and the places.</summary>
     public IList<(int Column, Leaf Place)>? Delayed { get; set; }
 
+    /// <summary>Which of those columns get the number of the row that they are of, so that it need not wait anywhere.</summary>
+    public HashSet<int> DelayedRows { get; } = [];
+
     /// <summary>
     /// If there is such, only what would be stored at this place is kept, one word after another, as <see cref="KeepWords"/> does it, and nothing else is
     /// stored. The columns are those that it is for, in the order of the words.
@@ -893,6 +896,7 @@ sealed class KernelWriter
             {
                 Do(Act.KeepMade, value.Kind, x: delayed.Count, y: recorder.IsWide(column) ? 1 : 0, operands: Of(value));
                 delayed.Add((column, place));
+                if (value.Equals(Current) && !recorder.IsWide(column)) DelayedRows.Add(column);
             }
 
             return;
