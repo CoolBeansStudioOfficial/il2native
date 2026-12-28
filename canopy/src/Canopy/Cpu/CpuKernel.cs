@@ -871,6 +871,20 @@ public sealed class CpuColumns
         return new(all);
     }
 
+    /// <summary>Stores as many numbers below 256 as a vector has in bytes.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Narrow(Vector<int> numbers, byte[] column, int row)
+    {
+        if (Vector<int>.Count == 8)
+        {
+            var words = Vector256.Narrow(numbers.AsVector256().AsUInt32(), Vector256<uint>.Zero);
+            BinaryPrimitives.WriteUInt64LittleEndian(column.AsSpan(row, 8), Vector256.Narrow(words, Vector256<ushort>.Zero).AsUInt64().ToScalar());
+            return;
+        }
+
+        for (var i = 0; i < Vector<int>.Count; i++) column[row + i] = (byte)numbers[i];
+    }
+
     /// <summary>Makes a word at least as large as another.</summary>
     public static void Raise(ref int place, uint word, bool isShared)
     {

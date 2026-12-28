@@ -336,7 +336,7 @@ public static class Placing
     // What a kernel makes of only some of its rows is put together, whichever those are.
     static bool HasVector(Ref<Effect> effect) => effect.Do switch
     {
-        Act.Store => effect.Y == 0,
+        Act.Store => effect.Y != 1,
         Act.GrowColumn or Act.StoreMade => effect.From == Primitive.I32,
         Act.SkipUnless or Act.Grow or Act.EndOfGrow or Act.CountMade => true,
         _ => false,

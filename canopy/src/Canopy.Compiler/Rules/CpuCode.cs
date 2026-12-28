@@ -317,6 +317,7 @@ static class CpuCode
 
     static Write Stored(Ref<Instruction> line, int depth) => line.Do switch
     {
+        Act.Store when line.B == 2 => Texts.Indent(depth) + Row(line) + Write.Text(" = (byte)(") + AsStored(line, 1, false) + Write.Text(");\n"),
         Act.Store => Texts.Indent(depth) + Row(line) + Write.Text(" = ") + AsStored(line, 1, line.B == 1) + Write.Text(";\n"),
         Act.SetOne => Texts.Indent(depth) + Row(line) + Write.Text(" = 1;\n"),
         Act.Mark => Texts.Indent(depth) + Write.Text("if (") + Row(line) + Write.Text(" == 0) ") + Row(line) + Write.Text(" = 1;\n"),
@@ -375,6 +376,8 @@ static class CpuCode
 
     static Write Vector(Ref<Instruction> line, int depth) =>
         line.Do is >= Act.VectorKeep ? Compacted(line, depth)
+        : line.Do == Act.VectorStore && line.B == 2
+            ? Texts.Indent(depth) + Write.Text("global::Canopy.Cpu.CpuColumns.Narrow(") + Of(line, 0) + (line.Kind == Primitive.Bool ? Write.Text(" & global::System.Numerics.Vector<int>.One, ") : Write.Text(", ")) + Column(line.A) + Write.Text(", i);\n")
         : line.Do == Act.VectorStore
             ? Texts.Indent(depth) + Write.Text("(") + Of(line, 0) + (line.Kind == Primitive.Bool ? Write.Text(" & global::System.Numerics.Vector<int>.One).CopyTo(") : Write.Text(").CopyTo(")) + Column(line.A) + Write.Text(", i);\n")
             : Texts.Indent(depth) + Write.Text("var ") + Name(line) + Write.Text(" = ") + VectorValue(line) + Write.Text(";\n");
