@@ -1177,23 +1177,12 @@ partial class CpuRun
         // The classes of rows are the bytes of a column, or a kernel says them. The table is filled from a row of each class that there is. Only
         // where many rows have a column of bytes is it filled from one that has every byte once, which is less than to look at all rows.
         const int Many = 1 << 16;
-        Array held, kept;
+        var bytes = columns[along.Class] as byte[];
         int[] of;
         if (along.Classify >= 0 || rows < Many)
         {
-            // A kernel writes numbers, and the table is looked up by bytes.
-            var (numbers, classify) = ((int[]?)null, along.Classify >= 0 ? program.Cpu[along.Classify] : null);
-            byte[] classes;
-            if (classify is not null)
-            {
-                Charge(5L * rows);
-                numbers = arrays.Rent<int>(rows);
-                classes = GC.AllocateUninitializedArray<byte>(rows);
-                columns[along.Class] = numbers;
-            }
-            else classes = (byte[])columns[along.Class]!;
-
-            (held, kept) = (classes, columns[along.Class]!);
+            var classify = along.Classify >= 0 ? program.Cpu[along.Classify] : null;
+            var classes = classify is null ? bytes! : bytes = Column(along.Class)!;
             var found = new int[workers.PartsOf(rows)][];
             workers.For(rows, (part, from, to) =>
             {
@@ -1202,12 +1191,7 @@ partial class CpuRun
                 for (var begin = from; begin < to; begin += Machine.Block)
                 {
                     var end = Math.Min(begin + Machine.Block, to);
-                    if (classify is not null)
-                    {
-                        classify(columns, begin, end, new("") { Carried = [] });
-                        Machine.Narrow(numbers!, classes, begin, end);
-                    }
-
+                    classify?.Invoke(columns, begin, end, new("") { Carried = [] });
                     Machine.FindRows(classes, begin, end, mine);
                 }
             });
@@ -1221,12 +1205,10 @@ partial class CpuRun
         }
         else
         {
-            held = kept = columns[along.Class]!;
             of = [.. Enumerable.Range(1, 256)];
             columns[along.Class] = every;
         }
 
-        var bytes = (byte[])held;
         var before = Column(along.Before)!;
         var after = Column(along.After);
         var carried = new long[size + along.Totals];
@@ -1266,16 +1248,16 @@ partial class CpuRun
         // The kernel says what the first row is given.
         kernel(columns, 0, 0, one);
         var start = (byte)Number(carried);
-        columns[along.Class] = kept;
+        columns[along.Class] = bytes;
 
         var parts = workers.PartsOf(rows);
         var (ends, written) = (new byte[parts][], new int[parts]);
-        workers.For(rows, (part, from, to) => written[part] = machine.Run(bytes, before, after, from, to, part == 0 ? start : -1, ends[part] = new byte[Machine.Most]));
+        workers.For(rows, (part, from, to) => written[part] = machine.Run(bytes!, before, after, from, to, part == 0 ? start : -1, ends[part] = new byte[Machine.Most]));
         var starts = new byte[parts];
         for (var part = 1; part < parts; part++) starts[part] = ends[part - 1][part == 1 ? 0 : starts[part - 1]];
         workers.For(rows, (part, from, _) =>
         {
-            if (part > 0) machine.Write(bytes, before, after, from, written[part], starts[part]);
+            if (part > 0) machine.Write(bytes!, before, after, from, written[part], starts[part]);
         });
 
         byte[]? Column(int column)

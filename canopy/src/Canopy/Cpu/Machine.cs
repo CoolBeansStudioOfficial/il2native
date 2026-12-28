@@ -74,17 +74,6 @@ sealed class Machine
         }
     }
 
-    /// <summary>Numbers below 256, as bytes.</summary>
-    public static void Narrow(int[] numbers, byte[] bytes, int from, int to)
-    {
-        var i = from;
-        for (; i + 32 <= to; i += 32)
-            Vector256.Narrow(
-                Vector256.Narrow(Vector256.Create(numbers, i).AsUInt32(), Vector256.Create(numbers, i + 8).AsUInt32()),
-                Vector256.Narrow(Vector256.Create(numbers, i + 16).AsUInt32(), Vector256.Create(numbers, i + 24).AsUInt32())).CopyTo(bytes, i);
-        for (; i < to; i++) bytes[i] = (byte)numbers[i];
-    }
-
     /// <summary>
     /// Goes over rows from <paramref name="from"/> to <paramref name="to"/>. Once all states have become the same, what the state is before
     /// a row is written whatever it was at the first.

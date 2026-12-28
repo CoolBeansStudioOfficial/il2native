@@ -788,7 +788,7 @@ sealed class KernelWriter
     /// <summary>The columns that bodies of a kernel of several have given something.</summary>
     readonly HashSet<int> given = [];
 
-    void StoreColumn(int column, Leaf place, Leaf value) => Do(Act.Store, value.Kind, x: column, y: recorder.IsWide(column) ? 1 : 0, operands: [Of(place), Of(value)]);
+    void StoreColumn(int column, Leaf place, Leaf value) => Do(Act.Store, value.Kind, x: column, y: recorder.IsWide(column) ? 1 : recorder.StoredAs(column) == Primitive.U8 ? 2 : 0, operands: [Of(place), Of(value)]);
 
     public void Store(int column, Leaf value, int scale = 1, int piece = 0) =>
         StoreOrPass(column, scale == 1 ? Current : Op(BinaryKind.Add, Op(BinaryKind.Multiply, Current, Int(scale)), Int(piece)), value);

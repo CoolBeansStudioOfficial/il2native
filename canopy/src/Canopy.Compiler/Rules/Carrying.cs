@@ -212,7 +212,7 @@ public static class Carrying
     static Facts<Argument> ClassesOfTable(Table<GoingAlong> all, Table<ClassedBy> classed) =>
         from one in all.Rows
         join found in classed on one.Solved equals found.Solved
-        select new Argument(one.In, one.At, Parameter.AlongClass, 0, 0, 0, Hand.NewColumn(Stored.Narrow), null);
+        select new Argument(one.In, one.At, Parameter.AlongClass, 0, 0, 0, Hand.NewColumn(Stored.Small), null);
 
     [Rule]
     static Facts<Argument> ClassKernel(Table<GoingAlong> all, Table<ClassedBy> classed) =>
@@ -230,14 +230,14 @@ public static class Carrying
     static Facts<Argument> BeforeOfTable(Table<GoingAlong> all) =>
         from one in all.Rows
         where one.Solved.IsTabled
-        select new Argument(one.In, one.At, Parameter.AlongBefore, 0, 0, 0, Hand.NewColumn(Stored.Text), null);
+        select new Argument(one.In, one.At, Parameter.AlongBefore, 0, 0, 0, Hand.NewColumn(Stored.Small), null);
 
     /// <summary>What the state is after each row has a column too if anything asks.</summary>
     [Rule]
     static Facts<Argument> AfterOfTable(Table<GoingAlong> all) =>
         from one in all.Rows
         where one.Solved.IsTabled
-        select new Argument(one.In, one.At, Parameter.AlongAfter, 0, 0, 0, one.Solved.IsReadAfter ? Hand.NewColumn(Stored.Text) : Hand.Number(-1), null);
+        select new Argument(one.In, one.At, Parameter.AlongAfter, 0, 0, 0, one.Solved.IsReadAfter ? Hand.NewColumn(Stored.Small) : Hand.Number(-1), null);
 
     [Rule]
     static Facts<Argument> NoTable(Table<GoingAlong> all) =>
