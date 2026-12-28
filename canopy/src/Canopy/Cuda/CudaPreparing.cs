@@ -510,6 +510,75 @@ static class CudaPreparing
         // All threads: an address that lies in what has moved goes along.
         ulong moved(ulong address, ulong from, ulong size, ulong to) { return address >= from && address < from + size ? address - (from - to) : address; }
 
+        // All threads: copies so many numbers of 64 bits to where they do not overlap with what they are.
+        void carry(ulong* source, ulong* target, ulong piece) {
+            // One block does all of it, and a thread waits for what it reads. So each asks for eight numbers before it waits for the first.
+            var w = (ulong)tid;
+            for (; w + 1792ul < piece; w += 2048ul) {
+                var w0 = source[w];
+                var w1 = source[w + 256ul];
+                var w2 = source[w + 512ul];
+                var w3 = source[w + 768ul];
+                var w4 = source[w + 1024ul];
+                var w5 = source[w + 1280ul];
+                var w6 = source[w + 1536ul];
+                var w7 = source[w + 1792ul];
+                target[w] = w0;
+                target[w + 256ul] = w1;
+                target[w + 512ul] = w2;
+                target[w + 768ul] = w3;
+                target[w + 1024ul] = w4;
+                target[w + 1280ul] = w5;
+                target[w + 1536ul] = w6;
+                target[w + 1792ul] = w7;
+            }
+            for (; w < piece; w += 256ul) { target[w] = source[w]; }
+            sync();
+        }
+
+        // All threads: whatever has an address in a column that has moved gets the new one.
+        void follow(uint i, ulong from, ulong size, ulong at_) {
+            var first_slot = orders[7] & 0x7fffffffu;
+            var last_slot = orders[8];
+            var held_near = orders[1];
+            for (uint s = first_slot + 2u * tid; s < last_slot; s += 512u) {
+                var held = state[s];
+                var now_ = moved(held, from, size, at_);
+                if (now_ != held) { state[s] = now_; }
+            }
+            for (uint k = tid; k < held_near; k += 256u) {
+                var number = orders[NUMBERS + k];
+                if (number >= first_slot && number < last_slot && (number - first_slot) % 2u == 0u) { near[{{Fixed}}u + k] = moved(near[{{Fixed}}u + k], from, size, at_); }
+            }
+            if (tid == 0u) { set_place_start(i, at_); }
+            sync();
+        }
+
+        // All threads: pushes the columns from one on up to the end of the heap, so that what is free behind the one before it is in one piece.
+        void push_apart(uint first) {
+            var top = near[7] + (near[4] & ~15ul);
+            for (uint i = (uint)near[5]; i > first; i--) {
+                var from = place_start(i - 1u);
+                var size = place_size(i - 1u);
+                var bytes_ = taken(size);
+                var gap = top - bytes_ - from;
+                sync();
+                if (gap == 0ul || gap < size / 64ul) {
+                    top = from;
+                    continue;
+                }
+                var to_ = from + gap;
+                var left = bytes_;
+                while (left > 0ul) {
+                    var piece = min(gap, left);
+                    left -= piece;
+                    carry((ulong*)(from + left), (ulong*)(to_ + left), piece / 8ul);
+                }
+                follow(i - 1u, from, size, to_);
+                top = to_;
+            }
+        }
+
         // All threads: pushes the columns down, in the order of their places, so that what is free is in one piece behind them. A column
         // whose gap is less than a 64th of it stays, so that none is copied in more than 64 pieces. Whatever has an address has it in a
         // slot: the column it is of, the slot that a column which got longer where it is lent its address to, and the slots of parts of a
@@ -517,9 +586,6 @@ static class CudaPreparing
         // start of one that it moves with, or nobody reads it.
         void push_together() {
             var count = (uint)near[5];
-            var first_slot = orders[7] & 0x7fffffffu;
-            var last_slot = orders[8];
-            var held_near = orders[1];
             var at_ = near[7];
             for (uint i = 0u; i < count; i++) {
                 var from = place_start(i);
@@ -538,41 +604,10 @@ static class CudaPreparing
                     var source = (ulong*)(from + done);
                     var target = (ulong*)(at_ + done);
 
-                    // One block does all of it, and a thread waits for what it reads. So each asks for eight numbers before it waits for the first.
-                    var w = (ulong)tid;
-                    for (; w + 1792ul < piece; w += 2048ul) {
-                        var w0 = source[w];
-                        var w1 = source[w + 256ul];
-                        var w2 = source[w + 512ul];
-                        var w3 = source[w + 768ul];
-                        var w4 = source[w + 1024ul];
-                        var w5 = source[w + 1280ul];
-                        var w6 = source[w + 1536ul];
-                        var w7 = source[w + 1792ul];
-                        target[w] = w0;
-                        target[w + 256ul] = w1;
-                        target[w + 512ul] = w2;
-                        target[w + 768ul] = w3;
-                        target[w + 1024ul] = w4;
-                        target[w + 1280ul] = w5;
-                        target[w + 1536ul] = w6;
-                        target[w + 1792ul] = w7;
-                    }
-                    for (; w < piece; w += 256ul) { target[w] = source[w]; }
-                    sync();
+                    carry(source, target, piece);
                 }
 
-                for (uint s = first_slot + 2u * tid; s < last_slot; s += 512u) {
-                    var held = state[s];
-                    var now_ = moved(held, from, size, at_);
-                    if (now_ != held) { state[s] = now_; }
-                }
-                for (uint k = tid; k < held_near; k += 256u) {
-                    var number = orders[NUMBERS + k];
-                    if (number >= first_slot && number < last_slot && (number - first_slot) % 2u == 0u) { near[{{Fixed}}u + k] = moved(near[{{Fixed}}u + k], from, size, at_); }
-                }
-                if (tid == 0u) { set_place_start(i, at_); }
-                sync();
+                follow(i, from, size, at_);
                 at_ = at_ + bytes_;
             }
         }
@@ -810,8 +845,9 @@ static class CudaPreparing
             }
 
             // A column that has free behind it what it lacks gets longer where it is. What is in it stays, so the other slot gets the address
-            // with no bytes: the kernel that copies finds nothing to do, and nothing is adopted.
-            if (lengthens && near[b + 1u] != 0ul) {
+            // with no bytes: the kernel that copies finds nothing to do, and nothing is adopted. Where there is not enough free for another place beside this one, but for
+            // what it lacks, the columns behind it make way. So a run needs no more than what is in use at most, however its columns lie.
+            for (uint attempt = 0u; lengthens && near[b + 1u] != 0ul && attempt < 2u; attempt++) {
                 locate(slot_of(b), none);
                 var at_ = found[0];
                 var end = near[7] + near[4];
@@ -833,6 +869,10 @@ static class CudaPreparing
                     sync();
                     return;
                 }
+                var free = near[4] - near[2];
+                if (attempt != 0u || free >= taken(size) || free + taken(near[b + 1u]) < taken(size)) { break; }
+                push_together();
+                push_apart(at_ + 1u);
             }
             if (size != 0ul) {
                 var isWish = step == {{(int)Step.PlaceIfAllowed}}u;
