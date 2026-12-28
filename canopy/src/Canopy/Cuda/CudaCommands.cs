@@ -16,7 +16,7 @@ static class CudaCommands
         "at(1u)",
         "return arg(3u) == 0u ? words(2u)[row] : words(2u)[words(3u)[row]];",
         "words(4u)[row] = place;",
-        "if (arg(6u) != 0u) { words(4u)[rows] = (uint)min(total, 0xfffffffful); } if (arg(5u) != 0u) { state[arg(5u)] = total; }");
+        "if (arg(6u) != 0u) { words(4u)[rows] = (uint)min(total, 0xfffffffful); } if (arg(5u) != 0u) { state[arg(5u)] = total; }", isMany: true);
 
     /// <summary>
     /// Its part of an epoch, rows, input, result, sums. The same with 64 bits, which the status has no room for: tiles' own sums, then sums

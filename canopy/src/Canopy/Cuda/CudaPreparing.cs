@@ -160,7 +160,8 @@ static class CudaPreparing
         // in all their columns. The last of these, which e says, makes what they have count as needed.
         Step.TrimToFit => "pr---",
 
-        // The run lacks room if the first chain has too few statuses for a rows, with b of them in a tile that has c statuses.
+        // The run lacks room if the first chain has too few statuses for a rows, with b of them in a tile that has c statuses. A row has a number of 31 bits, so more rows than
+        // that would have to be stored somewhere, which the run says too.
         Step.Tiles => "r----",
         _ => "-----",
     };
@@ -931,6 +932,10 @@ static class CudaPreparing
                 if (tiles > near[{{CudaState.Tiles}}] / {{CudaSession.MoreInFirst + CudaSession.ChainsAside}}ul * {{CudaSession.MoreInFirst}}ul) {
                     near[0] = 1ul;
                     near[6] = max(near[4] + 1ul, (tiles / {{CudaSession.MoreInFirst}}ul + 1ul) * {{CudaSession.RoomOfStatus}}ul);
+                }
+                if (near[a] > 0x7ffffffful) {
+                    near[0] = 1ul;
+                    near[6] = max(near[4] + 1ul, near[a] * 8ul);
                 }
             }
             else { near[1] = near[a] == 0ul ? 1ul : 0ul; }

@@ -232,20 +232,23 @@ static class WgslFrames
             if (member == 0u) { say(tile, through, 2u); }
             if ((tile + 1u) * 4096u >= rows && member == 0u) { heap[state[script[0]] + 1u] = through; }
             let first = ahead + place_ + ahead_in_group;
-            // Where each column begins is read once, not for every row.
-            §for kept§
-            let base§kept§ = §place column§;
+            // Where each column begins is read once, not for every row, and so is how many words it has: there may be room for fewer rows than there are.
+            §for delayed§
+            let base§delayed§ = §place column§;
+            let most§delayed§ = §size column§;
             §end§
             for (var j = 0u; j < own; j++) {
                 let to_ = first + j;
                 var from_ = j * {{words}}u;
-                §for kept§
+                §for delayed§
                 §if wide§
-                heap[base§kept§ + 2u * to_] = record[from_];
-                heap[base§kept§ + 2u * to_ + 1u] = record[from_ + 1u];
+                if (2u * to_ + 1u < most§delayed§) {
+                    heap[base§delayed§ + 2u * to_] = record[from_];
+                    heap[base§delayed§ + 2u * to_ + 1u] = record[from_ + 1u];
+                }
                 from_ += 2u;
                 §else§
-                heap[base§kept§ + to_] = record[from_];
+                if (to_ < most§delayed§) { heap[base§delayed§ + to_] = record[from_]; }
                 from_ += 1u;
                 §end§
                 §end§
@@ -906,14 +909,14 @@ static class WgslFrames
             let item = (group.y * 32768u + group.x) * 64u + member;
             if (item >= at(0u)) { return; }
             §if begins§
-            // Every source of rows has as many items as it has rows, for each use.
+            // Every source of rows has as many items as it has rows, for each use. Rounds before may have done some of them.
             var low = 0u;
             var high = script[11];
             while (high - low > 1u) {
                 let middle = (low + high) / 2u;
                 if (state[script[8] + middle] <= item) { low = middle; } else { high = middle; }
             }
-            let left = item - state[script[8] + low];
+            let left = item - state[script[8] + low] + state[script[12] + low];
             let rows = state[script[10] + low];
             let which = firsts[low] + left / rows;
             let row = 0u;

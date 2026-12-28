@@ -139,6 +139,8 @@ static class GpuCommands
 
         // Whether what is placed now may be left out.
         var<private> can_fail: bool;
+        // Whether what is placed now has more room than anybody needs, so that it does not count as needed.
+        var<private> is_spare: bool;
         // Whether what is placed now is a column that grows. It goes where it has as much free again behind it, or else where it at least
         // leaves every column that grows as much free behind it as it has, or else to the end of what free there is.
         var<private> grows: bool;
@@ -203,7 +205,7 @@ static class GpuCommands
                 }
             }
             if (is_full && can_fail) { return; }
-            state[3] = max(state[3], used);
+            if (!is_spare) { state[3] = max(state[3], used - min(used, state[{{GpuState.Spare}}])); }
             if (is_full) {
                 state[0] = 1u;
                 state[6] = select(used, add(state[4], size), used <= state[4]);
@@ -268,6 +270,22 @@ static class GpuCommands
                     if (state[0] != 0u || state[1] != 0u || isIdle) { taken = 0u; }
                     state[9] = first;
                     state[10] = first + taken;
+                    arguments[3u * a] = min(taken, 32768u);
+                    arguments[3u * a + 1u] = select(1u, (taken - 1u) / 32768u + 1u, taken > 32768u);
+                    arguments[3u * a + 2u] = 1u;
+                    continue;
+                }
+                if (step == 34u) {
+                    // Some of a kernel's groups, or all that are left: its argument, the rows, how many a group has, how many times as many as fit in one direction come before, and
+                    // whether others come after. A row has a number of 31 bits, and more rows than that would have to be stored somewhere, for which there is no room.
+                    if (state[b] > 0x7fffffffu && state[0] == 0u && state[1] == 0u) {
+                        state[0] = 1u;
+                        state[6] = 0xffffffffu;
+                    }
+                    let groups = select(0u, (state[b] - 1u) / c + 1u, state[b] != 0u);
+                    let left = groups - min(groups, d * 32768u);
+                    var taken = select(left, min(left, 32768u), e != 0u);
+                    if (state[0] != 0u || state[1] != 0u || isIdle) { taken = 0u; }
                     arguments[3u * a] = min(taken, 32768u);
                     arguments[3u * a + 1u] = select(1u, (taken - 1u) / 32768u + 1u, taken > 32768u);
                     arguments[3u * a + 2u] = 1u;
@@ -388,6 +406,42 @@ static class GpuCommands
                         those |= those >> 2u;
                         those |= those >> 1u;
                         state[a] = countOneBits(those & 0x01010101u) & 1u;
+                    }
+                    // A place for rows of which nobody knows how many there will be: for all of so many, or for as many as there is room for
+                    // next to each other. This column has c words for each, and together with those that get a place after it for the same rows d.
+                    case 31u: {
+                        can_fail = true;
+                        is_spare = true;
+                        var widest = 0u;
+                        var begins_at = 0u;
+                        for (var k = 0u; k <= held; k++) {
+                            var ends_at = state[4];
+                            if (k < held) { ends_at = PLACES[FIRST + 3u * k + 1u]; }
+                            widest = max(widest, ends_at - begins_at);
+                            if (k < held) { begins_at = PLACES[FIRST + 3u * k + 1u] + PLACES[FIRST + 3u * k + 2u]; }
+                        }
+                        // A column begins at a multiple of four words, so up to three of them are lost with each.
+                        place(a, multiply(min(state[b], (widest - min(widest, 4u * d)) / d), c));
+                        state[{{GpuState.Spare}}] += rounded(state[a + 1u]);
+                        can_fail = false;
+                        is_spare = false;
+                    }
+                    // Rows, if the column has fewer words than so many others need.
+                    case 32u: { if (multiply(state[b], c) > state[d + 1u]) { state[a] = state[e]; } }
+                    // A column that gets room for exactly so many rows. If its content is not made again, it had more and gives that back.
+                    case 33u: {
+                        let size = multiply(state[b], c);
+                        let had = state[a + 1u];
+                        state[{{GpuState.Spare}}] -= min(state[{{GpuState.Spare}}], rounded(had));
+                        if (state[d] != 0u || size == 0u) {
+                            release(a);
+                            place(a, size);
+                        } else if (size < had) {
+                            state[2] -= rounded(had) - rounded(size);
+                            PLACES[find(a) + 2u] = rounded(size);
+                            state[a + 1u] = size;
+                        }
+                        state[3] = max(state[3], state[2] - min(state[2], state[{{GpuState.Spare}}]));
                     }
                     // A place inside another one.
                     case 28u: { state[a] = state[b] + state[c] * d; }
@@ -1453,7 +1507,11 @@ static class GpuCommands
     /// <param name="isWide">Whether the amounts and the totals have two words.</param>
     /// <param name="empty">What the one workgroup of no rows does.</param>
     /// <param name="of">The amount of a narrow <c>row</c>.</param>
-    static string AtOnce(string body, bool isWide = false, string empty = "", string of = "v", string first = "", string together = "", string? amounts = null)
+    /// <param name="isMany">
+    /// Whether narrow amounts may have a total with more than 32 bits. One with more than 31 is as large as a number can be then, which is said by what is left of the amounts
+    /// without their last 12 bits: that cannot run over.
+    /// </param>
+    static string AtOnce(string body, bool isWide = false, string empty = "", string of = "v", string first = "", string together = "", string? amounts = null, bool isMany = false)
     {
         var (part, value, words) = isWide ? ("vec4<u32>", "vec2<u32>", 4) : ("u32", "u32", 2);
         var helpers = amounts is not null ? amounts + Adding : isWide
@@ -1490,7 +1548,7 @@ static class GpuCommands
                   return select(vec4<u32>(), amounts_of(heap[(at(1u) + row) >> 2u]), vec4<u32>(row, row + 1u, row + 2u, row + 3u) < vec4<u32>(rows));
               }
 
-              """.Replace("AMOUNTS", of) + Adding;
+              """.Replace("AMOUNTS", of) + (isMany ? Adding.Replace("return a + b;", "return select(a + b, 0xffffffffu, a + b < a);") : Adding);
 
         // Four rows that follow each other are read by one access where a row takes one word.
         var read = isWide
@@ -1514,7 +1572,7 @@ static class GpuCommands
                           amounts[4u * k + j] = four[j];
                           held += four[j];
                       }
-              """;
+              """ + (isMany ? "\n                      let coarse = four >> vec4<u32>(12u);\n                      many += coarse.x + coarse.y + coarse.z + coarse.w;" : "");
         return (Subgroups + AtOnceCommon + helpers + "\n\n" + $$"""
             var<workgroup> tile_: u32;
             var<workgroup> parts: array<{{part}}, 32>;
@@ -1522,6 +1580,7 @@ static class GpuCommands
             var<workgroup> looks_at: u32;
             var<workgroup> stalls: u32;
             var<workgroup> found: array<atomic<u32>, 4>;
+            {{(isMany ? "var<workgroup> manys: array<u32, 32>;" : "")}}
 
             fn say(tile: u32, sum: {{value}}, kind: u32) {
                 let place = {{words}}u + {{words}}u * tile;
@@ -1548,21 +1607,25 @@ static class GpuCommands
                 var amounts: array<{{part}}, 16>;
                 var helds: array<{{part}}, 4>;
                 var sum = {{part}}();
+                {{(isMany ? "var many = 0u;" : "")}}
                 for (var k = 0u; k < 4u; k++) {
                     var held = {{part}}();
                     {{read}}
                     helds[k] = held;
                     sum += subgroupAdd(held);
                 }
+                {{(isMany ? "let coarse_sum = subgroupAdd(many);\n                if (lane == 0u) { manys[subgroup] = coarse_sum; }" : "")}}
                 if (lane == 0u) { parts[subgroup] = sum; }
                 workgroupBarrier();
                 var place_ = {{part}}();
                 var all = {{part}}();
+                {{(isMany ? "var coarse_all = 0u;" : "")}}
                 for (var i = 0u; i < 256u / lanes; i++) {
                     if (i == subgroup) { place_ = all; }
                     all += parts[i];
+                    {{(isMany ? "coarse_all += manys[i];" : "")}}
                 }
-                let total = whole_of(all);
+                let total = {{(isMany ? "select(whole_of(all), 0xffffffffu, coarse_all >= 0x80000u)" : "whole_of(all)")}};
                 if (member == 0u) {
                     before = {{value}}();
                     looks_at = tile;
@@ -1594,7 +1657,9 @@ static class GpuCommands
                     // Nobody knows whether that workgroup ever goes on.
                     let theirs = (stalled - 1u) * {{RowsAtOnce}}u + member;
                     var own = {{part}}();
-                    for (var i = 0u; i < 16u; i++) { own += amount_of(theirs + 256u * i, rows); }
+                    {{(isMany
+                        ? "var own_coarse = 0u;\n                    for (var i = 0u; i < 16u; i++) { let one = amount_of(theirs + 256u * i, rows); own += one; own_coarse += one >> 12u; }\n                    let coarse_there = subgroupAdd(own_coarse);\n                    if (lane == 0u) { atomicAdd(&found[1], coarse_there); }"
+                        : "for (var i = 0u; i < 16u; i++) { own += amount_of(theirs + 256u * i, rows); }")}}
                     let together = subgroupAdd(own);
                     if (lane == 0u) {
                         {{(isWide ? "for (var i = 0u; i < 4u; i++) { atomicAdd(&found[i], together[i]); }" : "atomicAdd(&found[0], together);")}}
@@ -1602,7 +1667,7 @@ static class GpuCommands
                     workgroupBarrier();
                     if (member == 0u) {
                         var theirsAll = {{part}}();
-                        {{(isWide ? "for (var i = 0u; i < 4u; i++) { theirsAll[i] = atomicLoad(&found[i]); }" : "theirsAll = atomicLoad(&found[0]);")}}
+                        {{(isWide ? "for (var i = 0u; i < 4u; i++) { theirsAll[i] = atomicLoad(&found[i]); }" : isMany ? "theirsAll = select(atomicLoad(&found[0]), 0xffffffffu, atomicLoad(&found[1]) >= 0x80000u);" : "theirsAll = atomicLoad(&found[0]);")}}
                         let whole = whole_of(theirsAll);
                         say(stalled - 1u, whole, select(1u, 2u, stalled == 1u));
                         before = plus(before, whole);
@@ -1728,7 +1793,7 @@ static class GpuCommands
 
     // Rows, amounts, unused, totals before each row. There is one entry after the last row, for the total of all.
     public static readonly string TotalsAtOnce = AtOnce(
-        "stored[j] = place;", empty: "set_word(at(3u), 0u);", first: SayLast, together: StoreFour);
+        "stored[j] = place;", empty: "set_word(at(3u), 0u);", first: SayLast, together: StoreFour, isMany: true);
 
     // Rows, words of bits, unused, how many bits are set before each word. There is one entry after the last word.
     public static readonly string BitTotalsAtOnce = AtOnce(

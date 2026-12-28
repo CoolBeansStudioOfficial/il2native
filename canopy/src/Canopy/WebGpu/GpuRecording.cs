@@ -23,7 +23,7 @@ sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow, bool Is
 /// </summary>
 sealed class GpuRecording
 {
-    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Lengthen, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part, Cut, IsOdd }
+    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Lengthen, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part, Cut, IsOdd, PlaceForNow, IfShort, Fit, Batch }
 
     readonly Schedule schedule;
     readonly int alignment;
@@ -223,6 +223,23 @@ sealed class GpuRecording
         }
     }
 
+    /// <summary>
+    /// Runs a kernel that finds totals in one pass in several dispatches, each with so many workgroups at most, because drivers end one that takes some seconds, and nobody knows how many
+    /// pairs of a join there are. Its workgroups take one tile after another whichever dispatch they are of. In a loop there is one for all, because there are so many dispatches already.
+    /// </summary>
+    void RunInBatches(int rows, int[] numbers, int kernel)
+    {
+        var (start, batches) = (Write(numbers.Select(n => (uint)n)), isInLoop ? 1 : Batches);
+        for (var i = 0; i < batches; i++)
+        {
+            Add(Step.Batch, Works, rows, GpuCommands.RowsAtOnce, i, i + 1 < batches ? 1 : 0);
+            waiting.Add(new(kernel, null, start, Works++, rule, IsSaying: true));
+        }
+    }
+
+    /// <summary>With as many workgroups each as a dispatch has in one direction, these are enough for as many rows as have numbers.</summary>
+    const int Batches = 16;
+
     readonly KernelArguments arguments = new();
 
     int Write(IEnumerable<uint> numbers)
@@ -238,6 +255,8 @@ sealed class GpuRecording
     /// <summary>Ends a preparation. What follows can use what its kernels write, and the room of what only they needed.</summary>
     void Flush()
     {
+        foreach (var add in lastSteps) add();
+        lastSteps.Clear();
         if (preparation.Count == 0) return;
         CountPlaced();
         Add(Step.End, 0);
@@ -248,7 +267,15 @@ sealed class GpuRecording
         preparation.Clear();
         waiting.Clear();
         ReleaseFinished();
+        foreach (var add in nextSteps) add();
+        nextSteps.Clear();
     }
+
+    /// <summary>
+    /// What a preparation does after everything that commands have asked of it, and what the next one does before that. Room that nobody may need in the end is given out last
+    /// and given back first, so that no other column misses it.
+    /// </summary>
+    readonly List<Action> lastSteps = [], nextSteps = [];
 
     /// <summary>Follows what a preparation gives a place, and what it frees.</summary>
     void CountPlaced()
@@ -257,7 +284,7 @@ sealed class GpuRecording
         {
             var (step, slot) = ((Step)preparation[i], (int)preparation[i + 1]);
             if (step == Step.Release) placed.Remove(slot);
-            if (step is not (Step.Place or Step.PlaceIfAllowed or Step.Lengthen or Step.Double or Step.Adopt or Step.Renew or Step.Move)) continue;
+            if (step is not (Step.Place or Step.PlaceForNow or Step.Fit or Step.PlaceIfAllowed or Step.Lengthen or Step.Double or Step.Adopt or Step.Renew or Step.Move)) continue;
             placed.Add(slot);
             if (isInLoop) placedInLoop.Add(slot);
             mostPlaced = Math.Max(mostPlaced, placed.Count + placedInLoop.Count);
@@ -518,12 +545,19 @@ sealed class GpuRecording
     /// </summary>
     bool IsAtOnce => HasAtOnce && doublings >= atOnceFrom;
 
+    /// <summary>The row counts of pairs that nobody stores, because the one kernel that reads them finds them.</summary>
+    readonly HashSet<int> unstored = [];
+
+    /// <summary>Whether there are such pairs.</summary>
+    public bool HasPairs => unstored.Count > 0;
+
     /// <summary>
     /// Whether the kernel that stores, of that number, has one after it that counts too, and the run takes that one. A kernel that is run in
     /// parts, so that a submission does not take long, is not one of them.
     /// </summary>
-    bool IsInOnePass(int storing) =>
-        IsAtOnce && parts == 1 && storing + 1 < kernels.Count && GpuCommands.NeedsSubgroups(kernels[storing + 1]);
+    /// <param name="rows">The row count that it goes over. Of pairs there may be many however small the inputs are, and in one pass nothing is stored for each.</param>
+    bool IsInOnePass(int storing, int rows) =>
+        (IsAtOnce || (HasAtOnce && unstored.Contains(rows))) && parts == 1 && storing + 1 < kernels.Count && GpuCommands.NeedsSubgroups(kernels[storing + 1]);
 
     /// <summary>Room for what the workgroups of a kernel that does it all in one pass say, zero at first. It is free to use after a pause.</summary>
     /// <param name="words">How many words say a total.</param>
@@ -1111,8 +1145,14 @@ sealed class GpuRecording
         var (one, facts, sources, stride) = (Rows(Schedule.One), advance.Facts, advance.Uses.Length, advance.RecordWords);
         var (before, first, rows) = (NewCounts(sources + 1), NewCounts(sources), NewCounts(sources));
 
-        // Where the new rows of each fact are put, and how many of its rows have been gone over. There may be more of them than one round takes.
-        var (writeFirst, done) = (NewCounts(facts.Length), NewCounts(facts.Length));
+        // Where the new rows of each fact are put.
+        var writeFirst = NewCounts(facts.Length);
+
+        // How many rows a part may find in a round, up to which item everything was done in it, and how many the first item has led to.
+        var (mostFound, reached, ofFirst) = (NewCount(), NewCount(), NewCount());
+
+        // How many items of each source were done in rounds before, of the rows that are being gone over.
+        var done = NewCounts(sources);
         var grows = Array.ConvertAll(facts, _ => NewCount());
         var known = Array.ConvertAll(facts, f => Rows(f.Rows));
         var (logged, loggedBefore, nothing) = (NewCount(), NewCount(), NewCount());
@@ -1192,9 +1232,12 @@ sealed class GpuRecording
             // Every part of rules goes over what the one before it has found, which is counted first.
             var (items, owner, member, nexts) = (NewCount(), 0, 0, 0);
             Add(Step.Scale, items, before + sources, 1);
+            Add(Step.Scale, reached, before + sources, 1);
+            Add(Step.Scale, ofFirst, one, 1);
             stop?.Invoke(items);
             Add(Step.Break, items);
             var records = new List<(int Count, int Slot)>();
+            var owners = new List<int>();
             for (var p = 0; p < advance.Parts.Length; p++)
             {
                 var part = advance.Parts[p];
@@ -1213,26 +1256,30 @@ sealed class GpuRecording
                     Place(record, items, stride);
                 }
 
-                Run(null, items, [items, firsts, counted, next, record, nexts, owner, member, before, first, rows, sources], advance.Kernel + p);
-                if (p > 0) finished.AddRange([nexts, owner, member]);
+                Run(null, items, [items, firsts, counted, next, record, nexts, owner, member, before, first, rows, sources, done], advance.Kernel + p);
+                if (p > 0) finished.AddRange([nexts, member]);
                 if (!part.GoesOn) break;
                 var places = PlaceTotals(items);
                 foreach (var _ in Totals(counted, items, places)) Flush();
+
+                // What is too much for this round is left for the next one.
+                var (found, those, total, shares) = (NewCount(), NewCount(), NewCount(), NewCount());
+                Run(GpuAdvancing.Limit, one, [items, places, mostFound, those, found, reached, ofFirst, owners.Count, .. owners], group: 1);
                 Flush();
                 finished.Add(counted);
-                var (found, total, shares) = (NewCount(), NewCount(), NewCount());
-                Add(Step.Read, found, places, items);
                 (owner, member) = (NewSlot(), NewSlot());
+                owners.Insert(0, owner);
                 Place(owner, found);
                 Place(member, found);
-                Add(Step.Add, total, items, found);
+                Add(Step.Add, total, those, found);
                 Add(Step.Divide, shares, total, GpuCommands.StepsInShare);
-                Run(GpuCommands.Expand, shares, [shares, items, places, firsts, owner, member, total]);
-                if (part.HasLists) Run(GpuAdvancing.Walk, items, [items, places, firsts, next, p + 3, member]);
+                Run(GpuCommands.Expand, shares, [shares, those, places, firsts, owner, member, total]);
+                if (part.HasLists) Run(GpuAdvancing.Walk, those, [those, places, firsts, next, p + 3, member]);
                 finished.AddRange([firsts, places]);
                 (items, nexts) = (found, next);
             }
 
+            finished.AddRange(owners);
             Flush();
 
             // Every record could need a place of its own, and at most half of the places are used.
@@ -1275,7 +1322,7 @@ sealed class GpuRecording
         void Settle(bool isFirst) => Run(
             GpuAdvancing.Settle, one,
             [
-                isFirst ? 1 : 0, added, placed, begins, logged, loggedBefore, before, first, rows, facts.Length, sources, writeFirst, done, Allowed,
+                isFirst ? 1 : 0, added, placed, begins, logged, loggedBefore, before, first, rows, facts.Length, sources, writeFirst, mostFound, Allowed, reached, done,
                 .. facts.SelectMany((f, i) => new[] { advance.Uses[i], known[i], grows[i], Slot(f.Columns[0]), WordsPerRow(f.Columns[0]) }),
                 .. advance.Given.SelectMany((g, i) => new[] { advance.Uses[facts.Length + i], Rows(g), 0, 0, 0 }),
             ], group: 1);
@@ -1837,7 +1884,7 @@ sealed class GpuRecording
         switch (command)
         {
             // The kernel that only counts is left out where the next but one counts and stores.
-            case Apply counted when IsInOnePass(counted.Kernel + 1):
+            case Apply counted when IsInOnePass(counted.Kernel + 1, counted.Rows):
                 break;
 
             case Apply apply:
@@ -1875,6 +1922,7 @@ sealed class GpuRecording
             // The kernels that read the pairs find them in where each row's begin, so only that is kept.
             case Expand { Places: { } kept } expand:
                 PlaceColumn(kept, Rows(expand.Rows), more: 1);
+                unstored.Add(expand.Expanded);
                 foreach (var pause in Totals(Slot(expand.Count), Rows(expand.Rows), Slot(kept))) yield return pause;
                 yield return default;
                 Add(Step.Read, Rows(expand.Expanded), Slot(kept), Rows(expand.Rows));
@@ -2092,7 +2140,7 @@ sealed class GpuRecording
             }
 
             // The kernels that find each result in one pass come after those of the other way.
-            case Fold fold when IsInOnePass(fold.Kernel + 2) && fold.Results.All(r => r.Counted >= 0):
+            case Fold fold when IsInOnePass(fold.Kernel + 2, fold.Rows) && fold.Results.All(r => r.Counted >= 0):
             {
                 foreach (var (i, result) in fold.Results.Index())
                 {
@@ -2134,7 +2182,37 @@ sealed class GpuRecording
                 break;
             }
 
-            case Emplace emplace when IsInOnePass(emplace.Kernel) && !emplace.FindsSizes:
+            // There may be far more pairs than there is room for, if few of them are kept. So what is kept gets the room that is free. Only if that was too little is
+            // it done again, when it is known how much is needed.
+            case Emplace emplace when IsInOnePass(emplace.Kernel, emplace.Rows) && !emplace.FindsSizes && unstored.Contains(emplace.Rows):
+            {
+                var (rows, made, again) = (Rows(emplace.Rows), Rows(emplace.Made), NewCount());
+                var said = Said(rows, 2);
+                lastSteps.Add(() =>
+                {
+                    for (var (i, words) = (0, emplace.Writes.Sum(WordsPerRow)); i < emplace.Writes.Length; words -= WordsPerRow(emplace.Writes[i++]))
+                        Add(Step.PlaceForNow, Slot(emplace.Writes[i]), rows, WordsPerRow(emplace.Writes[i]), words);
+                });
+                Run(GpuCommands.ClearSaid, said.Words, [said.Words]);
+                RunInBatches(rows, [said.Total], emplace.Kernel + 1);
+                nextSteps.Add(() =>
+                {
+                    Add(Step.Read, made, said.Total, Rows(Schedule.One));
+                    Add(Step.Subtract, again, Rows(Schedule.One), Rows(Schedule.One));
+                    foreach (var column in emplace.Writes) Add(Step.IfShort, again, made, WordsPerRow(column), Slot(column), rows);
+                    foreach (var column in emplace.Writes) Add(Step.Fit, Slot(column), made, WordsPerRow(column), again);
+                });
+                yield return default;
+                var words = NewCount();
+                Add(Step.If, words, said.Words, again);
+                Run(GpuCommands.ClearSaid, words, [said.Words]);
+                RunInBatches(again, [said.Total], emplace.Kernel + 1);
+                yield return default;
+                finished.Add(said.Total);
+                break;
+            }
+
+            case Emplace emplace when IsInOnePass(emplace.Kernel, emplace.Rows) && !emplace.FindsSizes:
             {
                 // What is stored is not known before, so there is room for a row from each.
                 var rows = Rows(emplace.Rows);

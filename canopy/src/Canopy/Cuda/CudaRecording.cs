@@ -218,11 +218,13 @@ sealed class CudaRecording
     /// is. As soon as a kernel has found how many each has, the next preparation takes back the rest before anyone else gets a place. Only then what
     /// they have counts as needed.
     /// </summary>
-    void PlaceForNow(IReadOnlyList<FoldResult> results, int rows, int room)
+    /// <param name="isAmple">Whether there is room for a result from each row.</param>
+    /// <param name="isDoneAgain">Whether even a single result is made again if it had too little room. Then columns are only pushed together where that is needed.</param>
+    void PlaceForNow(IReadOnlyList<FoldResult> results, int rows, int room, bool isAmple, bool isDoneAgain = false)
     {
         // One result gets all that is free, so that there is nothing to do again if that is too little: the run lacks room. So does one that has less
         // than was expected where there is room for all.
-        var (bytes, isOnly) = (Math.Max(1, results.Sum(r => r.Scale * r.Columns.Sum(SizeOf))), results.Count == 1 || isAmple);
+        var (bytes, isOnly) = (Math.Max(1, results.Sum(r => r.Scale * r.Columns.Sum(SizeOf))), (results.Count == 1 && !isDoneAgain) || isAmple);
         if (isAmple) room = rows;
         else Add(Step.RoomFor, room, rows, bytes, isOnly ? 1 : 0, results.Sum(r => r.Columns.Length));
         if (isOnly) nextSteps.Add(TrimAll);
@@ -421,6 +423,15 @@ sealed class CudaRecording
     /// <summary>The columns that commands have written so far.</summary>
     readonly HashSet<int> begun = [];
 
+    /// <summary>The row counts of pairs that nobody stores, because the one kernel that reads them finds them.</summary>
+    readonly HashSet<int> unstored = [];
+
+    /// <summary>How many loops the commands being recorded are in.</summary>
+    int loops;
+
+    /// <summary>Whether a command keeps some of such pairs. In a loop all rounds have the same places, and those are for each pair of a round.</summary>
+    bool IsOfPairs(Command command) => command is Compact compact && unstored.Contains(compact.Rows) && loops == 0;
+
     /// <summary>
     /// Records commands as one branch of the graph. If they have nothing to do, nothing of it is launched, not even kernels without rows. Then the row
     /// counts that they would have made are zero, and their columns have no place.
@@ -465,6 +476,13 @@ sealed class CudaRecording
             commands = commands.Except(folds);
         }
 
+        // Each that gets all the room there is has to be done before the next one asks what is free.
+        while (commands.Skip(1).Any() && commands.FirstOrDefault(IsOfPairs) is { } first)
+        {
+            Record([first], []);
+            commands = commands.Where(c => c != first).ToList();
+        }
+
         // What only one of the commands reads, and nobody after them.
         given = [.. ended.Intersect(commands.SelectMany(c => Liveness.ColumnsOf(c).Distinct()).GroupBy(c => c).Where(c => c.Count() == 1).Select(c => c.Key))];
         var (withTiles, others) = (0, CudaSession.ChainsAside);
@@ -491,6 +509,7 @@ sealed class CudaRecording
         int ChainOf(Command command) => command switch
         {
             Parallel.Sort or Fold => 0,
+            Compact when IsOfPairs(command) => 0,
             Apply or Take or Concat or Scatter or Pick or PickBest or Count or Update or Mark or Parallel.Chain or Cover => ++others,
             _ => withTiles++ % CudaSession.ChainsAside + 1,
         };
@@ -512,6 +531,7 @@ sealed class CudaRecording
 
         // It does as many rounds as its limit says and no more, so that has to be a number of whole ones.
         while (loop.Limit % times != 0) times--;
+        loops++;
         Repeat((loop.Limit + times - 1) / times, () =>
         {
             for (var i = 0; i < times; i++)
@@ -529,6 +549,7 @@ sealed class CudaRecording
                 rule = -1;
             }
         });
+        loops--;
         foreach (var column in loop.Own) Add(Step.Release, Slot(column));
     }
 
@@ -1631,6 +1652,7 @@ sealed class CudaRecording
             case Expand { Places: { } kept } expand:
                 Total(Slot(expand.Count), Rows(expand.Rows), Slot(kept), Rows(expand.Expanded));
                 yield return default;
+                unstored.Add(expand.Expanded);
                 break;
 
             case Expand expand:
@@ -1865,7 +1887,7 @@ sealed class CudaRecording
 
                 // Where a total decides the places of results, nobody knows yet how many there are. They get what is free once all others have their places.
                 var (one, room) = (Rows(Schedule.One), NewCount());
-                if (counted.Count > 0) lastSteps.Add(() => PlaceForNow(counted, Rows(fold.Rows), room));
+                if (counted.Count > 0) lastSteps.Add(() => PlaceForNow(counted, Rows(fold.Rows), room, isAmple));
                 int[] numbers = [maps, .. fold.Results.Select(r => r.Counted < 0 ? 0 : Rows(r.Rows))];
 
                 // Only the last tile says how many there are, and without rows there is none.
@@ -1903,6 +1925,25 @@ sealed class CudaRecording
                 }
 
                 if (maps > 0) finished.Add(maps);
+                break;
+            }
+
+            // There may be far more pairs than there is room for, if few of them are kept. So what is kept gets the longest free piece. If that was too little it is done again,
+            // when it is known how much is needed: to push all columns together before would take longer than most joins.
+            case Compact compact when IsOfPairs(compact):
+            {
+                var (room, ofTile) = (NewCount(), 256 * CudaLibrary.RowsKept(compact.Writes.Sum(c => (SizeOf(c) + 3) / 4)));
+                lastSteps.Add(() => PlaceForNow([new(compact.Made, compact.Writes, 0, -1, 1)], Rows(compact.Rows), room, isAmple: false, isDoneAgain: true));
+                Add(Step.Tiles, Rows(compact.Rows), ofTile, 1);
+                RunChain(null, [Rows(compact.Made)], compact.Kernel, total: Rows(compact.Made), rows: Rows(compact.Rows), each: ofTile);
+                yield return default;
+                var (more, again) = (NewCount(), NewCount());
+                Add(Step.Above, more, Rows(compact.Made), room);
+                Add(Step.If, again, Rows(compact.Rows), more);
+                foreach (var column in compact.Writes) Add(Step.RenewExactly, Slot(column), more, SizeOf(column), NewCount());
+                RunChain(null, [Rows(compact.Made)], compact.Kernel, total: 0, rows: again, each: ofTile);
+                yield return default;
+                foreach (var column in compact.Writes) TrimColumn(column, Rows(compact.Made));
                 break;
             }
 
