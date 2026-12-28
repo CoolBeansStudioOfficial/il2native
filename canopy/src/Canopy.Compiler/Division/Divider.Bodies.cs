@@ -76,6 +76,7 @@ sealed partial class Divider
                 case Happening.FollowFrom: w.Follow(Of(one.A)); break;
                 case Happening.Follow: w.Follow(w.FirstOf(NumberOf(partition, one.Column), one.Node is { } looked ? WordsOf(w, WantedBy(divided.Parts[looked.Index], one.Number)) : [Of(one.A)])); break;
                 case Happening.Insert: PutIn(w, (Emit)divided.Parts[one.Node!.Index], one.Node.Index); break;
+                case Happening.RequireUnknown: RequireUnknown(w, (Emit)divided.Parts[one.Node!.Index]); break;
                 case Happening.Search:
                     var (step, side) = (one.Node!.Index, one.Number);
                     (known[one.A], known[one.B]) = Found(partition, step, KeysOf(divided.Parts[step], side), WantedBy(divided.Parts[step], side), side)(w);

@@ -553,6 +553,14 @@ public static class Repeating
     /// <summary>Whether a fact that is there already need not be made again.</summary>
     internal static bool MakesOnce(Ref<Declared> fact) => IsOnePerRow(fact) && !HasValue(fact);
 
+    /// <summary>
+    /// Whether rules look a fact up before they make it, on a graphics card, which finds it by its words. Most of what the later rounds of a repeat find is known already:
+    /// of the points-to rules of 20,000 variables 98.9 % of 2.8 billion. To store all that a round finds would take the memory for it, only to drop it in the next one.
+    /// </summary>
+    static bool LooksFirst(Ref<Declared> fact, Target target) => target != Target.Cpu && (IsSet(fact) || (!HasValue(fact) && !IsOnePerRow(fact)));
+
+    static bool LeavesOutKnown(Ref<Stretch> stretch, Ref<Declared> fact) => stretch.Of.Loop > 0 && (MakesOnce(fact) || LooksFirst(fact, stretch.Of.In.Target));
+
     // Whether a rule may leave out rows after the last step that goes over others.
     [Rule]
     static Facts<TestsAtEnd> Tests(Table<Driving> drives, Table<OverBefore> overs, Table<ComesFrom> steps) =>
@@ -573,7 +581,7 @@ public static class Repeating
     static CommandKind KindOf(Ref<Stretch> stretch, Ref<Declared> fact) =>
         !IsEnd(stretch) ? (Walks(stretch.End, stretch.Of) ? CommandKind.Emplace : CommandKind.Apply)
         : stretch.Of.WalksLast is not null ? CommandKind.Emplace
-        : !stretch.Of.TestsAtEnd && !(stretch.Of.Loop > 0 && MakesOnce(fact)) && !(stretch.Of.In.Target == Target.Cpu && stretch.Of.GoesOverSome) ? CommandKind.Apply
+        : !stretch.Of.TestsAtEnd && !LeavesOutKnown(stretch, fact) && !(stretch.Of.In.Target == Target.Cpu && stretch.Of.GoesOverSome) ? CommandKind.Apply
         : stretch.Of.In.Target == Target.Cpu ? CommandKind.Produce
         : stretch.Of.In.Target == Target.Cuda ? CommandKind.Compact : CommandKind.Emplace;
 
@@ -647,8 +655,8 @@ public static class Repeating
         where IsEnd(stretch) && stretch.Of.Loop > 0
         from output in stretch.Of.Read.Owner.Root.Second
         from fact in output.Declared
-        where MakesOnce(fact)
-        select new Doing(stretch.Of.In, Routing.BodyAt(PlaceOf(stretch, output)), Routing.AfterSteps - 1, Task.RequireNew, output, 0);
+        where LeavesOutKnown(stretch, fact)
+        select new Doing(stretch.Of.In, Routing.BodyAt(PlaceOf(stretch, output)), Routing.AfterSteps - 1, MakesOnce(fact) ? Task.RequireNew : Task.RequireUnknown, output, 0);
 
     // Rows that refer to the row that a fact is about are found by lists of them, which are made once.
 

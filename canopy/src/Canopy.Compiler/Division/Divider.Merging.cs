@@ -59,6 +59,15 @@ sealed partial class Divider
         w.Require(isThere);
     }
 
+    /// <summary>Leaves a row out if what it emits is in the growing table of its fact. Nobody adds to that while rules run.</summary>
+    void RequireUnknown(KernelWriter w, Emit emit)
+    {
+        var fact = (FactTable)layouts.Tables[emit.Fact].Table;
+
+        // What says which fact it is: all of it, because no value belongs to it. A set that has become unknown takes no more members.
+        w.Require(w.Not(w.IsThere(emit.Fact, [.. emit.Columns.SelectMany(c => w.Words(w.Evaluate(c)))], fact.Limit > 0 ? w.Evaluate(emit.Columns[0]).Only : null)));
+    }
+
     /// <summary>For each of the first columns of a fact, which of some keys it is, or -1.</summary>
     static List<int> OrderOf(FactTable fact, Local row, Seq<Expr> keys) =>
         [.. fact.Columns.Take(keys.Count).Select(c => keys.ToList().IndexOf(new ColumnOf(c.Type, row, fact.Name, c.Name)))];
