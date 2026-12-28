@@ -766,7 +766,7 @@ sealed class CudaRecording
         Place(picked, tasks);
         var left = NewCount();
         Add(Step.Gap, left);
-        Run(CudaFlowing.Begin, [left, facts, .. Enumerable.Range(0, facts).SelectMany(i => new[] { Rows(flow.Facts[i].Candidates), next[i], CopiedOf(flow.Facts[i]) + RenewedOf(flow.Facts[i]) })], isAlone: true);
+        Run(CudaFlowing.Begin, [left, facts, .. Enumerable.Range(0, facts).SelectMany(i => new[] { Rows(flow.Facts[i].Candidates), next[i], CopiedOf(flow.Facts[i]) + RenewedOf(flow.Facts[i]) }), bounds.FlowRows], isAlone: true);
 
         // A fact may be about rows of another one that is made here too. Then there are as many places as that has room for.
         var places = flow.Facts.Select(f => Array.FindIndex(flow.Facts, g => g.Rows == f.Places) is >= 0 and var other ? rooms[other] : f.Places < 0 ? 0 : Rows(f.Places)).ToList();

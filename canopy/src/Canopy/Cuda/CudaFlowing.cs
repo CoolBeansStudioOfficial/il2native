@@ -42,13 +42,13 @@ static class CudaFlowing
         """;
 
     /// <summary>
-    /// Free bytes, how many facts, and for each how many rows others found, for how many it needs room, and how many bytes a row has.
+    /// Free bytes, how many facts, and for each how many rows others found, for how many it needs room, and how many bytes a row has. Then how many rows a table begins with.
     /// Small tables become larger so seldom that it matters little how they begin, but if there is not much memory they begin smaller.
     /// </summary>
     public static readonly string Begin = Alone("""
         ulong each = 0ul;
         for (uint i = 0u; i < arg(1u); i++) { each += (ulong)arg(4u + 3u * i); }
-        var first = max(min(left / 4ul / each, 4096ul), 64ul);
+        var first = max(min(left / 4ul / each, (ulong)arg(2u + 3u * arg(1u))), 64ul);
         for (uint i = 0u; i < arg(1u); i++) { state[arg(3u + 3u * i)] = state[arg(2u + 3u * i)] * 2ul + first; }
         """);
 

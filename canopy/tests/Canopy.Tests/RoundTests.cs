@@ -977,7 +977,7 @@ public class RoundTests
             {
                 foreach (var device in Devices.On(library).Where(d => d.Backend != Backend.Cpu))
                 {
-                    if (device is Canopy.Cuda.CudaDevice card) card.Bounds = Canopy.Cuda.CudaBounds.Usual with { CloseAfter = int.MaxValue };
+                    if (device is Canopy.Cuda.CudaDevice card) card.Bounds = Canopy.Cuda.CudaBounds.Usual with { CloseAfter = int.MaxValue, FlowRows = 64 };
                     Agreement.SameSolved(type, input, expected, device, $"{ends} ends, {pipeline}, {device.Name}");
                 }
             });

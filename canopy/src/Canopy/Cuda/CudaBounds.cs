@@ -37,6 +37,9 @@ sealed record CudaBounds
     /// </summary>
     public int CarryRows { get; init => field = Math.Max(value, CudaSorting.RowsInBlock); } = 1 << 24;
 
+    /// <summary>For how many rows more than others found the tables of a flow have room at first, if there is enough memory. They never begin with less than 64.</summary>
+    public int FlowRows { get; init; } = 4096;
+
     /// <summary>How many rounds of a loop with few commands the card does each time it goes round. With more commands these are fewer.</summary>
     public int RoundsAtOnce { get; init; } = 4;
 
@@ -66,7 +69,7 @@ sealed record CudaBounds
             HashRows = (uint)One(1 << 22, 0), CloseAfter = !isLowest && random.Next(4) == 0 ? int.MaxValue : One(CudaClosing.After, 0),
             ComponentsFew = One(CudaComponents.Few, 0), SortBlockRows = Math.Min(CudaSorting.RowsInBlock, One(CudaSorting.RowsInBlock, 0)),
             CarriesOutFew = !isLowest && random.Next(2) == 0, SlotsFrom = isLowest || random.Next(3) == 0 ? 70_000 : 0, LongestKernel = !isLowest && random.Next(3) == 0 ? 1_000_000UL : 200_000_000,
-            FarRows = One(1 << 22, CudaSorting.RowsInBlock), CarryRows = One(1 << 24, CudaSorting.RowsInBlock), PushesAlways = !isLowest && random.Next(4) == 0, RoundsAtOnce = One(4, 1), AmpleTimes = random.Next(2) == 0 ? 2 : int.MaxValue,
+            FarRows = One(1 << 22, CudaSorting.RowsInBlock), CarryRows = One(1 << 24, CudaSorting.RowsInBlock), PushesAlways = !isLowest && random.Next(4) == 0, RoundsAtOnce = One(4, 1), FlowRows = One(4096, 64), AmpleTimes = random.Next(2) == 0 ? 2 : int.MaxValue,
         };
     }
 }
