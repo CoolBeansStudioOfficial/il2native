@@ -1556,12 +1556,23 @@ sealed class CudaRecording
         var (spare, keys, nextKeys, digits) = (NewSlot(), NewSlot(), NewSlot(), NewSlot());
         foreach (var slot in new[] { spare, keys, nextKeys }) Place(slot, many);
         Place(digits, large, 2 * 4 * 1024);
+        int[] carried = [0, 0, 0];
+        if (isFar && words.Count > 1)
+        {
+            carried = [NewSlot(), NewSlot(), NewCount()];
+            var isMany = NewCount();
+            Add(Step.IfMore, isMany, rows, bounds.FarRows, one);
+            Add(Step.If, carried[2], rows, isMany);
+            foreach (var slot in carried[..2]) Place(slot, carried[2]);
+        }
+
         var numbers = NewCount();
         for (var i = 1; i < CudaSorting.NumbersFor(words.Count); i++) NewCount();
-        RunChain(CudaSorting.Sort, [rows, order, spare, keys, nextKeys, digits, numbers, words.Count, isDivided ? 1 : 0, .. areSlots ? words : words.Select(Slot)], total: numbers, each: 2048, phases: CudaSorting.PhasesFor(words.Count));
+        RunChain(CudaSorting.Sort, [rows, order, spare, keys, nextKeys, digits, numbers, words.Count, isDivided ? 1 : 0, .. carried, .. areSlots ? words : words.Select(Slot)], total: numbers, each: 2048, phases: CudaSorting.PhasesFor(words.Count));
         yield return default;
         Add(Step.Exchange, order, spare, numbers);
         finished.AddRange([spare, nextKeys, digits]);
+        if (carried[0] != 0) finished.AddRange(carried[..2]);
         if (!isDivided)
         {
             finished.Add(keys);
@@ -1750,7 +1761,7 @@ sealed class CudaRecording
                 for (var i = 1; i < CudaSorting.NumbersFor(1); i++) NewCount();
                 foreach (var slot in new[] { rowsThere, placesThere }) Place(slot, far);
                 Place(digits, many, 2 * 4 * 1024);
-                RunChain(CudaSorting.Sort, [far, 0, rowsThere, 0, placesThere, digits, known, 1, CudaSorting.OnlyRegions, Slot(scatter.At)], total: known, each: 2048, phases: CudaSorting.PhasesFor(1));
+                RunChain(CudaSorting.Sort, [far, 0, rowsThere, 0, placesThere, digits, known, 1, CudaSorting.OnlyRegions, 0, 0, 0, Slot(scatter.At)], total: known, each: 2048, phases: CudaSorting.PhasesFor(1));
                 yield return default;
                 Run(CudaCommands.ScatterFar, [far, .. numbers, rowsThere, placesThere, known + CudaSorting.KeysAreThere(1), known + CudaSorting.LeastOf(0)]);
                 yield return default;

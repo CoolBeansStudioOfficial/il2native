@@ -44,25 +44,28 @@ static class CudaSorting
     const int Together = 8;
 
     /// <summary>
-    /// Makes <c>k0</c>, <c>k1</c> and so on: the 32 bits before the last <c>part</c> ones of the numbers of <c>from0</c>, <c>from1</c> and
+    /// Makes <c>k0</c>, <c>k1</c> and so on, which are zero: the 32 bits before the last <c>part</c> ones of the numbers of <c>from0</c>, <c>from1</c> and
     /// so on. All of a lane's rows are read before any is waited for.
     /// </summary>
-    static string KeysOf(int each) => $$"""
-        {{CudaLibrary.Each(each, j => $"uint k{j} = 0u;\n")}}
-        uint bits_after = 0u;
-        for (uint i = arg(8u); i > 0u && bits_after < part + 32u; i = i - 1u) {
+    /// <param name="key">What they are called.</param>
+    /// <param name="part">How many bits come after them.</param>
+    static string KeysOf(int each, string key = "k", string part = "part") => $$"""
+        uint {{key}}_after = 0u;
+        for (uint i = arg(8u); i > 0u && {{key}}_after < {{part}} + 32u; i = i - 1u) {
             var size_ = size_of(i - 1u);
-            if (size_ != 0u && bits_after + size_ > part) {
+            if (size_ != 0u && {{key}}_after + size_ > {{part}}) {
                 var column = words(WORDS + i - 1u);
                 var low = low_of(i - 1u);
-                var left = bits_after >= part ? bits_after - part : 0u;
-                var right = bits_after >= part ? 0u : part - bits_after;
+                var left = {{key}}_after >= {{part}} ? {{key}}_after - {{part}} : 0u;
+                var right = {{key}}_after >= {{part}} ? 0u : {{part}} - {{key}}_after;
                 {{CudaLibrary.Each(each, j => $"var word{j} = column[from{j}];\n")}}
-                {{CudaLibrary.Each(each, j => $"k{j} = k{j} | (((word{j} - low) << left) >> right);\n")}}
+                {{CudaLibrary.Each(each, j => $"{key}{j} = {key}{j} | (((word{j} - low) << left) >> right);\n")}}
             }
-            bits_after += size_;
+            {{key}}_after += size_;
         }
         """;
+
+    static string NoKeys(int each, string key = "k") => CudaLibrary.Each(each, j => $"uint {key}{j} = 0u;\n");
 
     /// <summary>Where a warp counts the digit of a lane's row.</summary>
     static string DigitOf(int j) => $"warp * 256u + ((k{j} >> shift) & 255u)";
@@ -105,11 +108,12 @@ static class CudaSorting
 
     /// <summary>
     /// Its part of an epoch, rows, order, other order, keys, other keys, how often each digit occurs, for two parts, then its numbers
-    /// in the state, how many words, whether anybody reads the keys in the end, words. If that is <see cref="OnlyRegions"/>, there is one word, and rows are only
+    /// in the state, how many words, whether anybody reads the keys in the end, two places for the next 32 bits of each row and where the state says that they are
+    /// there, or three zeros, then words. If that is <see cref="OnlyRegions"/>, there is one word, and rows are only
     /// put together by its highest 8 bits. Then neither the order nor the keys have a place at first, and if the rows are in order already, nothing is written.
     /// </summary>
     public static readonly string Sort = $$"""
-        const uint WORDS = 10u;
+        const uint WORDS = 13u;
         shared uint counts[2048];
         shared uint items[{{RowsInBlock}}];
         shared uint starts[256];
@@ -118,7 +122,7 @@ static class CudaSorting
 
         // Where the rows and keys that a pass reads are and where it writes them, where the rows of digits begin, and its epoch. They are looked up
         // once for each pass, because one lookup waits for another, and near by one copy is enough for a block.
-        shared ulong places[6];
+        shared ulong places[8];
         uint* place_of(uint which) { return (uint*)places[which]; }
 
         // Numbers in the state: whether rows ended in the others, whether any are not in order, whether ranges need not be found, then the
@@ -238,6 +242,7 @@ static class CudaSorting
             {{CudaLibrary.Each(Each, j => $"var i{j} = first + {32 * j}u;\n")}}
             for (uint part = 0u; part < size; part += 32u) {
                 {{CudaLibrary.Each(Each, j => $"var from{j} = min(i{j}, rows - 1u);\n")}}
+                {{NoKeys(Each)}}
                 {{KeysOf(Each)}}
                 {{CudaLibrary.Each(Each, j => $"if ({j}u >= each || i{j} >= rows) {{ k{j} = none; }}\n")}}
                 for (uint shift = 0u; shift < min(size - part, 32u); shift += 8u) {
@@ -409,10 +414,19 @@ static class CudaSorting
             // Until something has moved, a row is where its number says. The keys of a single word are made just as fast as they are read.
             var isFirst = true;
             uint moved = 0u;
+
+            // The rows are in no order that memory knows once 32 bits have been sorted by, so to read the next ones takes about as long as four passes where
+            // rows are many. There these bits move along with the rows, and the places of both change their roles when it is their turn. The last ones end
+            // in the places of keys.
+            var carries = arg(10u) != 0u && at(12u) != 0ul;
             for (uint part = 0u; part < size; part += 32u) {
                 var phase = 2u + part / 32u * 6u;
                 var bits = size - part;
                 var isMade = isFirst && count == 1u;
+                var isCarried = carries && (part & 32u) != 0u;
+                var isFollowed = carries && (part & 32u) == 0u && part + 32u < size;
+                var own_place = carries && ((((size - 1u) / 32u) ^ (part / 32u)) & 1u) != 0u ? 10u : 4u;
+                var rest_place = 14u - own_place;
                 for (uint i = tid; i < 1024u; i += 256u) { counts[i] = 0u; }
                 done = 0u;
                 while (true) {
@@ -420,14 +434,24 @@ static class CudaSorting
                     if (taken == none) { break; }
                     var stop = min(taken * share + share, rows);
                     var order = words(2u + moved);
-                    var keys = words(4u + moved);
+                    var keys = words(own_place + moved);
+                    var rest = words(rest_place + moved);
                     for (uint row = taken * share + tid; row < stop; row += {{256 * Together}}u) {
                         {{CudaLibrary.Each(Together, j => $"var from{j} = min(row + {256 * j}u, stop - 1u);\n")}}
-                        if (!isFirst) { {{CudaLibrary.Each(Together, j => $"from{j} = order[from{j}];\n")}} }
-                        {{KeysOf(Together)}}
+                        {{NoKeys(Together)}}
+                        if (isCarried) { {{CudaLibrary.Each(Together, j => $"k{j} = keys[from{j}];\n")}} }
+                        else {
+                            if (!isFirst) { {{CudaLibrary.Each(Together, j => $"from{j} = order[from{j}];\n")}} }
+                            {{KeysOf(Together)}}
+                            if (isFollowed) {
+                                {{NoKeys(Together, "next")}}
+                                {{KeysOf(Together, "next", "(part + 32u)")}}
+                                {{CudaLibrary.Each(Together, j => $"if (row + {256 * j}u < stop) {{ rest[row + {256 * j}u] = next{j}; }}\n")}}
+                            }
+                        }
                         {{CudaLibrary.Each(Together, j => $$"""
                             if (row + {{256 * j}}u < stop) {
-                                if (!isMade) { keys[row + {{256 * j}}u] = k{{j}}; }
+                                if (!isMade && !isCarried) { keys[row + {{256 * j}}u] = k{{j}}; }
                                 atomicAdd(&counts[(k{{j}} >> lowest) & 255u], 1u);
                                 if (bits > 8u) { atomicAdd(&counts[256u + ((k{{j}} >> 8) & 255u)], 1u); }
                                 if (bits > 16u) { atomicAdd(&counts[512u + ((k{{j}} >> 16) & 255u)], 1u); }
@@ -474,8 +498,10 @@ static class CudaSorting
                     var tiles_ = (rows + {{RowsInBlock - 1}}u) / {{RowsInBlock}}u;
                     var shift = 8u * digit + lowest;
                     if (tid == 0u) {
-                        places[0] = isMade ? at(WORDS) : at(4u + moved);
-                        places[1] = at(5u - moved);
+                        places[0] = isMade ? at(WORDS) : at(own_place + moved);
+                        places[1] = at(own_place + 1u - moved);
+                        places[6] = at(rest_place + moved);
+                        places[7] = at(rest_place + 1u - moved);
                         places[2] = at(2u + moved);
                         places[3] = at(3u - moved);
                         places[4] = at(6u) + (ulong)(4u * (1024u * (part / 32u & 1u) + 256u * digit));
@@ -514,6 +540,15 @@ static class CudaSorting
                         sync();
                         var nextOrder = place_of(3u);
                         {{CudaLibrary.Each(Each, j => $"if (tid + {256 * j}u < here) {{ nextOrder[starts[r{j} >> 16] + tid + {256 * j}u] = items[tid + {256 * j}u]; }}\n")}}
+                        if (isFollowed) {
+                            var rest = place_of(6u);
+                            {{CudaLibrary.Each(Each, j => $"uint rest{j} = 0u; if (row + {32 * j}u < rows) {{ rest{j} = rest[row + {32 * j}u]; }}\n")}}
+                            sync();
+                            {{CudaLibrary.Each(Each, j => $"if (row + {32 * j}u < rows) {{ items[r{j} & 0xffffu] = rest{j}; }}\n")}}
+                            sync();
+                            var nextRest = place_of(7u);
+                            {{CudaLibrary.Each(Each, j => $"if (tid + {256 * j}u < here) {{ nextRest[starts[r{j} >> 16] + tid + {256 * j}u] = items[tid + {256 * j}u]; }}\n")}}
+                        }
                         done += 1u;
                     }
                     finish(pass, done, tiles_);
