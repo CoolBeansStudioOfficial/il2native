@@ -206,6 +206,10 @@ sealed partial class Divider
         var together = new List<(Action<KernelWriter> Store, IReadOnlyList<int> Writes)>();
         KernelWriter? joined = null;
 
+        // The only parts of facts whose values are each put at the place of its row.
+        var scattered = divided.Finished.Where(f => f.Key.Partition == partition).SelectMany(f => f)
+            .Where(f => f.How is { Way: FinishingWay.Scattered, Parts: 1 }).Select(f => Completing.PartOf(f.How.Fact, 0)).ToHashSet();
+
         // The columns that rows are sorted by as they are: which bits are turned around in each, and which half of it is meant.
         var asTheyAre = new Dictionary<Label, (int Turn, int Half)>();
         var parted = step.Commands.SelectMany(PartsOf).ToList();
@@ -327,7 +331,7 @@ sealed partial class Divider
         {
             if (command.At.Inside > 0 || together.Count > 0 || !IsPlain(command)) return false;
             List<Label> given = [.. step.Arguments[command.At].Where(a => a.Value.Is == Giving.NewColumn && a.Place > 0).Select(NameOf)];
-            if (given.Count == 0) return false;
+            if (given.Count == 0 || given.Exists(name => divided.StandingFor(partition, name).Any())) return false;
             var readers = step.Arguments.SelectMany(a => a).Where(a => a.Value.Is == Giving.Column && given.Contains(a.Value.Label)).Select(a => a.As).Distinct().ToList();
             if (!readers.Contains(Parameter.SortWords) || readers.Exists(a => a is not (Parameter.SortWords or Parameter.DivideWords))) return false;
             if (step.Arguments.SelectMany(a => a).Any(a => a.Value.Is == Giving.KernelMade && a.Value.Label == KernelOf(command).Label)) return false;
@@ -339,8 +343,8 @@ sealed partial class Divider
         }
 
         bool IsPutInPlace(Label name) =>
-            name.As == Parameter.PartColumn && divided.Finished.Where(f => f.Key.Partition == partition).SelectMany(f => f)
-                .Any(f => f.How is { Way: FinishingWay.Scattered, Parts: 1 } && Completing.PartOf(f.How.Fact, 0) == name.Of);
+            divided.StandingFor(partition, name).ToList() is { Count: > 0 } all && all.TrueForAll(one => one.As == Parameter.PartColumn && scattered.Contains(one.Of))
+            && !step.Arguments.SelectMany(a => a).Any(a => a.Value.Is == Giving.Column && a.Value.Label == name);
 
         // Whether a command and the next one, with those that are put together already, can be one.
         bool GoesWith(Command command, int part, (Command Command, int Part) next)

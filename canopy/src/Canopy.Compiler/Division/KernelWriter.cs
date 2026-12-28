@@ -460,7 +460,11 @@ sealed class KernelWriter
         if (expr is Const number) return new(expr.Type, [Constant(leaves[0], number.Value)]);
         var around = new Around();
         Describe(expr, around);
-        return Whole(expr.Type, bodies.Ask(Body, around, bodies.Expressions.NumberOf(expr, layouts, bodies), ShapeOf(expr.Type), leaves.Count, leaves[0]), set);
+        var asked = bodies.Ask(Body, around, bodies.Expressions.NumberOf(expr, layouts, bodies), ShapeOf(expr.Type), leaves.Count, leaves[0]);
+        if (leaves.Count == 1 && expr is ColumnOf { Row: Local row } of && Evaluate(row).Leaves is [var at] && at.Equals(Current)
+            && Table(of.Table) is var from && from.Columns[from.Position(of.Name)] is [var only])
+            columnsAsked[asked] = only;
+        return Whole(expr.Type, asked, set);
     }
 
     /// <summary>Says what the variables of an expression are now, where its tables are and which functions its calls go to.</summary>
@@ -816,9 +820,15 @@ sealed class KernelWriter
         return (other, (value.Number == 0 ? known : 0) ^ (words.Number == 1 ? -1 : 0), isWide ? 2 - value.Number : 0);
     }
 
-    int? ReadAsItIs(Ref<Recorded> of, Primitive stored) =>
-        bodies[of] is { Form: QuantityKind.Load, Size: 1, Number: 0, Kept: { } kept, A: { } row } && row == Current.Of && bodies.ColumnsOf(kept) is [var other]
-        && !changes.Contains(other) && recorder.StoredAs(other) == stored ? other : null;
+    /// <summary>The columns that rules read for an expression that is what a column has at the row at hand.</summary>
+    readonly Dictionary<Ref<Recorded>, int> columnsAsked = [];
+
+    int? ReadAsItIs(Ref<Recorded> of, Primitive stored)
+    {
+        int? column = columnsAsked.TryGetValue(of, out var asked) ? asked
+            : bodies[of] is { Form: QuantityKind.Load, Size: 1, Number: 0, Kept: { } kept, A: { } row } && row == Current.Of && bodies.ColumnsOf(kept) is [var loaded] ? loaded : null;
+        return column is { } known && !changes.Contains(known) && recorder.StoredAs(known) == stored ? known : null;
+    }
 
     void StoreColumn(int column, Leaf place, Leaf value)
     {
