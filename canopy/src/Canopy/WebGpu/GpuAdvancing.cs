@@ -164,9 +164,10 @@ static class GpuAdvancing
     public const int WordsForFound = 40;
 
     /// <summary>
-    /// About how many words a fact takes for good: its record, its columns, and what finds it, all of which may be twice as long as they must be. Points-to rules had 84.
+    /// About how many words a fact takes for good: its record, its columns, and what finds it, some of which may be twice as long as it must be. Points-to rules had 21, of 3.2 million
+    /// facts with those that only help to find others.
     /// </summary>
-    public const int WordsForFact = 100;
+    public const int WordsForFact = 32;
 
     /// <summary>How many a part may find in any round for which there is memory.</summary>
     public const int FoundAtLeast = 1 << 20;
