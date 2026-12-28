@@ -14,15 +14,15 @@ sealed class Arrays
     /// <summary>The fewest entries of a large array. A smaller one is used again only for exactly as many entries.</summary>
     public const int Large = 1 << 12;
 
-    Dictionary<(int, bool), Stack<Array>> free = [];
+    Dictionary<(int, int), Stack<Array>> free = [];
 
     /// <summary>What the run before used and this one has not yet.</summary>
-    Dictionary<(int, bool), Stack<Array>> old = [];
+    Dictionary<(int, int), Stack<Array>> old = [];
 
-    /// <summary>The small arrays that are free, by their length and whether they are wide, and those of the run before.</summary>
-    Dictionary<int, Stack<Array>> small = [];
+    /// <summary>The small arrays that are free, by their length and how many bytes an entry has, and those of the run before.</summary>
+    Dictionary<(int, int), Stack<Array>> small = [];
 
-    Dictionary<int, Stack<Array>> oldSmall = [];
+    Dictionary<(int, int), Stack<Array>> oldSmall = [];
 
     /// <summary>How many bytes of an array the runtime zeroes when it makes one, so that a small one is zeroed again here.</summary>
     const int Zeroed = 2048;
@@ -71,14 +71,14 @@ sealed class Arrays
     /// <summary>An array with at least so many entries, and at most an eighth more.</summary>
     public T[] Rent<T>(int entries) where T : struct
     {
-        // Only arrays of these two kinds are used again. One of another kind must not be taken for one of them.
-        if (typeof(T) != typeof(int) && typeof(T) != typeof(long)) return GC.AllocateUninitializedArray<T>(entries);
+        // Only arrays of these three kinds are used again. One of another kind must not be taken for one of them.
+        if (typeof(T) != typeof(int) && typeof(T) != typeof(long) && typeof(T) != typeof(byte)) return GC.AllocateUninitializedArray<T>(entries);
         if (entries < Large) return Small<T>(entries);
         var size = SizeOf(entries, isUp: true);
         lock (free)
             for (var i = 0; i < 2; i++)
             {
-                var key = (size + i, typeof(T) == typeof(long));
+                var key = (size + i, Unsafe.SizeOf<T>());
                 if ((free.TryGetValue(key, out var known) && known.TryPop(out var array)) || (old.TryGetValue(key, out known) && known.TryPop(out array)))
                     return (T[])array;
             }
@@ -93,7 +93,7 @@ sealed class Arrays
     T[] Small<T>(int entries) where T : struct
     {
         if (entries == 0) return [];
-        var key = entries << 1 | (typeof(T) == typeof(long) ? 1 : 0);
+        var key = (entries, Unsafe.SizeOf<T>());
         Array? array;
         lock (free)
             if (!(small.TryGetValue(key, out var known) && known.TryPop(out array)) && !(oldSmall.TryGetValue(key, out known) && known.TryPop(out array)))
@@ -105,10 +105,10 @@ sealed class Arrays
 
     public void Return(Array array)
     {
-        if (array.Length == 0 || array is not (int[] or long[])) return;
+        if (array.Length == 0 || array is not (int[] or long[] or byte[])) return;
         if (array.Length < Large)
         {
-            var length = array.Length << 1 | (array is long[] ? 1 : 0);
+            var length = (array.Length, SizeOf(array));
             lock (free)
             {
                 if (!small.TryGetValue(length, out var same)) small.Add(length, same = []);
@@ -118,13 +118,15 @@ sealed class Arrays
             return;
         }
 
-        var key = (SizeOf(array.Length, isUp: false), array is long[]);
+        var key = (SizeOf(array.Length, isUp: false), SizeOf(array));
         lock (free)
         {
             if (!free.TryGetValue(key, out var known)) free.Add(key, known = []);
             known.Push(array);
         }
     }
+
+    static int SizeOf(Array array) => array switch { long[] => 8, int[] => 4, _ => 1 };
 
     /// <summary>Sizes are the powers of two, with seven more between each and the next.</summary>
     static int SizeOf(int entries, bool isUp)
