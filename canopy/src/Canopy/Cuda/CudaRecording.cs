@@ -479,6 +479,9 @@ sealed class CudaRecording
         int ChainOf(Command command) => command switch
         {
             Parallel.Sort or Fold => 0,
+
+            // Many rows are sorted by regions before they go to places in any order, and only one sort at a time may say in the status what its tiles found.
+            Scatter { At: >= 0 } when isFar => 0,
             Apply or Take or Concat or Scatter or Pick or PickBest or Count or Update or Mark or Parallel.Chain or Cover => ++others,
             _ => withTiles++ % CudaSession.ChainsAside + 1,
         };
