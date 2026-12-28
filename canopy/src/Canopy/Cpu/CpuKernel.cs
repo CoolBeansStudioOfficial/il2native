@@ -1194,37 +1194,44 @@ public readonly struct KeyIndex
         var (isShared, isAlone) = (false, workers.PartsOf(rows) == 1);
         workers.For(groups, (_, from, to) =>
         {
-            slots.AsSpan(2 * GroupSlots * from, 2 * GroupSlots * (to - from)).Fill(-1);
+            // Several cores must see whether a slot is written yet. One alone knows it from the bytes.
+            if (!isAlone) slots.AsSpan(2 * GroupSlots * from, 2 * GroupSlots * (to - from)).Fill(-1);
             slots.AsSpan(2 * GroupSlots * groups + GroupSlots / 4 * from, GroupSlots / 4 * (to - from)).Fill(unchecked((int)0x80808080));
         });
         workers.For(rows, (_, from, to) =>
         {
             ref var first = ref Unsafe.As<int, long>(ref MemoryMarshal.GetArrayDataReference(slots));
             ref var bytes = ref index.Bytes;
-            var end = (nint)GroupSlots * groups;
             for (var i = from; i < to && !Volatile.Read(ref isShared); i++)
             {
                 if (left is not null && left[i] < 0) continue;
-                var (key, entry, place) = (word[i], (uint)word[i] | (long)i << 32, index.GroupOf(word[i]));
-                for (var at = (nint)(place >> 32) * GroupSlots; ; at = at + 1 == end ? 0 : at + 1)
+                var (key, place) = (word[i], index.GroupOf(word[i]));
+                var (own, group) = (ByteOf(place), (nint)(place >> 32));
+                while (true)
                 {
-                    // Several cores take a slot by its key and row, so two rows with the same key always meet. The byte is only looked at when all are there.
-                    ref var slot = ref Unsafe.Add(ref first, at);
-                    var seen = slot;
-                    if (seen == -1L)
+                    // Each row takes the first slot of a group that nobody has, and only after it has looked at all before that. So of two rows with the same key the second
+                    // always finds the first, whichever cores they are on: a byte that another core took meanwhile is looked at anew.
+                    var there = Vector128.LoadUnsafe(ref bytes, (nuint)(group * GroupSlots));
+                    for (var alike = Vector128.Equals(there, Vector128.Create(own)).ExtractMostSignificantBits(); alike != 0; alike &= alike - 1)
                     {
-                        if (isAlone) slot = entry;
-                        else seen = Interlocked.CompareExchange(ref slot, entry, -1L);
+                        ref var other = ref Unsafe.Add(ref first, group * GroupSlots + BitOperations.TrailingZeroCount(alike));
+                        if (!isAlone)
+                            while (Volatile.Read(ref other) == -1L) Thread.SpinWait(1);
+                        if ((int)other == key) Volatile.Write(ref isShared, true);
                     }
 
-                    if (seen == -1L)
+                    var free = there.ExtractMostSignificantBits();
+                    if (free == 0)
                     {
-                        Unsafe.Add(ref bytes, at) = ByteOf(place);
-                        break;
+                        group = group + 1 == groups ? 0 : group + 1;
+                        continue;
                     }
 
-                    if ((int)seen != key) continue;
-                    Volatile.Write(ref isShared, true);
+                    var at = group * GroupSlots + BitOperations.TrailingZeroCount(free);
+                    ref var taken = ref Unsafe.Add(ref bytes, at);
+                    if (isAlone) taken = own;
+                    else if (Interlocked.CompareExchange(ref taken, own, (byte)0x80) != 0x80) continue;
+                    Volatile.Write(ref Unsafe.Add(ref first, at), (uint)key | (long)i << 32);
                     break;
                 }
             }
