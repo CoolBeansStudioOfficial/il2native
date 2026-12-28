@@ -533,7 +533,28 @@ static class CudaPreparing
                     var piece = min(gap, bytes_ - done) / 8ul;
                     var source = (ulong*)(from + done);
                     var target = (ulong*)(at_ + done);
-                    for (ulong w = tid; w < piece; w += 256ul) { target[w] = source[w]; }
+
+                    // One block does all of it, and a thread waits for what it reads. So each asks for eight numbers before it waits for the first.
+                    var w = (ulong)tid;
+                    for (; w + 1792ul < piece; w += 2048ul) {
+                        var w0 = source[w];
+                        var w1 = source[w + 256ul];
+                        var w2 = source[w + 512ul];
+                        var w3 = source[w + 768ul];
+                        var w4 = source[w + 1024ul];
+                        var w5 = source[w + 1280ul];
+                        var w6 = source[w + 1536ul];
+                        var w7 = source[w + 1792ul];
+                        target[w] = w0;
+                        target[w + 256ul] = w1;
+                        target[w + 512ul] = w2;
+                        target[w + 768ul] = w3;
+                        target[w + 1024ul] = w4;
+                        target[w + 1280ul] = w5;
+                        target[w + 1536ul] = w6;
+                        target[w + 1792ul] = w7;
+                    }
+                    for (; w < piece; w += 256ul) { target[w] = source[w]; }
                     sync();
                 }
 
