@@ -594,62 +594,82 @@ public class JoinTests
         Assert.All(Devices.Parallel, device => Agreement.SameSolved(pipeline, input, expected, device, $"{rows} rows, {device.Name}"));
     }
 
+    const string ManyPairs = """
+        [Table] public readonly partial record struct A(int Key, int Value);
+        [Table] public readonly partial record struct B(int Key, int Value);
+        [Fact(Combine.Any)] public readonly partial record struct Met(int One, int Other);
+        [Stage(Reads = [typeof(A), typeof(B)])] public static class S
+        {
+            [Rule] static Facts<Met> Meet(Table<A> a, Table<B> b) => from x in a.Rows join y in b.Rows on x.Key equals y.Key where (x.Value ^ y.Value) == 12345 select new Met(x.Value, y.Value);
+        }
+        [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(S)], Outputs = [typeof(Met)])] public static partial class P;
+        public static class Host
+        {
+            static readonly System.Collections.Generic.HashSet<int> ones = new(), others = new();
+
+            public static P.Input Fill(int rows)
+            {
+                var (random, input) = (new System.Random(rows), new P.Input());
+                ones.Clear();
+                others.Clear();
+                for (var i = 0; i < rows; i++)
+                {
+                    var (one, other) = (random.Next(1 << 20), random.Next(1 << 20));
+                    input.A.Add(new(5, one));
+                    input.B.Add(new(5, other));
+                    ones.Add(one);
+                    others.Add(other);
+                }
+
+                return input;
+            }
+
+            public static int Expected()
+            {
+                var met = 0;
+                foreach (var one in ones) if (others.Contains(one ^ 12345)) met++;
+                return met;
+            }
+
+            public static string Run(P.Input input, Device device)
+            {
+                var options = new RunOptions { Memory = 1L << 30 };
+                for (var tries = 0; ; tries++)
+                {
+                    var result = P.Run(input, device, options);
+                    if (result.Status == RunStatus.Done) return $"{result.Output!.Met.Count}";
+                    if (tries > 9 || result.Next is null) return $"{result.Status} {result.Problem}";
+                    options = result.Next;
+                }
+            }
+        }
+        """;
+
+    /// <summary>
+    /// A pair has a number of 31 bits where nobody stores it. A join with more of them says that it does not fit, and never gives something else than all of its pairs.
+    /// </summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void More_pairs_than_have_numbers_do_not_fit()
+    {
+        var program = Build.Load(ManyPairs);
+        var host = program.GetType("Host")!;
+        var input = host.GetMethod("Fill")!.Invoke(null, [70_000])!;
+        var expected = $"{host.GetMethod("Expected")!.Invoke(null, [])}";
+        foreach (var device in Devices.Parallel.Where(d => d.Backend != Backend.Cpu))
+        {
+            var said = (string)host.GetMethod("Run")!.Invoke(null, [input, device])!;
+            Assert.True(said == expected || said.StartsWith("NeedsMoreRoom", StringComparison.Ordinal), $"{device.Name}: {said}, expected {expected}");
+        }
+    }
+
     /// <summary>
     /// Every row meets every other, and few pairs are kept. With 30,000 rows there are 900 million pairs, for which no card here has memory. So nothing may be stored for each.
     /// </summary>
     [Theory, InlineData(300), InlineData(5_000), InlineData(30_000)]
     public void Many_pairs_of_which_few_are_kept_are_found(int rows)
     {
-        var program = Build.Load("""
-            [Table] public readonly partial record struct A(int Key, int Value);
-            [Table] public readonly partial record struct B(int Key, int Value);
-            [Fact(Combine.Any)] public readonly partial record struct Met(int One, int Other);
-            [Stage(Reads = [typeof(A), typeof(B)])] public static class S
-            {
-                [Rule] static Facts<Met> Meet(Table<A> a, Table<B> b) => from x in a.Rows join y in b.Rows on x.Key equals y.Key where (x.Value ^ y.Value) == 12345 select new Met(x.Value, y.Value);
-            }
-            [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(S)], Outputs = [typeof(Met)])] public static partial class P;
-            public static class Host
-            {
-                static readonly System.Collections.Generic.HashSet<int> ones = new(), others = new();
-
-                public static P.Input Fill(int rows)
-                {
-                    var (random, input) = (new System.Random(rows), new P.Input());
-                    ones.Clear();
-                    others.Clear();
-                    for (var i = 0; i < rows; i++)
-                    {
-                        var (one, other) = (random.Next(1 << 20), random.Next(1 << 20));
-                        input.A.Add(new(5, one));
-                        input.B.Add(new(5, other));
-                        ones.Add(one);
-                        others.Add(other);
-                    }
-
-                    return input;
-                }
-
-                public static int Expected()
-                {
-                    var met = 0;
-                    foreach (var one in ones) if (others.Contains(one ^ 12345)) met++;
-                    return met;
-                }
-
-                public static string Run(P.Input input, Device device)
-                {
-                    var options = new RunOptions { Memory = 1L << 30 };
-                    for (var tries = 0; ; tries++)
-                    {
-                        var result = P.Run(input, device, options);
-                        if (result.Status == RunStatus.Done) return $"{result.Output!.Met.Count}";
-                        if (tries > 9 || result.Next is null) return $"{result.Status} {result.Problem}";
-                        options = result.Next;
-                    }
-                }
-            }
-            """);
+        var program = Build.Load(ManyPairs);
         var host = program.GetType("Host")!;
         var input = host.GetMethod("Fill")!.Invoke(null, [rows])!;
         var expected = $"{host.GetMethod("Expected")!.Invoke(null, [])}";

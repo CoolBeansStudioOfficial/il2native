@@ -392,8 +392,13 @@ static class GpuCommands
                         state[a] = countOneBits(those & 0x01010101u) & 1u;
                     }
                     // A place for rows of which nobody knows how many there will be: for all of so many, or for a part of the words of the heap if that is less. It
-                    // gets none if there is not so much.
+                    // gets none if there is not so much. A row has a number of 31 bits, and more rows than that would have to be stored somewhere.
                     case 31u: {
+                        if (state[b] > 0x7fffffffu) {
+                            state[0] = 1u;
+                            state[6] = 0xffffffffu;
+                            continue;
+                        }
                         can_fail = true;
                         is_spare = true;
                         place(a, multiply(min(state[b], state[4] / d), c));
