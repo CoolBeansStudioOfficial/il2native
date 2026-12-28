@@ -282,7 +282,7 @@ static class CudaCode
     {
         Act.Declare => Type(line.Kind) + Write.Text(" ") + Write.Bytes(line.Result) + Write.Text(";"),
         // What is declared like this is zero, which takes a store for each entry of a long one. Whoever has a room writes a place before reading it.
-        Act.NewArray => Write.Text(line.A > InRegisters ? "stack int " : "int ") + Write.Bytes(line.Result) + Write.Text("[") + Number(line.A) + Write.Text("];"),
+        Act.NewArray => (line.A > InRegisters ? Write.Text("stack ") : Write.Nothing) + Write.Text("int ") + Write.Bytes(line.Result) + Write.Text("[") + Number(line.A) + Write.Text("];"),
         Act.Leb => Write.Text("var ") + Write.Bytes(line.Result) + Write.Text(" = leb_of(") + Wide(line, 0) + (line.A == 1 ? Write.Text(", true);") : Write.Text(", false);")),
         Act.Store => Row(line, 0) + Write.Text(" = ") + (line.B == 1 ? Wide(line, 1) : Word(line, 1)) + Write.Text(";"),
         Act.KeepMade => Write.Text("x") + Number(line.A) + Write.Text(" = ") + (line.B == 1 ? Wide(line, 0) : Word(line, 0)) + Write.Text(";"),
