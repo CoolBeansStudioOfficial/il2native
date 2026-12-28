@@ -36,8 +36,11 @@ sealed partial class Divider
         KernelReads AddRise()
         {
             var known = divided.Together[(SolveUp)tree];
+
+            // A state that is put together with itself has to stay what it is: what a row has is worked out of its state with its own part in it.
+            var isOwnFirst = known.AddsOwn && !named.ContainsKey(Tree.Value(NodeKind.SolveUp, n, true, true, 0, 0)) && Enumerable.Range(0, known.States).All(s => known.All[s * known.States + s] == s);
             return cpu.AddRise(
-                NumberOf(partition, Tree.Links(n)), Of(Parameter.RiseWords, Tree.Once), writes, known.States, known.All, known.Start, (w, state) => Tell(w, partition, told, 1, new Value(new PrimitiveType(Primitive.I32), [state]))[0]);
+                NumberOf(partition, Tree.Links(n)), Of(Parameter.RiseWords, Tree.Once), writes, known.States, known.All, known.Start, isOwnFirst, (w, state) => Tell(w, partition, told, 1, new Value(new PrimitiveType(Primitive.I32), [state]))[0]);
         }
 
         KernelReads AddAscend()

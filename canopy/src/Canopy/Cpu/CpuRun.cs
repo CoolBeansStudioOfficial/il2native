@@ -899,9 +899,8 @@ partial class CpuRun
             return;
         }
 
-        // One core remembers its whole way. Several together remember no more than a quarter of the rows, and the part of one of them is still in its cache when it
-        // goes over it for the second time.
-        var remembered = Math.Max(workers.Bounds.ClimbRemembered, workers.Count == 1 ? rows : rows / (4 * workers.Count));
+        // All that cores remember together is no more than a column of the rows, however long their ways are. One core alone remembers its whole way.
+        var remembered = Math.Max(workers.Bounds.ClimbRemembered, rows / workers.Count);
         var loops = 0;
         workers.For(rows, (_, from, to) =>
         {
@@ -960,16 +959,17 @@ partial class CpuRun
         var (link, words) = (columns.Narrow(rise.Link), NewNarrow(rise.Words, rows));
         foreach (var column in rise.Writes) New(column, rows);
         var kernel = program.Cpu[rise.Kernel];
-        workers.For(rows, (_, from, to) => Array.Fill(words, rise.Start, from, to - from));
         counts[rise.Loops] = 0;
 
         // One core that goes over the rows in order needs one look for each. Several that climb need more of them, and have to agree on every parent.
         if (DirectionOf(rise.Link, rows) is var direction and not 0)
         {
+            workers.For(rows, (_, from, to) => Array.Fill(words, rise.Start, from, to - from));
             kernel(columns, 0, rows, new("") { Direction = direction });
             return;
         }
 
+        workers.For(rows, (_, from, to) => kernel(columns, from, to, new("") { IsFirst = true }));
         var isShared = workers.PartsOf(rows) > 1;
         workers.For(rows, (_, from, to) => Rising.Count(link, words, from, to, isShared));
         var solved = 0;
