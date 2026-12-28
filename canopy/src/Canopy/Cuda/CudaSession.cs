@@ -49,10 +49,6 @@ sealed unsafe class CudaSession : IDisposable
 
     readonly nint context;
     readonly int processors;
-    readonly int mostShared;
-
-    /// <summary>For kernels with large blocks, how much shared memory they run with, in percent.</summary>
-    readonly Dictionary<nint, ulong> sharedParts = [];
     readonly ulong mostRoom;
     readonly bool leavesOut;
     readonly Dictionary<string, (nint Function, int Threads)> commands = [];
@@ -118,9 +114,7 @@ sealed unsafe class CudaSession : IDisposable
         nuint memory;
         Check(Driver.DeviceGetAttribute(&count, Driver.SmCount, device));
         Check(Driver.DeviceTotalMemory(&memory, device));
-        int shared;
-        Check(Driver.DeviceGetAttribute(&shared, Driver.MostShared, device));
-        (processors, mostRoom, mostShared) = (count, memory, shared);
+        (processors, mostRoom) = (count, memory);
         int version;
         Check(Driver.GetVersion(&version));
         leavesOut = version >= Driver.LeavesOut;
@@ -173,30 +167,11 @@ sealed unsafe class CudaSession : IDisposable
             {
                 nint function;
                 fixed (byte* name = Encoding.ASCII.GetBytes(called + "\0")) Check(Driver.ModuleGetFunction(&function, module, name));
-                MakeRoomFor(function, threads);
                 made[number] = (function, threads);
             }
         }
 
         return (made, modules);
-    }
-
-    /// <summary>
-    /// Finds how much shared memory a kernel needs so that a processor of the card can have as many blocks of it at a time as its registers let it. The driver
-    /// gives one with large blocks less than that: one block at a time and not two of a sort whose keys have more than 32 bits.
-    /// </summary>
-    void MakeRoomFor(nint function, int threads)
-    {
-        const int Registers = 1 << 16, LeastShared = 1 << 14;
-        int shared, registers;
-
-        // A kernel that is gone may have had the same handle.
-        sharedParts.Remove(function);
-        Check(Driver.FunctionGetAttribute(&shared, Driver.SharedBytesTaken, function));
-        Check(Driver.FunctionGetAttribute(&registers, Driver.RegistersTaken, function));
-        if (shared == 0 || mostShared == 0) return;
-        var blocks = Math.Min(Math.Min(BlocksEach, ThreadsEach / threads), Math.Min(Registers / (threads * Math.Max(registers, 1)), mostShared / shared));
-        if (blocks > 0 && blocks * shared > LeastShared) sharedParts[function] = (ulong)Math.Min(100, (100L * blocks * shared + mostShared - 1) / mostShared);
     }
 
     readonly Simultaneous translating = new();
@@ -218,15 +193,23 @@ sealed unsafe class CudaSession : IDisposable
         }
     }
 
+    /// <summary>
+    /// The most registers that a thread of a kernel may have: as many as let three blocks of 256 threads be on a processor of the card at a time. A driver
+    /// that links kernels gives them more than one that only loads them, 136 and not 96 to the sort of long keys, and then one block was there at a time.
+    /// Limits of 128, 96, 80, 64 and 48 were timed on an RTX 4070 SUPER, 2026-12-28: that sort, of 100 M rows with ranks, took 59.1, 59.1, 58.5, 65.0 and
+    /// 68.3 ms, and 70.9 without one. Joins, groups and the sort of short keys took the same with 80 as without a limit, within 4 %.
+    /// </summary>
+    const int MostRegisters = 80;
+
     /// <summary>What the card runs for the text of a module.</summary>
     byte[] Link(string code)
     {
-        var kept = folder is null ? null : Path.Combine(folder, KernelFiles.NameOf(Encoding.UTF8.GetBytes(card + code)));
+        var kept = folder is null ? null : Path.Combine(folder, KernelFiles.NameOf(Encoding.UTF8.GetBytes($"{card}{MostRegisters}\n{code}")));
         if (kept is not null && KernelFiles.Read(kept) is { } known) return known;
-        const int ErrorLog = 5, ErrorLogSize = 6, Room = 8192, Text = 1;
-        var names = stackalloc int[2] { ErrorLog, ErrorLogSize };
+        const int Registers = 0, ErrorLog = 5, ErrorLogSize = 6, Room = 8192, Text = 1;
+        var names = stackalloc int[3] { Registers, ErrorLog, ErrorLogSize };
         var log = stackalloc byte[Room];
-        var values = stackalloc void*[2] { log, (void*)Room };
+        var values = stackalloc void*[3] { (void*)MostRegisters, log, (void*)Room };
         nint link, before;
         byte* image;
         nuint length;
@@ -235,7 +218,7 @@ sealed unsafe class CudaSession : IDisposable
         if (before != context) Check(Driver.ContextSetCurrent(context));
         try
         {
-            Check(Driver.LinkCreate(2, names, values, &link));
+            Check(Driver.LinkCreate(3, names, values, &link));
             try
             {
                 var text = Encoding.ASCII.GetBytes(code + "\0");
@@ -426,13 +409,6 @@ sealed unsafe class CudaSession : IDisposable
                         BlocksX = step.IsAlone ? 1 : (uint)(processors * Math.Min(BlocksEach, ThreadsEach / threads)), BlocksY = 1, BlocksZ = 1, Parameters = parameters,
                     };
                     fixed (nint* waits = after) Check(Driver.GraphAddKernel(&node, into, waits, (nuint)after.Length, &kernel));
-                    if (sharedParts.TryGetValue(function, out var part))
-                    {
-                        // It is a hint. A driver that does not know it goes on as before.
-                        for (var i = 0; i < 8; i++) updatable[i] = i == 0 ? part : 0;
-                        _ = Driver.GraphSetAttribute(node, Driver.SharedPart, updatable);
-                    }
-
                     if (leavesOut && step.Node >= 0)
                     {
                         for (var i = 0; i < 8; i++) updatable[i] = i == 0 ? 1u : 0;
