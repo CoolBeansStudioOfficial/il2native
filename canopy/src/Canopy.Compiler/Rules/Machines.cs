@@ -33,7 +33,7 @@ namespace Canopy.Compiler.Rules;
 
 [Fact(Combine.Max)] public readonly partial record struct HighRead(Ref<Node> State, int Column);
 
-/// <summary>That a state is found by a table: said of its node, of its solution and of the variable that holds what it was before a row.</summary>
+/// <summary>That a state is found by a table: said of its node, of its solution and of the variables that hold what it was before a row and is after it.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsTabled(Ref<Node> Node);
 
 [Fact(Combine.Any)] public readonly partial record struct IsTabledByColumn(Ref<Node> Solved);
@@ -189,4 +189,12 @@ public static class MachineTabling
         where part.Part.Kind == NodeKind.CarriedState && part.Of.HasTable
         from before in part.Part.First
         select new IsTabled(before);
+
+    /// <summary>What it is after a row has a column too, so whoever reads it waits for no other row either.</summary>
+    [Rule]
+    static Facts<IsTabled> Afters(Table<Inside> parts) =>
+        from part in parts.Rows
+        where part.Part.Kind == NodeKind.CarriedState && part.Of.HasTable
+        from after in part.Part.Second
+        select new IsTabled(after);
 }
