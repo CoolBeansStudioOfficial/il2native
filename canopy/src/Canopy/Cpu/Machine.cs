@@ -8,8 +8,8 @@ namespace Canopy.Cpu;
 /// A finite machine that reads one byte of each row. The table has, for each byte, the state that follows each state. Shuffles move all states
 /// on at once, so what a stretch of rows does to every state costs about the same as to one (Mytkowicz, Musuvathi, Schulte, ASPLOS 2014).
 /// Up to 16 states are one register and one shuffle a row. Up to 64 are one permutation of a register of 64 bytes where the processor has
-/// that, and else two or four registers, each with a shuffle for each sixteen states of the table. Where one core looks a state up in an array
-/// and waits for it before the next row, a shuffle only waits for itself.
+/// that, and else two or four registers, each with a shuffle for each sixteen states of the table. Once the state is known, a single shuffle also goes on by a
+/// row sooner than a number comes from an array. With more than 16 states it does not, and the array is asked.
 /// </summary>
 sealed class Machine
 {
@@ -127,9 +127,8 @@ sealed class Machine
         fixed (byte* read = bytes, write = before, values = Values)
         {
             if (one is not null)
-                fixed (Vector128<byte>* next = one) return Written(new One(next), new One((Vector128<byte>*)values), read, write, from, to, state);
-            fixed (byte* next = many)
-                return states <= 32 ? Written(new Two(next), new Two(values), read, write, from, to, state) : Written(new Four(next), new Four(values), read, write, from, to, state);
+                fixed (Vector128<byte>* next = one) return Written(new(next), new((Vector128<byte>*)values), read, write, from, to, state);
+            fixed (byte* next = many) return LookedUp(next, values, read, write, from, to, state);
         }
     }
 
@@ -155,25 +154,48 @@ sealed class Machine
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Vector128<byte> After(byte read, Vector128<byte> at) =>
-            Vector128.ConditionalSelect(Vector128.LessThan(at, Vector128.Create((byte)32)), Of(next + Most * read, at), Of(next + Most * read + 32, at));
+            Ssse3.IsSupported
+                ? (Part(next + Most * read, at) | Part(next + Most * read + 16, at - Vector128.Create((byte)16)))
+                    | (Part(next + Most * read + 32, at - Vector128.Create((byte)32)) | Part(next + Most * read + 48, at - Vector128.Create((byte)48)))
+                : Vector128.ConditionalSelect(Vector128.LessThan(at, Vector128.Create((byte)32)), Of(next + Most * read, at), Of(next + Most * read + 32, at));
+
+        /// <summary>What 16 entries of a table have for numbers below 16, and zero for others: a shuffle gives that where the highest bit of a number is set.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector128<byte> Part(byte* table, Vector128<byte> at) => Ssse3.Shuffle(Vector128.Load(table), Sse2.AddSaturate(at, Vector128.Create((byte)0x70)));
     }
 
-    /// <summary>What two parts of a table have for numbers below 32. The fifth bit of a number says which part.</summary>
+    /// <summary>What two parts of a table have for numbers below 32. Each gives zero for the numbers of the other.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static unsafe Vector128<byte> Of(byte* table, Vector128<byte> at)
     {
         var (first, second) = (Vector128.Load(table), Vector128.Load(table + 16));
-        if (Sse41.IsSupported) return Sse41.BlendVariable(Ssse3.Shuffle(first, at), Ssse3.Shuffle(second, at), Sse2.ShiftLeftLogical(at.AsInt16(), 3).AsByte());
+        if (Ssse3.IsSupported) return Ssse3.Shuffle(first, at + Vector128.Create((byte)0x70)) | Ssse3.Shuffle(second, at - Vector128.Create((byte)16));
         var low = at & Vector128.Create((byte)15);
         return Vector128.ConditionalSelect(Vector128.Equals(at & Vector128.Create((byte)16), Vector128<byte>.Zero), Vector128.Shuffle(first, low), Vector128.Shuffle(second, low));
     }
 
     /// <summary>
-    /// The state is in a register, in each of its bytes, and not in one that says where in memory the next is: a shuffle and a choice take two or three
-    /// cycles, and a number from memory five.
+    /// The same for more states. Two shuffles and what puts them together take 1.0 to 1.25 ns a row on a Ryzen 7 7800X3D, and the array 0.82; on a Core Ultra 9 285H both take
+    /// 0.75 (2026-12-28).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    static unsafe byte Written<T>(T table, T values, byte* read, byte* write, int from, int to, byte state) where T : struct, ITable
+    static unsafe byte LookedUp(byte* next, byte* values, byte* read, byte* write, int from, int to, nint state)
+    {
+        for (var i = from; i < to; i++)
+        {
+            write[i] = values[state];
+            state = next[Most * read[i] + state];
+        }
+
+        return (byte)state;
+    }
+
+    /// <summary>
+    /// The state is in a register, in each of its bytes, and not in one that says where in memory the next is: a shuffle takes one cycle, and a number from
+    /// memory four or five.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    static unsafe byte Written(One table, One values, byte* read, byte* write, int from, int to, byte state)
     {
         var i = from;
         var at = Vector128.Create(state);
