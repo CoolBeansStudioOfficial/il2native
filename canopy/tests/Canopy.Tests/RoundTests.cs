@@ -1020,7 +1020,7 @@ public class RoundTests
             }
             """);
         var host = program.GetType("Host")!;
-        foreach (var nodes in (int[])[400, 1200, 2000])
+        foreach (var nodes in (int[])[400, 1200, 2500])
         {
             var input = host.GetMethod("Fill")!.Invoke(null, [nodes, 40])!;
             var expected = (string)host.GetMethod("Run")!.Invoke(null, [input, Device.Cores, 1])!;
