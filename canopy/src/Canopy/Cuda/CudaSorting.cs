@@ -115,6 +115,10 @@ static class CudaSorting
     /// </summary>
     static string SortBy(bool carries) => $$"""
         const uint WORDS = 13u;
+
+        // As many as let three blocks be on a processor of the card at a time. The driver took 128, and 136 where keys are carried, and then two were there and one.
+        // Ranks of 100 M keys of 64 bits took 70.9 ms on an RTX 4070 SUPER without a limit, 59.1 with one of 128 or 96, 58.5 with 80, 65.0 with 64 and 68.3 with 48.
+        const uint {{PtxWriter.MostRegisters}} = 80u;
         shared uint counts[2048];
         shared uint items[{{RowsInBlock}}];
         shared uint starts[256];

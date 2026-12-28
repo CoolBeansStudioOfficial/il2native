@@ -193,23 +193,15 @@ sealed unsafe class CudaSession : IDisposable
         }
     }
 
-    /// <summary>
-    /// The most registers that a thread of a kernel may have: as many as let three blocks of 256 threads be on a processor of the card at a time. A driver
-    /// that links kernels gives them more than one that only loads them, 136 and not 96 to the sort of long keys, and then one block was there at a time.
-    /// Limits of 128, 96, 80, 64 and 48 were timed on an RTX 4070 SUPER, 2026-12-28: that sort, of 100 M rows with ranks, took 59.1, 59.1, 58.5, 65.0 and
-    /// 68.3 ms, and 70.9 without one. Joins, groups and the sort of short keys took the same with 80 as without a limit, within 4 %.
-    /// </summary>
-    const int MostRegisters = 80;
-
     /// <summary>What the card runs for the text of a module.</summary>
     byte[] Link(string code)
     {
-        var kept = folder is null ? null : Path.Combine(folder, KernelFiles.NameOf(Encoding.UTF8.GetBytes($"{card}{MostRegisters}\n{code}")));
+        var kept = folder is null ? null : Path.Combine(folder, KernelFiles.NameOf(Encoding.UTF8.GetBytes(card + code)));
         if (kept is not null && KernelFiles.Read(kept) is { } known) return known;
-        const int Registers = 0, ErrorLog = 5, ErrorLogSize = 6, Room = 8192, Text = 1;
-        var names = stackalloc int[3] { Registers, ErrorLog, ErrorLogSize };
+        const int ErrorLog = 5, ErrorLogSize = 6, Room = 8192, Text = 1;
+        var names = stackalloc int[2] { ErrorLog, ErrorLogSize };
         var log = stackalloc byte[Room];
-        var values = stackalloc void*[3] { (void*)MostRegisters, log, (void*)Room };
+        var values = stackalloc void*[2] { log, (void*)Room };
         nint link, before;
         byte* image;
         nuint length;
@@ -218,7 +210,7 @@ sealed unsafe class CudaSession : IDisposable
         if (before != context) Check(Driver.ContextSetCurrent(context));
         try
         {
-            Check(Driver.LinkCreate(3, names, values, &link));
+            Check(Driver.LinkCreate(2, names, values, &link));
             try
             {
                 var text = Encoding.ASCII.GetBytes(code + "\0");

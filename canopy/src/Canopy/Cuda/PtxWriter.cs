@@ -88,6 +88,15 @@ sealed class PtxWriter
 
     static readonly CudaText Library = new(CudaLibrary.Text);
 
+    /// <summary>
+    /// The constant by which a kernel says how many registers a thread of it may have at most. A driver that links kernels gives them more than one that only
+    /// loads them, and with large blocks fewer of these are on a processor of the card at a time then. No other kernel says so: a limit changes how the
+    /// driver translates even one that is far below it.
+    /// </summary>
+    public const string MostRegisters = "MOST_REGISTERS";
+
+    string Limit() => kernel.Constants.TryGetValue(MostRegisters, out var most) && most is CudaExpr.Literal number ? $".maxnreg {number.Value.TrimEnd('u')}\n" : "";
+
     /// <summary>Writes a kernel, which may use everything in <see cref="CudaLibrary"/>.</summary>
     public static string Write(string text)
     {
@@ -199,7 +208,7 @@ sealed class PtxWriter
         Write(kernel.Main, global);
         At(end);
         Line("ret");
-        var text = new StringBuilder($"{Entry}.param .u64 state, .param .u64 script, .param .u64 status, .param .u64 counter, .param .u64 handle, .param .u32 rule, .param .align 4 .b8 given[{4 * NumbersGiven}])\n{{\n");
+        var text = new StringBuilder($"{Entry}.param .u64 state, .param .u64 script, .param .u64 status, .param .u64 counter, .param .u64 handle, .param .u32 rule, .param .align 4 .b8 given[{4 * NumbersGiven}])\n{Limit()}{{\n");
         return text.Append(Registers()).Append(memory).Append(code).Append("}\n").ToString();
 
         void Given(string parameter, CudaType type)
