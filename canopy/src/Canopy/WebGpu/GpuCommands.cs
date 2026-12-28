@@ -277,7 +277,11 @@ static class GpuCommands
                 }
                 if (step == 34u) {
                     // Some of a kernel's groups, or all that are left: its argument, the rows, how many a group has, how many times as many as fit in one direction come before, and
-                    // whether others come after.
+                    // whether others come after. A row has a number of 31 bits, and more rows than that would have to be stored somewhere, for which there is no room.
+                    if (state[b] > 0x7fffffffu && state[0] == 0u && state[1] == 0u) {
+                        state[0] = 1u;
+                        state[6] = 0xffffffffu;
+                    }
                     let groups = select(0u, (state[b] - 1u) / c + 1u, state[b] != 0u);
                     let left = groups - min(groups, d * 32768u);
                     var taken = select(left, min(left, 32768u), e != 0u);
@@ -404,14 +408,8 @@ static class GpuCommands
                         state[a] = countOneBits(those & 0x01010101u) & 1u;
                     }
                     // A place for rows of which nobody knows how many there will be: for all of so many, or for as many as there is room for
-                    // next to each other. This column has c words for each, and together with those that get a place after it for the same rows d. A row has a number of 31 bits, and
-                    // more rows than that would have to be stored somewhere.
+                    // next to each other. This column has c words for each, and together with those that get a place after it for the same rows d.
                     case 31u: {
-                        if (state[b] > 0x7fffffffu) {
-                            state[0] = 1u;
-                            state[6] = 0xffffffffu;
-                            continue;
-                        }
                         can_fail = true;
                         is_spare = true;
                         var widest = 0u;
