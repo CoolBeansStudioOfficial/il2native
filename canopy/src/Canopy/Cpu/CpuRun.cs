@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using Canopy.Parallel;
@@ -25,6 +26,12 @@ partial class CpuRun
     long used;
     long most;
 
+    /// <summary>For each column whether the output has it.</summary>
+    readonly bool[] isOutput;
+
+    /// <summary>How many loops the command at hand is in.</summary>
+    int loops;
+
     public CpuRun(ParallelProgram program, Workers workers, RunOptions options, Arrays arrays)
     {
         (this.program, schedule, this.workers, this.options, this.arrays) = (program, program.CpuSchedule, workers, options, arrays);
@@ -33,6 +40,10 @@ partial class CpuRun
         counts[Schedule.One] = 1;
         liveness = options.Capture ? new(schedule, true, schedule.Commands) : schedule.Ends;
         ticks = new long[schedule.Rules.Count];
+        isOutput = new bool[schedule.Columns.Length];
+        foreach (var fact in schedule.Facts)
+            if (fact.IsOutput || options.Capture)
+                foreach (var column in fact.Columns) isOutput[column] = true;
     }
 
     // What the reference versions of commands need too.
@@ -135,9 +146,11 @@ partial class CpuRun
     void Execute(Loop loop)
     {
         var round = loop.Round;
+        loops++;
         for (var i = 0; loop.Limit == 0 || i < loop.Limit; i++)
             if (!Execute(loop.Body, round.Ends, round))
                 break;
+        loops--;
         foreach (var column in loop.Own) Release(column);
         foreach (var table in columns.Grown.Values) (table as Grown)?.Release();
         columns.Grown.Clear();
@@ -240,15 +253,27 @@ partial class CpuRun
 
     protected int[] NewNarrow(int column, int rows)
     {
-        var array = Narrow(rows);
+        var array = IsKept(column, rows) ? Exact<int>(rows) : Narrow(rows);
         columns[column] = array;
         return array;
     }
 
     protected long[] NewWide(int column, int rows)
     {
-        columns[column] = Wide(rows);
+        columns[column] = IsKept(column, rows) ? Exact<long>(rows) : Wide(rows);
         return columns.Wide(column);
+    }
+
+    /// <summary>
+    /// Whether a column is likely to be handed out as it is made now. Then it gets no longer array that is used again, because its rows would only be copied
+    /// from there in the end. In a loop most columns are made again.
+    /// </summary>
+    bool IsKept(int column, int rows) => rows >= Arrays.Large && loops == 0 && isOutput[column];
+
+    T[] Exact<T>(int rows) where T : struct
+    {
+        Charge((long)Unsafe.SizeOf<T>() * rows);
+        return GC.AllocateUninitializedArray<T>(rows);
     }
 
     long[] Wide(int rows)

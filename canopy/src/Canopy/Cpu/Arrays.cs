@@ -12,7 +12,7 @@ namespace Canopy.Cpu;
 sealed class Arrays
 {
     /// <summary>The fewest entries of a large array. A smaller one is used again only for exactly as many entries.</summary>
-    const int Large = 1 << 12;
+    public const int Large = 1 << 12;
 
     Dictionary<(int, bool), Stack<Array>> free = [];
 
