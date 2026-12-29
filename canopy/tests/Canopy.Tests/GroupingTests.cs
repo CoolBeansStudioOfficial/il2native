@@ -324,6 +324,8 @@ public class GroupingTests
         [Fact(Combine.Min)] public readonly partial record struct Least(int Of, uint And, int Value);
         [Fact(Combine.Max)] public readonly partial record struct Most(int Of, long Value);
         [Fact(Combine.Sum)] public readonly partial record struct Counted(int Of, long Rows);
+        [Fact(Combine.Sum)] public readonly partial record struct Own(int Key, long Sum);
+        [Fact(Combine.Min)] public readonly partial record struct OwnLeast(int Key, uint Small, int Value);
 
         [Stage(Reads = [typeof(A), typeof(B)])]
         public static class Rules
@@ -334,10 +336,14 @@ public class GroupingTests
 
             // Two rules give to one row, and one of them goes over no other rows.
             [Rule] static Facts<Counted> Pairs(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on x.Key equals y.Key select new Counted(1, 1L);
+
+            // All that a row of A leads to has its key, and other rows have the same.
+            [Rule] static Facts<Own> Each(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on x.Key equals y.Key select new Own(x.Key, y.Wide);
+            [Rule] static Facts<OwnLeast> EachLeast(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on x.Key equals y.Key where x.Value > y.Narrow select new OwnLeast(x.Key, (uint)x.Value & 3u, y.Narrow);
             [Rule] static Facts<Counted> Rows(Table<A> xs) => from x in xs.Rows where x.Value < 0 select new Counted(1, 1000L);
         }
 
-        [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(Rules)], Outputs = [typeof(All), typeof(Least), typeof(Most), typeof(Counted)])]
+        [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(Rules)], Outputs = [typeof(All), typeof(Least), typeof(Most), typeof(Counted), typeof(Own), typeof(OwnLeast)])]
         public static partial class P;
 
         public static class Host
@@ -356,6 +362,7 @@ public class GroupingTests
                 }
 
                 var (sum, least, most, counted, met, below) = (0L, int.MaxValue, long.MinValue, 0L, false, false);
+                var (own, ownLeast) = (new SortedDictionary<int, long>(), new SortedDictionary<(int, uint), int>());
                 for (var i = 0; i < rows; i++)
                 {
                     var (key, value) = (random.Next(others + 1) * 7919, random.Next(int.MinValue, int.MaxValue));
@@ -364,11 +371,13 @@ public class GroupingTests
                     foreach (var (narrow, wide) in lists.GetValueOrDefault(key) ?? [])
                     {
                         (sum, most, met, counted) = (unchecked(sum + wide), System.Math.Max(most, wide - value), true, counted + 1);
+                        own[key] = unchecked(own.GetValueOrDefault(key) + wide);
                         if (value > narrow) (least, below) = (System.Math.Min(least, narrow), true);
+                        if (value > narrow) ownLeast[(key, (uint)value & 3u)] = System.Math.Min(ownLeast.GetValueOrDefault((key, (uint)value & 3u), int.MaxValue), narrow);
                     }
                 }
 
-                var expected = $"{(met ? $"7 {sum}" : "")}|{(below ? $"-3 4000000000 {least}" : "")}|{(met ? $"0 {most}" : "")}|{(counted != 0 ? $"1 {counted}" : "")}";
+                var expected = $"{(met ? $"7 {sum}" : "")}|{(below ? $"-3 4000000000 {least}" : "")}|{(met ? $"0 {most}" : "")}|{(counted != 0 ? $"1 {counted}" : "")}|{string.Join(",", own.Select(o => $"{o.Key} {o.Value}"))}|{string.Join(",", ownLeast.Select(o => $"{o.Key.Item1} {o.Key.Item2} {o.Value}"))}";
                 var options = new RunOptions();
                 for (var tries = 0; ; tries++)
                 {
@@ -381,7 +390,7 @@ public class GroupingTests
 
                     if (result.Status != RunStatus.Done) return (expected, $"{result.Status} {result.Problem}");
                     var o = result.Output!;
-                    return (expected, $"{string.Join(",", o.All.Select(t => $"{t.Of} {t.Sum}"))}|{string.Join(",", o.Least.Select(t => $"{t.Of} {t.And} {t.Value}"))}|{string.Join(",", o.Most.Select(t => $"{t.Of} {t.Value}"))}|{string.Join(",", o.Counted.Select(t => $"{t.Of} {t.Rows}"))}");
+                    return (expected, $"{string.Join(",", o.All.Select(t => $"{t.Of} {t.Sum}"))}|{string.Join(",", o.Least.Select(t => $"{t.Of} {t.And} {t.Value}"))}|{string.Join(",", o.Most.Select(t => $"{t.Of} {t.Value}"))}|{string.Join(",", o.Counted.Select(t => $"{t.Of} {t.Rows}"))}|{string.Join(",", o.Own.OrderBy(t => t.Key).Select(t => $"{t.Key} {t.Sum}"))}|{string.Join(",", o.OwnLeast.OrderBy(t => (t.Key, t.Small)).Select(t => $"{t.Key} {t.Small} {t.Value}"))}");
                 }
             }
         }

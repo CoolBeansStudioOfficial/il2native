@@ -460,7 +460,7 @@ sealed partial class Divider
                 KernelForm.Some => card.AddStage(StoreSome, writes, rows),
                 KernelForm.SomeInPlace => cpu.AddUpdate(StoreSome, writes),
                 KernelForm.Stream => cpu.AddStream(w => Give(w), writes, changes),
-                KernelForm.Total => cpu.AddTotal(w => Give(w), writes, step.Arguments[command.At].First(a => a.As == Parameter.ProduceFolds).Value.Number),
+                KernelForm.Total or KernelForm.RowTotal => cpu.AddTotal(w => Give(w), writes, step.Arguments[command.At].First(a => a.As == Parameter.ProduceFolds).Value.Number, (KernelForm)kernel.Number == KernelForm.RowTotal),
                 KernelForm.Update => cpu.AddUpdate(w => Give(w), changes),
                 KernelForm.Change => card.AddStage(w => Give(w), [], rows, changes),
                 KernelForm.SharedChange => card.AddStage(w => Give(w), [], rows, changes, isShared: true),

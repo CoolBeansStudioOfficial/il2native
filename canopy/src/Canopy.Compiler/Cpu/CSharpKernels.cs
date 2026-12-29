@@ -92,11 +92,11 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth) : TargetKernels
         return kernels.Add(() => new(Role.Stream) { Inner = [Fill.Body(writer), .. VectorsOf(writer), .. writes.Select(c => new Fill(Role.Write, c))] }, [writer]);
     }
 
-    /// <summary>Adds a merged kernel whose rows all become one, which it adds at the end.</summary>
-    public KernelReads AddTotal(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> writes, int how)
+    /// <summary>Adds a merged kernel whose rows all become one, which it adds at the end, or one for each row that it goes over.</summary>
+    public KernelReads AddTotal(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> writes, int how, bool isOfRow)
     {
-        var writer = recorder.Record(w => w.PutTogether(how, body(w)), [], BodyKind.Stream);
-        return kernels.Add(() => new(Role.Stream) { Inner = [Fill.Body(writer), .. writes.Select(c => new Fill(Role.Write, c))] }, [writer]);
+        var writer = recorder.Record(w => w.PutTogether(how, body(w), isOfRow), [], BodyKind.Stream);
+        return kernels.Add(() => new(Role.Stream) { Traits = If(isOfRow, Traits.Totals), Inner = [Fill.Body(writer), .. writes.Select(c => new Fill(Role.Write, c))] }, [writer]);
     }
 
     /// <summary>

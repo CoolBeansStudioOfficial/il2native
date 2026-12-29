@@ -152,6 +152,9 @@ public enum Traits
     /// <summary>For a kernel of the CPU: it keeps a list while a loop goes on, so that rows with the same list one after another keep it on.</summary>
     Keeps = 16384,
 
+    /// <summary>For a kernel of the CPU: all matches of a row have its key, so that their total is kept until the row is done.</summary>
+    Totals = 32768,
+
     /// <summary>For the parts of rules on WebGPU: they are the first ones, some have others after them, and some give new facts.</summary>
     Gives = 2048,
 

@@ -1055,7 +1055,8 @@ sealed class KernelWriter
 
     /// <summary>Puts a row together with all others that the kernel makes, whose key is the same. The last value is what is put together.</summary>
     /// <param name="how">As <see cref="Parallel.Produce"/> numbers it.</param>
-    public void PutTogether(int how, IReadOnlyList<Leaf> values) => Do(Act.PutTogether, values[^1].Kind, x: how, operands: [Of(values[^1]), .. values.Take(values.Count - 1).Select(Of)]);
+    /// <param name="isOfRow">Only with those that the same row leads to.</param>
+    public void PutTogether(int how, IReadOnlyList<Leaf> values, bool isOfRow) => Do(Act.PutTogether, values[^1].Kind, x: how, y: isOfRow ? 1 : 0, operands: [Of(values[^1]), .. values.Take(values.Count - 1).Select(Of)]);
 
     /// <summary>
     /// The same if a condition holds. The row is stored in any case, and the next one over it if it does not, because whether it does cannot

@@ -68,6 +68,9 @@ public enum Purpose
 /// </param>
 [Fact(Combine.Any)] public readonly partial record struct Ending(Ref<Partition> In, int Step, int Loop, int Drive, Purpose Makes, Ref<Node> Output, Ref<Node> Relation);
 
+/// <summary>That rows of a rule which one row of what its route begins with leads to may have different keys.</summary>
+[Fact(Combine.Any)] public readonly partial record struct KeyVariesWithin(Ref<Node> Output);
+
 /// <summary>A command with a kernel that goes over rows and stores something of them.</summary>
 /// <param name="Drive">As for <see cref="Ending"/>.</param>
 /// <param name="Rows">How many rows the kernel goes over.</param>
@@ -83,7 +86,7 @@ public enum Purpose
 [Stage(
     Reads = [
         typeof(Partition), typeof(DividedRule), typeof(OwnerIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn),
-        typeof(KeyVaries), typeof(TableColumn), typeof(Slot), typeof(RouteOf), typeof(RouteFrom), typeof(Has), typeof(NeededAfter), typeof(LastOver), typeof(LeavesOut), typeof(LeavesOutLast), typeof(Running), typeof(IsPlain), typeof(IsStored), typeof(IsNaming),
+        typeof(KeyVaries), typeof(UsesVariable), typeof(TableColumn), typeof(Slot), typeof(RouteOf), typeof(RouteFrom), typeof(Has), typeof(NeededAfter), typeof(LastOver), typeof(LeavesOut), typeof(LeavesOutLast), typeof(Running), typeof(IsPlain), typeof(IsStored), typeof(IsNaming),
         typeof(Stores), typeof(Always), typeof(AlwaysGiven), typeof(Computes), typeof(WordsOfOrder), typeof(NeededTotal), typeof(PlacedGroup), typeof(IsComposed), typeof(Ending), typeof(GrownOf), typeof(GrownFact)])]
 public static class Routing
 {
@@ -180,7 +183,19 @@ public static class Routing
         let place = PlaceOf(one.Output, StoredBy, one.Drive)
         let over = OverOf(one.In.Target, one.Relation)
         select new Running(
-            one.In, TimeOf(one, place), one.Drive, kind, IsOneTotal(one) ? KernelForm.Total : FormOf(kind), BodyAt(place), RowsOf(over, first, one.Drive), over, Shaping.RouteOrNone(one.Relation), first, one.Makes, one.Output, 0);
+            one.In, TimeOf(one, place), one.Drive, kind, IsOneTotal(one) ? KernelForm.Total : IsRowTotal(one) ? KernelForm.RowTotal : FormOf(kind), BodyAt(place), RowsOf(over, first, one.Drive), over, Shaping.RouteOrNone(one.Relation), first, one.Makes, one.Output, 0);
+
+    [Rule]
+    static Facts<KeyVariesWithin> Within(Table<Ending> endings, Table<Inside> parts) =>
+        from one in endings.Rows
+        where one.Output.Kind == NodeKind.Emit
+        from first in one.Relation.RouteFrom
+        from fact in one.Output.Declared
+        join part in parts.Rows on one.Output equals part.Of
+        where part.Place < fact.Keys
+        from variable in part.Part.UsesVariable
+        where !first.Has.Contains(variable)
+        select new KeyVariesWithin(one.Output);
 
     // Before rows are put next to each other, those of each are counted.
     [Rule]
@@ -349,8 +364,13 @@ public static class Routing
     /// Whether all that a rule makes on a processor becomes one row: its key is written there, and what is said of it is a sum, or the least or the most. Then nothing has to be written for each,
     /// and no table is asked. A rule without steps that go over other rows goes over several at once, and those that it keeps are put together so.
     /// </summary>
-    static bool IsOneTotal(Ref<Ending> one) =>
-        one.In.Target == Target.Cpu && one.Makes == Purpose.Fact && one.Loop == 0 && one.Relation.LastOver is not null && !one.Output.KeyVaries
+    static bool IsOneTotal(Ref<Ending> one) => !one.Output.KeyVaries && IsTotal(one);
+
+    /// <summary>Whether all that a row leads to becomes one row, because only the row says its key. Then its total is at hand until the row is done, and a row is written for each row and not for each match.</summary>
+    static bool IsRowTotal(Ref<Ending> one) => one.Output.KeyVaries && !one.Output.KeyVariesWithin && IsTotal(one);
+
+    static bool IsTotal(Ref<Ending> one) =>
+        one.In.Target == Target.Cpu && one.Makes == Purpose.Fact && one.Loop == 0 && one.Relation.LastOver is not null
         && one.Output.Declared is { } fact && FoldOf(fact) is 1 or 2 or 3 && fact.Keys is > 0 and <= 3 && IsShort(fact.Columns.At(0)) && IsShort(fact.Columns.At(fact.Keys / 2)) && IsShort(fact.Columns.At(fact.Keys - 1));
 
     static bool IsShort(Ref<Field>? column) => column is { } one && one.Type.Form == TypeForm.Primitive && one.Type.Primitive is Primitive.I32 or Primitive.U32;

@@ -30,11 +30,11 @@ static class CpuCode
         Filling.Before => line.Do == Act.NewArray ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new int[") + Number(line.A) + Write.Text("];\n")
             : line.Do == Act.MeetNew ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new global::Canopy.Cpu.Meeting(") + Number(line.A) + Write.Text(");\n")
             : line.Do == Act.AddTo ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new global::Canopy.Cpu.Sums(") + Column(line.A) + Write.Text(", o.IsShared);\n")
-            : line.Do == Act.PutTogether ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + (line.A == 1 ? Write.Text(" = 0L;") : line.A == 2 ? Write.Text(" = long.MaxValue;") : Write.Text(" = long.MinValue;"))
+            : line.Do == Act.PutTogether && line.B == 0 ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + (line.A == 1 ? Write.Text(" = 0L;") : line.A == 2 ? Write.Text(" = long.MaxValue;") : Write.Text(" = long.MinValue;"))
                 + Write.Text("\n") + Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text("_made = 0L;\n")
             : Write.Nothing,
         Filling.After => line.Do == Act.AddTo ? Texts.Indent(place.Spot.Depth) + Name(line) + Write.Text(".Finish();\n")
-            : line.Do == Act.PutTogether ? Texts.Indent(place.Spot.Depth) + Write.Text("if (") + Name(line) + Write.Text("_made != 0) o.AddTotal(") + Name(line) + Write.Text(", ") + Name(line) + Write.Text("_made") + Key(line, 1) + Key(line, 2) + Key(line, 3) + Write.Text(");\n")
+            : line.Do == Act.PutTogether && line.B == 0 ? Texts.Indent(place.Spot.Depth) + Write.Text("if (") + Name(line) + Write.Text("_made != 0) o.AddTotal(") + Name(line) + Write.Text(", ") + Name(line) + Write.Text("_made") + Key(line, 1) + Key(line, 2) + Key(line, 3) + Write.Text(");\n")
             : Write.Nothing,
         _ => Write.Bytes(place.Spot.Text) + Fill(place),
     };
@@ -326,6 +326,12 @@ static class CpuCode
     /// <summary>A number of the key of the one row that all become, if it has so many.</summary>
     static Write Key(Ref<Instruction> line, int operand) => line.Operands.At(operand) is null ? Write.Nothing : Write.Text(", (long)") + Of(line, operand);
 
+    /// <summary>What keeps the total of a row: it is written into the column after those of the key.</summary>
+    static Write Together(Ref<Instruction> line) => Write.Text("k") + Number(line.Operands.Count - 1);
+
+    static Write RowKey(Ref<Instruction> line, int operand, int depth) =>
+        line.Operands.At(operand) is null ? Write.Nothing : Texts.Indent(depth) + Write.Text("k") + Number(operand - 1) + Write.Text(" = (long)") + Of(line, operand) + Write.Text(";\n");
+
     // What rows store.
 
     /// <summary>A value as the number that stands for it in a column.</summary>
@@ -364,6 +370,11 @@ static class CpuCode
         Act.SpreadRaise => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") o.Spread.Raise(") + Spread(line) + Write.Text(", c") + Of(line, 3) + Write.Text(", ") + Of(line, 2) + Write.Text(");\n"),
         Act.Start => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") o.Spread.Start(") + Of(line, 1) + Write.Text(", ") + Of(line, 2) + Write.Text(", (uint)") + Of(line, 3) + Write.Text(");\n"),
         Act.AddTo => Texts.Indent(depth) + Name(line) + Write.Text(".Add(") + Of(line, 0) + Write.Text(", ") + Of(line, 1) + Write.Text(");\n"),
+        // The last operand of a row is its total, and the others are what its key is, which all its matches have.
+        Act.PutTogether when line.B == 1 => Texts.Indent(depth) + Together(line) + Write.Text(" = ")
+            + (line.A == 1 ? Together(line) + Write.Text(" + ") + AsStored(line, 0, true)
+                : Write.Text("matches == 0 ? ") + AsStored(line, 0, true) + (line.A == 2 ? Write.Text(" : global::System.Math.Min(") : Write.Text(" : global::System.Math.Max(")) + Together(line) + Write.Text(", ") + AsStored(line, 0, true) + Write.Text(")"))
+            + Write.Text(";\n") + RowKey(line, 1, depth) + RowKey(line, 2, depth) + RowKey(line, 3, depth) + Texts.Indent(depth) + Write.Text("matches++;\n"),
         Act.PutTogether => Texts.Indent(depth) + Name(line) + Write.Text(" = ")
             + (line.A == 1 ? Name(line) + Write.Text(" + ") + AsStored(line, 0, true) : (line.A == 2 ? Write.Text("global::System.Math.Min(") : Write.Text("global::System.Math.Max(")) + Name(line) + Write.Text(", ") + AsStored(line, 0, true) + Write.Text(")"))
             + Write.Text(";\n") + Texts.Indent(depth) + Name(line) + Write.Text("_made++;\n"),

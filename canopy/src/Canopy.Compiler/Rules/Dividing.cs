@@ -252,6 +252,9 @@ public enum KernelForm
 
     /// <summary>Rows make any number of others that are all put together into one, on a processor: a total of all, or the smallest or largest. It stays at hand until the last.</summary>
     Total,
+
+    /// <summary>The same where all that one row makes is put together into one, whose key only the row says.</summary>
+    RowTotal,
 }
 
 /// <summary>One thing that a body does for its row.</summary>

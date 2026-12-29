@@ -106,6 +106,16 @@ public sealed class CpuRows
         Count++;
     }
 
+    /// <summary>A value of a row in a column, whichever kind that is.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Put(int[] column, int row, long value) => column[row] = unchecked((int)value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Put(long[] column, int row, long value) => column[row] = value;
+
+    /// <summary>That a kernel put so many matches together with another one of the same row.</summary>
+    public void AddMore(long matches) => Folded += matches;
+
     /// <summary>Whether a row that is there twice counts once.</summary>
     internal bool IsSet { get; init; }
 

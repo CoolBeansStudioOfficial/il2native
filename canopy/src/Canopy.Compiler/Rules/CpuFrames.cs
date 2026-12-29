@@ -222,14 +222,44 @@ static class CpuFrames
                         var o§write§ = o.§stored column§(§write§);
                         §end§
                         var made = o.Count;
+                        §if totals§
+                        var (matches, more) = (0L, 0L);
+                        §for write§
+                        var k§write§ = 0L;
+                        §end§
+                        §end§
                         §for direct§
                         for (var i = from; i < to; i++)
                         {
                             §lines§
+                            §if totals§
+                            if (matches != 0)
+                            {
+                                if (made == o.Size)
+                                {
+                                    o.Grow();
+                                    made = o.Count;
+                                    §for write§
+                                    o§write§ = o.§stored column§(§write§);
+                                    §end§
+                                }
+
+                                §for write§
+                                global::Canopy.Cpu.CpuRows.Put(o§write§, made, k§write§);
+                                k§write§ = 0L;
+                                §end§
+                                made++;
+                                more += matches - 1;
+                                matches = 0L;
+                            }
+                            §end§
                         }
 
                         §end§
                         o.Count = made;
+                        §if totals§
+                        o.AddMore(more);
+                        §end§
                         §if prepares§
                         §after body§
                         §end§
@@ -252,6 +282,12 @@ static class CpuFrames
                     var o§write§ = o.§stored column§(§write§);
                     §end§
                     var made = o.Count;
+                    §if totals§
+                    var (matches, more) = (0L, 0L);
+                    §for write§
+                    var k§write§ = 0L;
+                    §end§
+                    §end§
                     var i = from;
                     §for vectors§
                     for (; i <= to - global::System.Numerics.Vector<int>.Count; i += global::System.Numerics.Vector<int>.Count)
@@ -279,6 +315,27 @@ static class CpuFrames
                         for (i = block; i < stop; i++)
                         {
                             §lines body§
+                            §if totals§
+                            if (matches != 0)
+                            {
+                                if (made == o.Size)
+                                {
+                                    o.Grow();
+                                    made = o.Count;
+                                    §for write§
+                                    o§write§ = o.§stored column§(§write§);
+                                    §end§
+                                }
+
+                                §for write§
+                                global::Canopy.Cpu.CpuRows.Put(o§write§, made, k§write§);
+                                k§write§ = 0L;
+                                §end§
+                                made++;
+                                more += matches - 1;
+                                matches = 0L;
+                            }
+                            §end§
                         }
                     }
                     §else§
@@ -287,16 +344,61 @@ static class CpuFrames
                     {
                         i = order is null ? at : order[at];
                         §lines body§
+                        §if totals§
+                        if (matches != 0)
+                        {
+                            if (made == o.Size)
+                            {
+                                o.Grow();
+                                made = o.Count;
+                                §for write§
+                                o§write§ = o.§stored column§(§write§);
+                                §end§
+                            }
+
+                            §for write§
+                            global::Canopy.Cpu.CpuRows.Put(o§write§, made, k§write§);
+                            k§write§ = 0L;
+                            §end§
+                            made++;
+                            more += matches - 1;
+                            matches = 0L;
+                        }
+                        §end§
                     }
                     §else§
                     for (; i < to; i++)
                     {
                         §lines body§
+                        §if totals§
+                        if (matches != 0)
+                        {
+                            if (made == o.Size)
+                            {
+                                o.Grow();
+                                made = o.Count;
+                                §for write§
+                                o§write§ = o.§stored column§(§write§);
+                                §end§
+                            }
+
+                            §for write§
+                            global::Canopy.Cpu.CpuRows.Put(o§write§, made, k§write§);
+                            k§write§ = 0L;
+                            §end§
+                            made++;
+                            more += matches - 1;
+                            matches = 0L;
+                        }
+                        §end§
                     }
                     §end§
                     §end§
 
                     o.Count = made;
+                    §if totals§
+                    o.AddMore(more);
+                    §end§
                     §if prepares§
                     §after body§
                     §end§
