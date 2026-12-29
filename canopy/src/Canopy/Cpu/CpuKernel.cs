@@ -1159,12 +1159,18 @@ public interface IWords<T> where T : struct, IWords<T>
     /// <summary>How many numbers there are for each row, as a power of two.</summary>
     static abstract int Shift { get; }
 
+    /// <summary>How many numbers a slot of a table has: the words of the key and the row, and nothing between them, so that more slots fit in the caches.</summary>
+    static abstract int Ints { get; }
+
     /// <summary>A key of two words, of which one that has only the first leaves out the other.</summary>
     static abstract T From(int word, int second);
 
     static abstract T Read(ref int first);
 
     uint Hash { get; }
+
+    /// <summary>The hash by which a table has it.</summary>
+    uint TableHash { get; }
 
     bool IsAt(ref int first);
 
@@ -1175,6 +1181,8 @@ public interface IWords<T> where T : struct, IWords<T>
 public readonly struct OneWord(int word) : IWords<OneWord>
 {
     public static int Shift => 1;
+
+    public static int Ints => 2;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static OneWord From(int word, int second) => new(word);
@@ -1188,6 +1196,12 @@ public readonly struct OneWord(int word) : IWords<OneWord>
         get => CpuColumns.Hash(0, word);
     }
 
+    public uint TableHash
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Hash;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool IsAt(ref int first) => first == word;
 
@@ -1199,6 +1213,8 @@ public readonly struct TwoWords(int word, int second) : IWords<TwoWords>
 {
     public static int Shift => 2;
 
+    public static int Ints => 3;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TwoWords From(int word, int second) => new(word, second);
 
@@ -1209,6 +1225,16 @@ public readonly struct TwoWords(int word, int second) : IWords<TwoWords>
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get => CpuColumns.Hash(CpuColumns.Hash(0, word), second);
+    }
+
+    /// <summary>
+    /// Both words at once, by the processor's own checksum where it has one, as Umbra and ClickHouse do. With slots of 12 bytes and not 16, 10 M looks among a million keys took 74 ms so and 85 with
+    /// a product for each word.
+    /// </summary>
+    public uint TableHash
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Sse42.X64.IsSupported ? (uint)Sse42.X64.Crc32(0x9E3779B9, KeyIndex.Pair(word, second)) * 0x9E3779B1u : (uint)(KeyIndex.Pair(word, second) * 0x9E3779B97F4A7C15 >> 32);
     }
 
     /// <summary>Both words are compared at once.</summary>
@@ -1592,7 +1618,7 @@ public readonly ref struct KeyTable<T> : IKeys where T : struct, IWords<T>
     internal KeyTable(int[] slots, uint groups)
     {
         first = ref MemoryMarshal.GetArrayDataReference(slots);
-        bytes = ref Unsafe.As<int, byte>(ref Unsafe.Add(ref first, (nint)groups * KeyIndex.GroupSlots << T.Shift));
+        bytes = ref Unsafe.As<int, byte>(ref Unsafe.Add(ref first, (nint)groups * KeyIndex.GroupSlots * T.Ints));
         this.groups = groups;
     }
 
@@ -1635,14 +1661,14 @@ public readonly ref struct KeyTable<T> : IKeys where T : struct, IWords<T>
     public int Place(int word, int second)
     {
         var key = T.From(word, second);
-        var place = KeyIndex.GroupOf(key, groups);
+        var place = KeyIndex.SlotGroupOf(key, groups);
         var at = (nint)(place >> 32) * KeyIndex.GroupSlots;
         var own = Vector128.LoadUnsafe(ref bytes, (nuint)at);
         var alike = Vector128.Equals(own, Vector128.Create(KeyIndex.ByteOf(place))).ExtractMostSignificantBits();
         if (alike != 0)
         {
-            ref var slot = ref Unsafe.Add(ref first, at + BitOperations.TrailingZeroCount(alike) << T.Shift);
-            if (key.IsAt(ref slot)) return Unsafe.Add(ref slot, (1 << T.Shift) - 1) * 2;
+            ref var slot = ref Unsafe.Add(ref first, (at + BitOperations.TrailingZeroCount(alike)) * T.Ints);
+            if (key.IsAt(ref slot)) return Unsafe.Add(ref slot, T.Ints - 1) * 2;
         }
         else if (own.ExtractMostSignificantBits() != 0) return -1;
         return PlaceFurther(ref first, ref bytes, groups, word, second, place);
@@ -1658,8 +1684,8 @@ public readonly ref struct KeyTable<T> : IKeys where T : struct, IWords<T>
             var own = Vector128.LoadUnsafe(ref bytes, (nuint)(group * KeyIndex.GroupSlots));
             for (var alike = Vector128.Equals(own, Vector128.Create(KeyIndex.ByteOf(place))).ExtractMostSignificantBits(); alike != 0; alike &= alike - 1)
             {
-                ref var slot = ref Unsafe.Add(ref first, group * KeyIndex.GroupSlots + BitOperations.TrailingZeroCount(alike) << T.Shift);
-                if (key.IsAt(ref slot)) return Unsafe.Add(ref slot, (1 << T.Shift) - 1) * 2;
+                ref var slot = ref Unsafe.Add(ref first, (group * KeyIndex.GroupSlots + BitOperations.TrailingZeroCount(alike)) * T.Ints);
+                if (key.IsAt(ref slot)) return Unsafe.Add(ref slot, T.Ints - 1) * 2;
             }
 
             if (own.ExtractMostSignificantBits() != 0) return -1;
@@ -1669,20 +1695,20 @@ public readonly ref struct KeyTable<T> : IKeys where T : struct, IWords<T>
     /// <summary>Asks the cache for the slot that a key may be in, whose group's bytes were asked for before.</summary>
     internal unsafe void Ask(T key)
     {
-        var place = KeyIndex.GroupOf(key, groups);
+        var place = KeyIndex.SlotGroupOf(key, groups);
         var at = (nint)(place >> 32) * KeyIndex.GroupSlots;
         var alike = Vector128.Equals(Vector128.LoadUnsafe(ref bytes, (nuint)at), Vector128.Create(KeyIndex.ByteOf(place))).ExtractMostSignificantBits();
-        if (alike != 0 && Sse.IsSupported) Sse.Prefetch0(Unsafe.AsPointer(ref Unsafe.Add(ref first, at + BitOperations.TrailingZeroCount(alike) << T.Shift)));
+        if (alike != 0 && Sse.IsSupported) Sse.Prefetch0(Unsafe.AsPointer(ref Unsafe.Add(ref first, (at + BitOperations.TrailingZeroCount(alike)) * T.Ints)));
     }
 
     /// <summary>And before that for the bytes of its group.</summary>
     internal unsafe void AskGroup(T key)
     {
-        if (Sse.IsSupported) Sse.Prefetch0(Unsafe.AsPointer(ref Unsafe.Add(ref bytes, (nint)(KeyIndex.GroupOf(key, groups) >> 32) * KeyIndex.GroupSlots)));
+        if (Sse.IsSupported) Sse.Prefetch0(Unsafe.AsPointer(ref Unsafe.Add(ref bytes, (nint)(KeyIndex.SlotGroupOf(key, groups) >> 32) * KeyIndex.GroupSlots)));
     }
 
     /// <summary>How many numbers a table of so many groups has: those of each slot, and then a byte for each.</summary>
-    internal static long NumbersFor(int groups) => (((long)KeyIndex.GroupSlots << T.Shift) + KeyIndex.GroupSlots / 4) * groups;
+    internal static long NumbersFor(int groups) => ((long)KeyIndex.GroupSlots * T.Ints + KeyIndex.GroupSlots / 4) * groups;
 
     /// <summary>Puts rows into a table, or says that two of them share a key.</summary>
     /// <param name="slots">Room for so many groups.</param>
@@ -1691,7 +1717,7 @@ public readonly ref struct KeyTable<T> : IKeys where T : struct, IWords<T>
     internal static bool Fill(int[] slots, int groups, int[] word, int[]? second, int[]? left, int rows, bool isAsked, Workers workers)
     {
         const int GroupSlots = KeyIndex.GroupSlots;
-        var (isShared, isAlone, ints) = (false, workers.PartsOf(rows) == 1, GroupSlots << T.Shift);
+        var (isShared, isAlone, ints) = (false, workers.PartsOf(rows) == 1, GroupSlots * T.Ints);
         workers.For(groups, (_, from, to) =>
         {
             // Several cores must see whether a slot is written yet. One alone knows it from the bytes.
@@ -1705,7 +1731,7 @@ public readonly ref struct KeyTable<T> : IKeys where T : struct, IWords<T>
             {
                 if (left is not null && left[i] < 0) continue;
                 var key = T.From(word[i], second is null ? 0 : second[i]);
-                var place = KeyIndex.GroupOf(key, (uint)groups);
+                var place = KeyIndex.SlotGroupOf(key, (uint)groups);
                 var (own, group) = (KeyIndex.ByteOf(place), (nint)(place >> 32));
                 while (true)
                 {
@@ -1715,9 +1741,9 @@ public readonly ref struct KeyTable<T> : IKeys where T : struct, IWords<T>
                     for (var alike = Vector128.Equals(there, Vector128.Create(own)).ExtractMostSignificantBits(); alike != 0; alike &= alike - 1)
                     {
                         // The row is written last, so where it is there the key is too.
-                        ref var other = ref Unsafe.Add(ref table.first, group * GroupSlots + BitOperations.TrailingZeroCount(alike) << T.Shift);
+                        ref var other = ref Unsafe.Add(ref table.first, (group * GroupSlots + BitOperations.TrailingZeroCount(alike)) * T.Ints);
                         if (!isAlone)
-                            while (Volatile.Read(ref Unsafe.Add(ref other, (1 << T.Shift) - 1)) == -1) Thread.SpinWait(1);
+                            while (Volatile.Read(ref Unsafe.Add(ref other, T.Ints - 1)) == -1) Thread.SpinWait(1);
                         if (!key.IsAt(ref other)) continue;
                         if (isAsked) goto Next;
                         Volatile.Write(ref isShared, true);
@@ -1734,9 +1760,9 @@ public readonly ref struct KeyTable<T> : IKeys where T : struct, IWords<T>
                     ref var taken = ref Unsafe.Add(ref table.bytes, at);
                     if (isAlone) taken = own;
                     else if (Interlocked.CompareExchange(ref taken, own, (byte)0x80) != 0x80) continue;
-                    ref var slot = ref Unsafe.Add(ref table.first, at << T.Shift);
+                    ref var slot = ref Unsafe.Add(ref table.first, at * T.Ints);
                     key.Write(ref slot);
-                    Volatile.Write(ref Unsafe.Add(ref slot, (1 << T.Shift) - 1), i);
+                    Volatile.Write(ref Unsafe.Add(ref slot, T.Ints - 1), i);
                     break;
                 }
 
@@ -1808,6 +1834,10 @@ public readonly struct KeyIndex
     /// <summary>The group of a key in the upper half, and in the lower what is left of its hash.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static ulong GroupOf<T>(T key, uint groups) where T : struct, IWords<T> => (ulong)key.Hash * groups;
+
+    /// <summary>The same for a table.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ulong SlotGroupOf<T>(T key, uint groups) where T : struct, IWords<T> => (ulong)key.TableHash * groups;
 
     /// <summary>The bits that come after those which say the group.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
