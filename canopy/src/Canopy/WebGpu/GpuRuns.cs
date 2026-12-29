@@ -131,7 +131,7 @@ sealed partial class GpuSession
         var most = RoundsFor(Math.Pow(2, doublings), bounds, tried.Rounds);
         var windows = WindowsOf(room);
         room = (long)BitOperations.RoundUpToPowerOf2((ulong)room);
-        var key = (program, capture, string.Join(' ', tried.Taken.Append(most)) + (tried.Idle is null ? "" : $"|{tried.Steady}|{string.Join(' ', tried.Idle)}"), doublings, BitOperations.Log2((ulong)room), bounds, windows);
+        var key = (program, capture, string.Join(' ', tried.Taken.Append(most)) + (tried.IsLarge ? "|large" : "") + (tried.Idle is null ? "" : $"|{tried.Steady}|{string.Join(' ', tried.Idle)}"), doublings, BitOperations.Log2((ulong)room), bounds, windows);
         uses++;
         if (programs.TryGetValue(key, out var known))
         {
@@ -144,7 +144,7 @@ sealed partial class GpuSession
         // parts of a quarter of one.
         var assumed = Assumed(Math.Pow(2, doublings), api.IsIntegrated);
         var parts = bounds.Parts > 0 ? bounds.Parts : assumed <= 1 ? 1 : (int)Math.Ceiling(assumed / 0.25);
-        GpuRecording Recorded(IReadOnlyList<int>? idle) => new(program.WebGpuSchedule, program.WebGpu, capture, (int)alignment, room, tried.Taken, most, doublings, bounds, !hasSubgroups ? GpuCommands.NarrowDigits : api.SweepsDigits ? api.HasWideSubgroups ? GpuCommands.SweptDigitsWide : GpuCommands.SweptDigits : GpuCommands.WideDigits, parts, idle, api.MayBeSlow);
+        GpuRecording Recorded(IReadOnlyList<int>? idle) => new(program.WebGpuSchedule, program.WebGpu, capture, (int)alignment, room, tried.Taken, most, doublings, bounds, !hasSubgroups ? GpuCommands.NarrowDigits : api.SweepsDigits ? api.HasWideSubgroups ? GpuCommands.SweptDigitsWide : GpuCommands.SweptDigits : GpuCommands.WideDigits, parts, idle, api.MayBeSlow, tried.IsLarge);
 
         // Another amount of memory may call for other dispatches, and then nothing is known of them.
         var recording = Recorded(tried.Idle);
@@ -270,7 +270,13 @@ sealed partial class GpuSession
         var most = (long)final[GpuState.Most];
         if (final[GpuState.Failure] == GpuState.Broken)
             return new(RunStatus.Defect, recording.Promises[(int)final[GpuState.Detail]], most * 4, costs) { Computation = computation };
-        if (final[GpuState.Failure] == GpuState.NoRounds && recording.LeftOut > 0)
+        if (final[GpuState.Failure] == GpuState.NoRounds && recording.IsBeyond((int)final[GpuState.Detail] - 1))
+            return new(RunStatus.NeedsMoreRounds, "A join has more pairs than one submission may look at on a card that can be slow. A run with the options of this result's Next has several.", most * 4, costs)
+            {
+                Computation = computation,
+                Next = options with { Tried = tried with { Idle = null, IsLarge = true } },
+            };
+        if (final[GpuState.Failure] == GpuState.NoRounds && final[GpuState.Detail] != 0)
             return new(RunStatus.NeedsMoreRounds, "Something has rows that had none in the runs before, and was not recorded. A run with the options of this result's Next has all of it.", most * 4, costs)
             {
                 Computation = computation,
@@ -309,7 +315,7 @@ sealed partial class GpuSession
             idle = none;
         }
 
-        var next = options with { StartingMemory = most * 4, Tried = tried.Finishing(room * 4, size * 4) with { Rounds = tried.Rounds, Taken = taken, Idle = idle, Steady = recording.Steady.Count, IsIdleWrong = tried.IsIdleWrong } };
+        var next = options with { StartingMemory = most * 4, Tried = tried.Finishing(room * 4, size * 4) with { Rounds = tried.Rounds, Taken = taken, Idle = idle, Steady = recording.Steady.Count, IsIdleWrong = tried.IsIdleWrong, IsLarge = tried.IsLarge } };
         if (final[GpuState.Published] == 0)
         {
             var isTooLong = size > (long)Math.Min(api.MaxBinding, api.MaxBufferSize / 2) / 4;

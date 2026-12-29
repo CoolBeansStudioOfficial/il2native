@@ -47,6 +47,9 @@ sealed record Tried
     /// <summary>Whether one of them had something to do in a later run. From then on all are recorded, because the inputs differ.</summary>
     public bool IsIdleWrong { get; init; }
 
+    /// <summary>Whether a join had more pairs than one submission may look at on a card that can be slow.</summary>
+    public bool IsLarge { get; init; }
+
     /// <summary>
     /// Whether it is time to look for what the card holds. One refusal may be only that the card was full for a moment, so a program that
     /// has not lacked memory asks the same again. The search begins after a lack, or after a second refusal.

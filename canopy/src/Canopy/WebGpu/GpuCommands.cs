@@ -293,7 +293,7 @@ static class GpuCommands
                 }
                 if (step == 35u) {
                     // A dispatch that is left out, because it had nothing to do in the runs before.
-                    if (arguments[3u * a] != 0u) { state[0] = 3u; }
+                    if (arguments[3u * a] != 0u && state[0] == 0u) { state[0] = 3u; state[6] = a + 1u; }
                     continue;
                 }
                 if (step == 36u) {
