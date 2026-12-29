@@ -36,6 +36,11 @@ public readonly struct Sums
         else held = new (int, long)[Places];
     }
 
+    /// <summary>As the seed writes it, which does not say how many rows there are.</summary>
+    public Sums(long[] totals, bool isShared) : this(totals, isShared, 0)
+    {
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Add(int row, long amount)
     {
