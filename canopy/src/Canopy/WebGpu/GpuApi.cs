@@ -38,6 +38,9 @@ abstract class GpuApi : IDisposable
     /// <summary>Whether the adapter says that it shares the processor's memory. Browsers do not say.</summary>
     public virtual bool IsIntegrated => false;
 
+    /// <summary>The same, or that nobody knows. A browser does not say what kind of card it has.</summary>
+    public virtual bool MayBeSlow => IsIntegrated;
+
     public abstract bool HasTimestamps { get; }
 
     /// <summary>For tests: how many kernels were translated at the same time by threads of Canopy's own, at the most.</summary>
