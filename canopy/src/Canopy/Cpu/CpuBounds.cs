@@ -81,7 +81,7 @@ sealed record CpuBounds
     /// <summary>From how many rows on a part of a kernel looks how many of 256 of them find a key, and below how many a filter says first which keys are not there.</summary>
     public int SampledRows { get; init; } = 1 << 14;
 
-    public int SeldomFound { get; init; } = 128;
+    public int SeldomFound { get; init; } = 96;
 
     /// <summary>Up to how many slots none is asked for ahead.</summary>
     public int NearSlots { get; init; } = 1 << 18;
