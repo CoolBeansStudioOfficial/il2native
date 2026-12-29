@@ -49,7 +49,7 @@ public class WritingTests
                 while (true)
                 {
                     var result = P.Run(input, device, options);
-                    if (result.Status == RunStatus.Done) return (result.Output.Out.ToArray(), result.Output.Few.ToArray(), "");
+                    if (result.Status == RunStatus.Done) return (result.Output!.Out.ToArray(), result.Output.Few.ToArray(), "");
                     if (result.Next is not { } next) return ([], [], $"{result.Status} {result.Problem}");
                     options = next;
                 }
