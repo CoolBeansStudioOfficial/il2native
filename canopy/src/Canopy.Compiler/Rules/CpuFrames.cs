@@ -235,6 +235,16 @@ static class CpuFrames
                         §end§
                     }
                     §else§
+                    §if keeps§
+                    if (c.Grouping is { } groups)
+                    {
+                        if (groups.Places is { } known) Find(c, from, to, known);
+                        groups.IsAsked = true;
+                        return;
+                    }
+
+                    var order = c.Order;
+                    §end§
                     §if prepares§
                     §before body§
                     §end§
@@ -272,15 +282,35 @@ static class CpuFrames
                         }
                     }
                     §else§
+                    §if keeps§
+                    for (var at = from; at < to; at++)
+                    {
+                        i = order is null ? at : order[at];
+                        §lines body§
+                    }
+                    §else§
                     for (; i < to; i++)
                     {
                         §lines body§
                     }
                     §end§
+                    §end§
 
                     o.Count = made;
                     §if prepares§
                     §after body§
+                    §end§
+                    §for group§
+
+                    static void Find(global::Canopy.Cpu.CpuColumns c, int from, int to, int[] places)
+                    {
+                        §names§
+                        for (var i = from; i < to; i++)
+                        {
+                            places[i] = 0;
+                            §lines§
+                        }
+                    }
                     §end§
                     §end§
         """ + End;

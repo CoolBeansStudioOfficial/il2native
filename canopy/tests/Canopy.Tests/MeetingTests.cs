@@ -71,6 +71,32 @@ public class MeetingTests
         }
     }
 
+    /// <summary>A row gives the lists that stay each time, mostly those of the row before, and what changes is often a list that was looked up already.</summary>
+    [Fact]
+    public void Lists_that_are_looked_up_again_are_counted_right()
+    {
+        for (var seed = 0; seed < 400; seed++)
+        {
+            var random = new Random(seed);
+            var (sides, values) = (random.Next(2, 4), random.Next(5, 300));
+            var columns = Enumerable.Range(0, sides).Select(_ => Enumerable.Range(0, random.Next(20, 400)).Select(_ => random.Next(values)).Order().ToArray()).ToArray();
+            (int From, int To) One(int side) => random.Next(columns[side].Length) is var from ? (from, random.Next(from, columns[side].Length + 1)) : default;
+            var (kept, looked) = (Enumerable.Range(0, sides - 1).Select(One).ToArray(), Enumerable.Range(0, 6).Select(_ => One(sides - 1)).ToArray());
+            var meeting = new Meeting(sides);
+            for (var row = 0; row < 60; row++)
+            {
+                if (random.Next(5) == 0 && random.Next(sides - 1) is var changing) kept[changing] = One(changing);
+                for (var side = 0; side < sides - 1; side++) meeting.Keep(side, columns[side], kept[side].From, kept[side].To);
+                for (var look = 0; look < 4; look++)
+                {
+                    var (from, to) = looked[random.Next(looked.Length)];
+                    var expected = columns[^1][from..to].Sum(v => Enumerable.Range(0, sides - 1).Aggregate(1L, (all, side) => all * columns[side][kept[side].From..kept[side].To].Count(o => o == v)));
+                    Assert.Equal(expected, meeting.Look(sides - 1, columns[^1], from, to));
+                }
+            }
+        }
+    }
+
     [Fact]
     public void Two_lists_are_counted_however_long_their_runs()
     {

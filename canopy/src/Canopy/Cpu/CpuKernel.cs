@@ -935,6 +935,12 @@ public sealed class CpuColumns
 
     internal CpuBounds Bounds { get; init; } = CpuBounds.Usual;
 
+    /// <summary>Asks a kernel that keeps a list for each row for the place of that list, and nothing else. A kernel that keeps none takes no notice.</summary>
+    public KeptPlaces? Grouping { get; internal set; }
+
+    /// <summary>The rows in the order in which the kernel at hand goes over them, if that is not their own.</summary>
+    public int[]? Order { get; internal set; }
+
     /// <summary>The filters of lookups by their hash that can have one, by where their lists begin.</summary>
     internal Dictionary<int, KeyFilter> Filters { get; } = [];
 
@@ -1292,6 +1298,17 @@ public readonly ref struct KeyFiltered : IKeys
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Row(int at) => Unsafe.Add(ref members, 2 * (nint)(uint)at + 1);
+}
+
+/// <summary>What a run asks a kernel that keeps a list for each row.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public sealed class KeptPlaces
+{
+    /// <summary>Where the place of the list of each row is written, or null if a run only wants to know whether the kernel keeps one.</summary>
+    public int[]? Places { get; internal set; }
+
+    /// <summary>Whether the kernel keeps one.</summary>
+    public bool IsAsked { get; set; }
 }
 
 /// <summary>The filter of one lookup, which the first core makes that wants it. The others go on without it until it is there.</summary>

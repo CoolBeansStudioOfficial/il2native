@@ -114,6 +114,9 @@ public enum Role
 
     /// <summary>For a kernel of the CPU whose first lookup has keys of one word: some of its rows, of which it is counted how many find one.</summary>
     Sample,
+
+    /// <summary>For a kernel of the CPU that keeps a list for each row: the place of the key by which the row finds it.</summary>
+    Group,
 }
 
 /// <summary>
@@ -145,6 +148,9 @@ public enum Traits
 
     /// <summary>For a kernel of the CPU: what a row looks up first has keys of one word, so that a loop of its own is there for each way in which those are found.</summary>
     Finds = 8192,
+
+    /// <summary>For a kernel of the CPU: it keeps a list while a loop goes on, so that rows with the same list one after another keep it on.</summary>
+    Keeps = 16384,
 
     /// <summary>For the parts of rules on WebGPU: they are the first ones, some have others after them, and some give new facts.</summary>
     Gives = 2048,
@@ -278,6 +284,13 @@ public enum Filling
 
 /// <summary>That a kernel asks ahead.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsAsking(Ref<Filler> Kernel);
+
+/// <summary>The first lookup of a body that keeps a list for each row, if only the row says its key, and the end of that line.</summary>
+[Fact(Combine.Min)] public readonly partial record struct KeptLookup(Ref<Filler> Body, Ref<Instruction> Line);
+
+[Fact(Combine.Min)] public readonly partial record struct KeptEnd(Ref<Filler> Body, Ref<Instruction> Line);
+
+[Fact(Combine.Any)] public readonly partial record struct IsKeeping(Ref<Filler> Kernel);
 
 /// <summary>For whoever writes frames: a kernel whose first lookup has keys of one word.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsFinding(Ref<Filler> Kernel);
@@ -507,6 +520,34 @@ public static class Framing
         where kernel.Role == Role.Stream
         select new Repeated(kernel, Role.Direct, 0, body, 0, first.A, members, 0, 0);
 
+    // A list that stays is marked once for as many rows as have it one after another. So a run may ask which one each row has, and put those with the same one together.
+
+    [Rule]
+    static Facts<KeptLookup> KeptFirst(Table<Filler> fillers) =>
+        from body in fillers.Rows
+        where body.Role == Role.Body && body.In.Target == Target.Cpu
+        from kernel in body.Whole
+        where kernel.Role == Role.Stream
+        from keep in body.Lines.Rows
+        where keep.Do == Act.MeetKeep && keep.Depth == 0
+        from line in body.Lines.Rows
+        where line.Do == Act.Place && line.Depth == 0 && body.Lines.IndexOf(line) < body.Lines.IndexOf(keep)
+        select new KeptLookup(body, line);
+
+    [Rule]
+    static Facts<KeptEnd> EndOfKept(Table<Filler> fillers) =>
+        from body in fillers.Rows
+        from first in body.KeptLookup
+        from line in body.Lines.Rows
+        where line.Do == Act.EndOfCall && body.Lines.IndexOf(line) > body.Lines.IndexOf(first)
+        select new KeptEnd(body, line);
+
+    [Rule]
+    static Facts<Repeated> Grouping(Table<Filler> fillers) =>
+        from body in fillers.Rows from first in body.KeptLookup from kernel in body.Whole select new Repeated(kernel, Role.Group, 0, body, 0, first.A, 0, 0, 0);
+
+    [Rule] static Facts<IsKeeping> Keeping(Table<Filler> fillers) => from body in fillers.Rows where body.KeptLookup is not null from kernel in body.Whole select new IsKeeping(kernel);
+
     [Rule]
     static Facts<Repeated> Sampling(Table<Filler> fillers) =>
         from body in fillers.Rows
@@ -617,7 +658,7 @@ public static class Framing
 
     static int ValueIn(Repeated item, int field) => field switch { 0 => item.A, 1 => item.B, 2 => item.C, 3 => item.D, _ => ValueOf(item.Filler, field, item.Place) };
 
-    static long TraitsOf(Ref<Filler>? filler) => filler is { } one ? (long)(AllTraits(one) | If(one.IsPrepared, Traits.Prepares) | If(one.IsAsking, Traits.Asks) | If(one.IsFinding, Traits.Finds)) : 0;
+    static long TraitsOf(Ref<Filler>? filler) => filler is { } one ? (long)(AllTraits(one) | If(one.IsPrepared, Traits.Prepares) | If(one.IsAsking, Traits.Asks) | If(one.IsFinding, Traits.Finds) | If(one.IsKeeping, Traits.Keeps)) : 0;
 
     static bool IsThere(Ref<Spot> spot, long traits) => (traits & spot.Mask) == spot.Value;
 

@@ -746,12 +746,16 @@ partial class CpuRun
         var (kernel, kinds) = (program.Cpu[produce.Kernel], Kinds(produce.Writes));
         var room = arrays.RoomFor(kernel, 0, rows) / parts.Length;
         var seen = produce.Folds != 0 && workers.Count > 1 && parts.Length > 1 ? new SeenTogether(rows, workers) : null;
+        // Rows that are put together say nothing by their order.
+        var order = columns.Order = produce.Folds != 0 ? OrderFor(kernel, kinds, rows) : null;
         shares.For(rows, (part, from, to) =>
         {
             var made = parts[part] = new(kinds, arrays, produce.Folds != 0 ? CpuRows.FoldingRoom : room) { IsShared = parts.Length > 1, IsSet = produce.IsSet, Folds = produce.Folds, Expected = produce.Folds != 0 ? room : 0, All = (to - from), LookTwice = workers.Bounds.LookTwiceRows, Seen = seen };
             Run(kernel, from, to, made);
             if (made.Folds != 0) made.FoldRest();
         });
+        columns.Order = null;
+        if (order is not null) Return(order);
         var total = 0L;
         foreach (var part in parts) total += part.Count;
         arrays.Learn(kernel, 0, rows, total);
@@ -760,6 +764,47 @@ partial class CpuRun
         foreach (var part in parts) together += part.Folded;
         folded[produce.Made] = together;
         Collect(parts, produce.Made, produce.Writes);
+    }
+
+    /// <summary>
+    /// The rows with the same list one after another, for a kernel that keeps a list for each row and marks what is in it, or null if they are so already or it keeps none. What is
+    /// marked then stays, and so does what other lists were found to have in common with it.
+    /// </summary>
+    int[]? OrderFor(CpuKernel kernel, string kinds, int rows)
+    {
+        if (rows < workers.Bounds.TogetherRows) return null;
+        var asked = columns.Grouping = new();
+        try
+        {
+            kernel(columns, 0, 0, new(kinds, null, 0));
+            if (!asked.IsAsked) return null;
+            var places = asked.Places = Narrow(rows);
+            var (most, isApart) = (new int[workers.PartsOf(rows)], 0);
+            workers.For(rows, (part, from, to) => kernel(columns, from, to, null!));
+            workers.For(rows, (part, from, to) =>
+            {
+                most[part] = places[from];
+                for (var i = from; i < to; i++)
+                {
+                    most[part] = Math.Max(most[part], places[i]);
+                    if (i > 0 && places[i] < places[i - 1]) isApart = 1;
+                }
+            });
+            int[]? order = null;
+            if (isApart != 0)
+            {
+                var starts = Narrow(most.Max() + 2);
+                order = Lists.Make(new ByColumn(places, null), rows, most.Max() + 1, starts, Narrow, workers, arrays);
+                Return(starts);
+            }
+
+            Return(places);
+            return order;
+        }
+        finally
+        {
+            columns.Grouping = null;
+        }
     }
 
     /// <summary>Makes rows that are facts, which their table takes as they come.</summary>
