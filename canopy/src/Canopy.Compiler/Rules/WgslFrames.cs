@@ -182,13 +182,25 @@ static class WgslFrames
                 let word_ = lane >> 5u;
                 var lower = vec4<u32>(select(0u, 0xffffffffu, word_ > 0u), select(0u, 0xffffffffu, word_ > 1u), select(0u, 0xffffffffu, word_ > 2u), 0u);
                 lower[word_] = (1u << (lane & 31u)) - 1u;
+                // First each lane goes over its rows, and only when all have done that do they ask each other. A compiler may otherwise move the question into the branches of what a row does,
+                // where not all lanes come: through D3D12 the answers on an AMD chip lacked rows (2026-12-28).
+                var keeps = 0u;
                 for (var k = 0u; k < 16u; k++) {
                     // What each row makes is kept after what the rows before it made.
                     let was = made;
                     let row_ = mine + k * lanes;
                     if (row_ < rows) { each(bitcast<i32>(row_)); }
-                    let keeping = subgroupBallot(made != was);
-                    if (made != was) { places[was] = held + number(keeping & lower); }
+                    keeps |= select(0u, 1u << k, made != was);
+                }
+                workgroupBarrier();
+                var nth = 0u;
+                for (var k = 0u; k < 16u; k++) {
+                    let is_kept = ((keeps >> k) & 1u) != 0u;
+                    let keeping = subgroupBallot(is_kept);
+                    if (is_kept) {
+                        places[nth] = held + number(keeping & lower);
+                        nth++;
+                    }
                     held += number(keeping);
                 }
             } else {

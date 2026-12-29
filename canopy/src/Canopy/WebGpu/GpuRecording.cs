@@ -66,13 +66,13 @@ sealed class GpuRecording
     /// <param name="bounds">From how many rows on it goes which way.</param>
     /// <param name="digits">What sorts by digits on this device.</param>
     /// <param name="doublings">How many rounds a loop needs that doubles a distance until it is as long as the longest input.</param>
-    public GpuRecording(Schedule schedule, IReadOnlyList<string> kernels, bool capture, int alignment, long room, IReadOnlyList<int> rounds, int mostRounds, int doublings, GpuBounds bounds, GpuCommands.Digits digits, int parts = 1, IReadOnlyCollection<int>? idle = null, bool isSlow = false)
+    public GpuRecording(Schedule schedule, IReadOnlyList<string> kernels, bool capture, int alignment, long room, IReadOnlyList<int> rounds, int mostRounds, int doublings, GpuBounds bounds, GpuCommands.Digits digits, int parts = 1, IReadOnlyCollection<int>? idle = null, bool isSlow = false, bool isLarge = false)
     {
         this.bounds = bounds;
         (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits, this.parts) = (schedule, alignment, room, rounds, mostRounds, doublings, bounds.DigitsFrom, digits, parts);
         if (!digits.IsSwept && digitsFrom > 0) digitsFrom = Math.Max(digitsFrom, DigitsFromInSeveralPasses);
         this.idle = idle is null ? null : [.. idle];
-        (this.isSlow, groupsInBatch) = (isSlow, isSlow ? 4096 : 32768);
+        (this.isSlow, this.isLarge, groupsInBatch) = (isSlow, isLarge, isSlow ? 4096 : 32768);
         this.atOnceFrom = bounds.AtOnceFrom;
         this.sortsBucketsFrom = bounds.SortsBucketsFrom;
         this.kernels = kernels;
@@ -236,8 +236,9 @@ sealed class GpuRecording
         for (var i = 0; i < batches; i++)
         {
             if (!isInLoop) steady.Add(Works);
+            if (isSlow && !isLarge && !isInLoop && i > 0) beyond.Add(Works);
             Add(Step.Batch, Works, rows, GpuCommands.RowsAtOnce, i * groupsInBatch, i + 1 < batches ? groupsInBatch : 0);
-            waiting.Add(new(kernel, null, start, Works++, rule, IsPart: isSlow && !isInLoop, IsSaying: true));
+            waiting.Add(new(kernel, null, start, Works++, rule, IsPart: isSlow && isLarge && !isInLoop, IsSaying: true));
         }
     }
 
@@ -250,6 +251,17 @@ sealed class GpuRecording
     readonly int groupsInBatch;
 
     readonly bool isSlow;
+
+    /// <summary>
+    /// Whether a join had more pairs than one of them takes in a run before. Until then a chip that may be slow gets only the first, in the submission of everything else, and a run that finds
+    /// more pairs says so. Otherwise every small join there would be 256 submissions, because only the card knows how many pairs there are.
+    /// </summary>
+    readonly bool isLarge;
+
+    /// <summary>The dispatches that are left out for that.</summary>
+    readonly HashSet<int> beyond = [];
+
+    public bool IsBeyond(int work) => beyond.Contains(work);
 
     readonly KernelArguments arguments = new();
 
@@ -302,8 +314,8 @@ sealed class GpuRecording
     /// </summary>
     void LeaveOut()
     {
-        if (idle is null) return;
-        var known = waiting.Where(w => steady.BinarySearch(w.Work) is >= 0 and var at && idle.Contains(at)).ToList();
+        if (idle is null && beyond.Count == 0) return;
+        var known = waiting.Where(w => beyond.Contains(w.Work) || (idle is not null && steady.BinarySearch(w.Work) is >= 0 and var at && idle.Contains(at))).ToList();
         if (known.Count == 0) return;
         foreach (var one in known) Add(Step.MustBeIdle, one.Work);
         Add(Step.StopAll, waiting.Min(w => w.Work), waiting.Max(w => w.Work) + 1);
