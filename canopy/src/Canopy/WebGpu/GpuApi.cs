@@ -32,7 +32,10 @@ abstract class GpuApi : IDisposable
     /// <summary>Whether it can sort by a digit in one pass: subgroups and enough workgroup memory.</summary>
     public virtual bool SweepsDigits => false;
 
-    /// <summary>Whether a subgroup may have more than 32 threads, and has no more than 64.</summary>
+    /// <summary>
+    /// Whether the sort takes the form for subgroups of 16 to 64 threads. Through Vulkan it is that where a subgroup may have more than 32: on an RTX 4070 SUPER, whose have 32, the other
+    /// one takes 1.60 ms for four passes over 10 million rows and this one 1.75. Through D3D12, which browsers on Windows use, it is the other way around: 1.97 and 1.43 (2026-12-28).
+    /// </summary>
     public virtual bool HasWideSubgroups => false;
 
     /// <summary>Whether the adapter says that it shares the processor's memory. Browsers do not say.</summary>

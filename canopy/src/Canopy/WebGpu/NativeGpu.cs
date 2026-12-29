@@ -50,7 +50,7 @@ sealed unsafe class NativeGpu : GpuApi
         var info = new Native.AdapterInfo();
         native.AdapterGetInfo(adapter, &info);
         hasSubgroups = library.Features.Subgroups && info.SubgroupMinSize >= FewestInSubgroup && native.AdapterHasFeature(adapter, Subgroups) != 0;
-        hasWideSubgroups = info.SubgroupMaxSize is > 32 and <= 64;
+        hasWideSubgroups = info.SubgroupMinSize >= 16 && info.SubgroupMaxSize is > 32 and <= 64;
         sweepsDigits = hasSubgroups && limits.MaxComputeWorkgroupStorageSize >= 20 * 1024;
         const int Integrated = 2;
         isIntegrated = info.AdapterType == Integrated;

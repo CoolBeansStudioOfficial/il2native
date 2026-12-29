@@ -1059,8 +1059,8 @@ static class GpuCommands
 
     static string Sweeping(bool isWide) => Subgroups + Common + $$"""
         @group(1) @binding(0) var<storage, read_write> spine: array<atomic<u32>>;
-        // While keys are ranked: 256 digits for each of at most 32 subgroups, two counts to a word, since a tile has no more rows than
-        // 16 bits count and the smallest subgroups have eight threads. Then the tile's keys, and then its values, in their new order.
+        // While keys are ranked: 256 digits for each of at most 32 subgroups, two counts to a word, since a tile has no more rows than 16 bits count and the smallest subgroups have
+        // eight threads. Where they have at least 16, each count has a word. Then the tile's keys, and then its values, in their new order.
         var<workgroup> shared_: array<atomic<u32>, 4096>;
         var<workgroup> parts: array<u32, 32>;
         var<workgroup> found: array<atomic<u32>, 256>;
@@ -1069,6 +1069,7 @@ static class GpuCommands
         var<workgroup> need: atomic<u32>;
         var<workgroup> missing: u32;
         var<workgroup> tile_: u32;
+        {{(isWide ? "var<workgroup> isFull: u32;" : "")}}
         {{(isWide ? "var<workgroup> handed: array<u32, 512>;" : "")}}
 
         // Threads of a subgroup, a bit for each.
@@ -1109,7 +1110,7 @@ static class GpuCommands
               """)}}
 
         fn counted(digits: u32, digit: u32) -> u32 {
-            return (atomicLoad(&shared_[digits + (digit >> 1u)]) >> (16u * (digit & 1u))) & 0xffffu;
+            {{(isWide ? "return atomicLoad(&shared_[digits + digit]);" : "return (atomicLoad(&shared_[digits + (digit >> 1u)]) >> (16u * (digit & 1u))) & 0xffffu;")}}
         }
 
         // Whether this is the first pass over keys that are one column, which reads them there, and where a row is where it says.
@@ -1149,21 +1150,37 @@ static class GpuCommands
                 keysAt = at(8u);
                 low = heap[at(9u)];
             }
+            {{(isWide
+                ? "if (member == 0u) { isFull = select(0u, 1u, (tile + 1u) * 4096u <= rows); }\n            if (workgroupUniformLoad(&isFull) != 0u) {\n" + Tile(isWide, isFull: true) + "} else {\n" + Tile(isWide, isFull: false) + "}"
+                : Tile(isWide, isFull: false))}}
+        }
+        """;
+
+    /// <summary>What a workgroup does with its tile.</summary>
+    /// <param name="isFull">
+    /// Whether all rows of the tile are there. All tiles but the last are full, and not to ask that of each row takes a fifth to a third off the time of such chips: on AMD's the four
+    /// passes over 10 million rows take 31 ms and not 45 through D3D12, and 41 and not 44 through Vulkan (2026-12-28).
+    /// </param>
+    static string Tile(bool isWide, bool isFull)
+    {
+        var there = isFull ? "" : "if (first + i * lanes < rows) ";
+        return $$"""
+            {{(isFull ? "let everyone = threads(true);" : "")}}
             let first = tile * 4096u + subgroup * 16u * lanes + lane;
-            let own_digits = 128u * subgroup;
-            for (var d = lane; d < 128u; d += lanes) { atomicStore(&shared_[own_digits + d], 0u); }
+            let own_digits = {{(isWide ? 256u : 128u)}}u * subgroup;
+            for (var d = lane; d < {{(isWide ? 256u : 128u)}}u; d += lanes) { atomicStore(&shared_[own_digits + d], 0u); }
             workgroupBarrier();
 
             // Each key's place among the keys with its digit that its subgroup holds, in order.
             var keys: array<u32, 16>;
             var ranks: array<u32, 16>;
-            {{(isWide ? "for (var i = 0u; i < 16u; i++) { if (first + i * lanes < rows) { keys[i] = keyOf(first + i * lanes); } }" : "")}}
+            {{(isWide ? $"for (var i = 0u; i < 16u; i++) {{ {there}{{ keys[i] = keyOf(first + i * lanes); }} }}" : "")}}
             for (var i = 0u; i < 16u; i++) {
                 let row = first + i * lanes;
-                let is_there = row < rows;
+                {{(isFull ? "const is_there = true;" : "let is_there = row < rows;")}}
                 {{(isWide ? "let key = keys[i];" : "var key = 0u;\n        if (is_there) { key = keyOf(row); }\n        keys[i] = key;")}}
                 let digit = (key >> shift) & 255u;
-                var mask = threads(is_there);
+                var mask = {{(isFull ? "everyone" : "threads(is_there)")}};
                 for (var b = 0u; b < 8u; b++) {
                     let isSet = ((digit >> b) & 1u) != 0u;
                     let those = threads(isSet);
@@ -1172,8 +1189,9 @@ static class GpuCommands
                 let peer = highest(mask, lane);
                 var before = 0u;
                 if (is_there && peer == lane) {
-                    let half = 16u * (digit & 1u);
-                    before = (atomicAdd(&shared_[own_digits + (digit >> 1u)], number(mask) << half) >> half) & 0xffffu;
+                    {{(isWide
+                        ? "before = atomicAdd(&shared_[own_digits + digit], number(mask));"
+                        : "let half = 16u * (digit & 1u);\n                    before = (atomicAdd(&shared_[own_digits + (digit >> 1u)], number(mask) << half) >> half) & 0xffffu;")}}
                 }
                 {{(isWide
                     ? """
@@ -1192,9 +1210,9 @@ static class GpuCommands
             // For each digit how many the subgroups ahead of each have, how many the tile has, and where it begins in the tile's order.
             var total = 0u;
             for (var s = 0u; s < 256u / lanes; s++) {
-                // The thread of the other count of the word adds to it too. In whatever order, both halves come out right.
-                let count = counted(128u * s, member);
-                atomicAdd(&shared_[128u * s + (member >> 1u)], (total - count) << (16u * (member & 1u)));
+                {{(isWide
+                    ? "let count = counted(256u * s, member);\n                atomicStore(&shared_[256u * s + member], total);"
+                    : "// The thread of the other count of the word adds to it too. In whatever order, both halves come out right.\n                let count = counted(128u * s, member);\n                atomicAdd(&shared_[128u * s + (member >> 1u)], (total - count) << (16u * (member & 1u)));")}}
                 total += count;
             }
             let inside = subgroupExclusiveAdd(total);
@@ -1217,14 +1235,14 @@ static class GpuCommands
             }
             workgroupBarrier();
             for (var i = 0u; i < 16u; i++) {
-                if (first + i * lanes < rows) { atomicStore(&shared_[places[i]], keys[i]); }
+                {{there}}{ atomicStore(&shared_[places[i]], keys[i]); }
             }
             let orderAt = at(select(2u, 5u, is_odd));
             var values: array<u32, 16>;
             for (var i = 0u; i < 16u; i++) {
                 let row = first + i * lanes;
                 values[i] = row;
-                if (row < rows) {
+                {{(isFull ? "" : "if (row < rows) ")}}{
                     if (!isFirst) { values[i] = heap[orderAt + row]; }
                     else if (script[13] != 0u) { values[i] = heap[at(13u) + row]; }
                 }
@@ -1273,23 +1291,23 @@ static class GpuCommands
             var digits: array<u32, 16>;
             for (var i = 0u; i < 16u; i++) {
                 let place = member + 256u * i;
-                if (place >= present) { break; }
+                {{(isFull ? "" : "if (place >= present) { break; }")}}
                 let key = atomicLoad(&shared_[place]);
                 digits[i] = (key >> shift) & 255u;
                 if (!is_last) { heap[newKeysAt + goes[digits[i]] + place] = key; }
             }
             workgroupBarrier();
             for (var i = 0u; i < 16u; i++) {
-                if (first + i * lanes < rows) { atomicStore(&shared_[places[i]], values[i]); }
+                {{there}}{ atomicStore(&shared_[places[i]], values[i]); }
             }
             workgroupBarrier();
             for (var i = 0u; i < 16u; i++) {
                 let place = member + 256u * i;
-                if (place >= present) { break; }
+                {{(isFull ? "" : "if (place >= present) { break; }")}}
                 heap[newOrderAt + goes[digits[i]] + place] = atomicLoad(&shared_[place]);
             }
-        }
-        """;
+            """;
+    }
 
     /// <summary>What a kernel begins with that has the threads of a subgroup work together. Not every device lets it.</summary>
     public const string Subgroups = "enable subgroups;\n";
