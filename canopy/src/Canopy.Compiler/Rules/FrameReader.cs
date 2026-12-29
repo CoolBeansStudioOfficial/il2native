@@ -65,8 +65,8 @@ static class Roles
         _ => ("", "", ""),
     };
 
-    /// <summary>Whether a role has those of another, or else they are the kernel's.</summary>
-    public static bool Has(Role outer, Role inner) => inner is Role.Name or Role.Size || (outer, inner) is (Role.Fact, Role.Use) or (Role.Result, Role.Write) or (Role.Start, Role.Given)
+    /// <summary>Whether a role has those of another, or else they are the kernel's. A lookup in a table is one of its kernel's bodies, so it has no names of its own.</summary>
+    public static bool Has(Role outer, Role inner) => ((inner is Role.Name or Role.Size) && outer != Role.Direct) || (outer, inner) is (Role.Fact, Role.Use) or (Role.Result, Role.Write) or (Role.Start, Role.Given)
         or (Role.Function, Role.Result or Role.Parameter or Role.Body) or (Role.Set, Role.Held) or (Role.Grown, Role.Word or Role.Other or Role.Held or Role.Index or Role.Found or Role.Better) or (Role.Task, Role.Found or Role.Passed) or (Role.Branch, Role.Told);
 
     static string[] Split(string list) => list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
