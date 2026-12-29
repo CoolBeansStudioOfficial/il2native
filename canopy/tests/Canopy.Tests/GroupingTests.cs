@@ -512,6 +512,8 @@ public class GroupingTests
         [Fact(Combine.Max)] public readonly partial record struct MostSmall(int Of, byte Value);
         [Fact(Combine.Min)] public readonly partial record struct LeastShort(int Of, short Value);
         [Fact(Combine.Sum)] public readonly partial record struct SumLarge(int Of, uint Value);
+        [Fact(Combine.Min)] public readonly partial record struct FirstRow(int Of, Ref<A> Row);
+        [Fact(Combine.Max)] public readonly partial record struct LastRow(int Of, Ref<A> Row);
 
         /// <summary>What several rows at once can do.</summary>
         [Stage(Reads = [typeof(A)])]
@@ -539,6 +541,8 @@ public class GroupingTests
             [Rule] static Facts<MostLarge> LargestLarge(Table<A> xs) => from x in xs.Rows where x.Flag select new MostLarge(5, x.Large);
             [Rule] static Facts<MostSmall> LargestSmall(Table<A> xs) => from x in xs.Rows where x.Small != 255 select new MostSmall(5, x.Small);
             [Rule] static Facts<LeastShort> SmallestShort(Table<A> xs) => from x in xs.Rows where x.Kind > 60 select new LeastShort(x.Kind & 3, x.Short);
+            [Rule] static Facts<FirstRow> First(Table<A> xs) => from x in xs.Rows where x.Flag select new FirstRow(x.Kind, x);
+            [Rule] static Facts<LastRow> Last(Table<A> xs) => from x in xs.Rows where x.Kind > 60 select new LastRow(3, x);
             [Rule] static Facts<SumLarge> AddLarge(Table<A> xs) => from x in xs.Rows where x.Kind > 60 select new SumLarge(x.Kind, x.Large);
             [Rule] static Facts<LeastWide> SmallestWide(Table<A> xs) => from x in xs.Rows where x.Kind < 50 select new LeastWide(0, x.Wide);
         }
@@ -546,7 +550,7 @@ public class GroupingTests
         [Pipeline(Inputs = [typeof(A)], Stages = [typeof(Narrow)], Outputs = [typeof(All), typeof(Some), typeof(Wraps), typeof(Counted), typeof(Less), typeof(Bytes), typeof(Least), typeof(Most), typeof(Never)])]
         public static partial class P;
 
-        [Pipeline(Inputs = [typeof(A)], Stages = [typeof(Broad)], Outputs = [typeof(Shorts), typeof(Larges), typeof(Billions), typeof(LeastWide), typeof(LeastLarge), typeof(MostLarge), typeof(MostSmall), typeof(LeastShort), typeof(SumLarge)])]
+        [Pipeline(Inputs = [typeof(A)], Stages = [typeof(Broad)], Outputs = [typeof(Shorts), typeof(Larges), typeof(Billions), typeof(LeastWide), typeof(LeastLarge), typeof(MostLarge), typeof(MostSmall), typeof(LeastShort), typeof(SumLarge), typeof(FirstRow), typeof(LastRow)])]
         public static partial class Q;
 
         public static class Host
@@ -572,7 +576,9 @@ public class GroupingTests
                     + Sum(0, all.Where(x => x.Flag).Select(x => (long)x.Short)) + Sum(0, all.Where(x => x.Large > 2000000000u).Select(x => (long)x.Large))
                     + Sum(0, all.Where(x => x.Kind < 50).Select(x => 5000000000L)) + Low(0, all.Where(x => x.Kind < 50).Select(x => x.Wide))
                     + Each(all.Where(x => x.Flag), x => x.Kind, g => g.Min(x => x.Large)) + High(5, all.Where(x => x.Flag).Select(x => (long)x.Large)) + High(5, all.Where(x => x.Small != 255).Select(x => (long)x.Small))
-                    + Each(all.Where(x => x.Kind > 60), x => x.Kind & 3, g => g.Min(x => x.Short)) + Each(all.Where(x => x.Kind > 60), x => x.Kind, g => (uint)g.Sum(x => (long)x.Large));
+                    + Each(all.Where(x => x.Kind > 60), x => x.Kind & 3, g => g.Min(x => x.Short)) + Each(all.Where(x => x.Kind > 60), x => x.Kind, g => (uint)g.Sum(x => (long)x.Large))
+                    + string.Join(",", all.Select((x, i) => (x, i)).Where(f => f.x.Flag).GroupBy(f => f.x.Kind).OrderBy(g => g.Key).Select(g => $"{g.Key} {g.Min(f => f.i)}")) + "|"
+                    + High(3, all.Select((x, i) => (x, i)).Where(f => f.x.Kind > 60).Select(f => (long)f.i));
 
                 static string Each(IEnumerable<A> some, System.Func<A, int> key, System.Func<IEnumerable<A>, long> of) => string.Join(",", some.GroupBy(key).OrderBy(g => g.Key).Select(g => $"{g.Key} {of(g)}")) + "|";
                 static string Say<T>(IEnumerable<T> some, System.Func<T, (int, long)> of) => string.Join(",", some.Select(of).OrderBy(f => f.Item1).Select(f => $"{f.Item1} {f.Item2}")) + "|";
@@ -582,7 +588,7 @@ public class GroupingTests
                 return (expected, Say(o.All, f => (f.Of, f.Sum)) + Say(o.Some, f => (f.Of, f.Sum)) + Say(o.Wraps, f => (f.Of, f.Sum)) + Say(o.Counted, f => (f.Of, f.Rows)) + Say(o.Less, f => (f.Of, f.Sum))
                     + Say(o.Bytes, f => (f.Of, f.Sum)) + Say(o.Least, f => (f.Of, f.Value)) + Say(o.Most, f => (f.Of, f.Value)) + Say(o.Never, f => (f.Of, f.Value))
                     + Say(q.Shorts, f => (f.Of, f.Sum)) + Say(q.Larges, f => (f.Of, f.Sum)) + Say(q.Billions, f => (f.Of, f.Sum)) + Say(q.LeastWide, f => (f.Of, f.Value)) + Say(q.LeastLarge, f => (f.Of, f.Value)) + Say(q.MostLarge, f => (f.Of, f.Value))
-                    + Say(q.MostSmall, f => (f.Of, f.Value)) + Say(q.LeastShort, f => (f.Of, f.Value)) + Say(q.SumLarge, f => (f.Of, f.Value)));
+                    + Say(q.MostSmall, f => (f.Of, f.Value)) + Say(q.LeastShort, f => (f.Of, f.Value)) + Say(q.SumLarge, f => (f.Of, f.Value)) + Say(q.FirstRow, f => (f.Of, f.Row.GetHashCode())) + Say(q.LastRow, f => (f.Of, f.Row.GetHashCode())));
             }
         }
         """;

@@ -339,7 +339,11 @@ public static class Routing
     {
         if (fact.Nesting != 0 || fact.Limit != 0) return 0;
         if (fact.Combine == Combining.Any) return fact.Columns.Count == fact.Keys ? 4 : 0;
-        if (fact.Columns.Count != fact.Keys + 1 || fact.Columns.At(fact.Keys) is not { } value || value.Type.Form != TypeForm.Primitive) return 0;
+        if (fact.Columns.Count != fact.Keys + 1 || fact.Columns.At(fact.Keys) is not { } value) return 0;
+
+        // A row is kept by its number, in whose order rows are.
+        if (value.Type.Form == TypeForm.Ref) return fact.Combine == Combining.Min ? 2 : fact.Combine == Combining.Max ? 3 : 0;
+        if (value.Type.Form != TypeForm.Primitive) return 0;
         var kind = value.Type.Primitive;
         if (fact.Combine == Combining.Sum) return kind is Primitive.I32 or Primitive.U32 or Primitive.I64 or Primitive.U64 ? 1 : 0;
         if (kind is Primitive.F32 or Primitive.F64 or Primitive.Bool) return 0;
