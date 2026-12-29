@@ -159,7 +159,8 @@ public class SearchTests
 
     /// <summary>
     /// On NVIDIA a search from many starts has no rounds. When a kernel must end soon, what its threads have left is listed again and goes on in the next one. That must not
-    /// look as if all were done, which takes a block that looks at the right moment, so it is tried many times.
+    /// look as if all were done, which takes a block that looks at the right moment, so it is tried many times. With 700 rows and 20,000 a search lost rows in 9 of 100 runs on an
+    /// RTX 5070 (2026-12-29).
     /// </summary>
     [Theory]
     [InlineData("SeveralRun")]
@@ -167,22 +168,25 @@ public class SearchTests
     public void Searches_go_on_when_kernels_must_end_soon(string pipeline)
     {
         var type = Program.Value.GetType(pipeline)!;
-        var input = Program.Value.GetType("Fill")!.GetMethod("Of")!.Invoke(null, [type.GetNestedType("Input")!, 60, SpreadTests.Links("ring,", 60, new Random(63), 3), 80, 1 << 30, 20])!;
-        var expected = Agreement.Run(type, input, Device.SingleCore);
-        foreach (var card in Devices.Parallel.OfType<Canopy.Cuda.CudaDevice>())
+        foreach (var (size, others, most, starts) in new[] { (700, 4, 100, 20), (700, 4, 100, 60), (60, 3, 1 << 30, 20) })
         {
-            var usual = card.LongestKernel;
-            try
+            var input = Program.Value.GetType("Fill")!.GetMethod("Of")!.Invoke(null, [type.GetNestedType("Input")!, size, SpreadTests.Links("ring,", size, new Random(size + others), others), size + starts, most, starts])!;
+            var expected = Agreement.Run(type, input, Device.SingleCore);
+            foreach (var card in Devices.Parallel.OfType<Canopy.Cuda.CudaDevice>())
             {
-                foreach (var longest in (ulong[])[200_000, 50_000, 10_000])
+                var usual = card.LongestKernel;
+                try
                 {
-                    card.LongestKernel = longest;
-                    for (var i = 0; i < 100; i++) Agreement.SameSolved(type, input, expected, card, $"{pipeline}, {card.Name}, {longest} ns, run {i}");
+                    foreach (var longest in (ulong[])[60_000, 40_000, 30_000, 20_000])
+                    {
+                        card.LongestKernel = longest;
+                        for (var i = 0; i < 100; i++) Agreement.SameSolved(type, input, expected, card, $"{pipeline}, {size} rows, {starts} starts, {card.Name}, {longest} ns, run {i}");
+                    }
                 }
-            }
-            finally
-            {
-                card.LongestKernel = usual;
+                finally
+                {
+                    card.LongestKernel = usual;
+                }
             }
         }
     }
