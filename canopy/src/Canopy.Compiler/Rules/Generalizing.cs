@@ -96,9 +96,15 @@ public readonly record struct Length(int Parts, bool HasNames);
 /// is tested and values are computed for it, and what is carried along the rows does not depend on totals.
 /// Where rules go through each range of a column and others go through the whole table, all of them can do the first.
 /// </summary>
+/// <summary>A description of bytes that a rule writes, itself or through another one.</summary>
+[Fact(Combine.Any)] public readonly partial record struct DescribedBy(Ref<Owner> Rule, Ref<Owner> Description);
+
+/// <summary>How many parts all of those have.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct WrittenParts(Ref<Owner> Rule, long Count);
+
 [Stage(
     Reads = [typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(PartNumber), typeof(FirstPart), typeof(LastPart)],
-    Rules = [typeof(ReadingOn), typeof(Understanding), typeof(Measuring), typeof(Stepping), typeof(Matching)])]
+    Rules = [typeof(WritingOn), typeof(ReadingOn), typeof(Understanding), typeof(Measuring), typeof(Stepping), typeof(Matching)])]
 public static class Generalizing
 {
     /// <summary>The most that an expression may become when names are replaced in it.</summary>
@@ -157,6 +163,16 @@ public static class Generalizing
         select new IsMisfit(one.Step);
 
     [Rule] static Facts<IsMisfit> Orders(Table<Ordered> all) => from one in all where !one.By.IsNaturalOrder select new IsMisfit(one.By);
+
+    /// <summary>
+    /// The most parts that the descriptions of a rule may have that becomes part of a solution. How long every one is is said in one expression there, for each row. A kernel with that takes a card's
+    /// driver longer than in proportion to translate, and that of three outputs with the text of all kernels of a program made NVIDIA's end the process: 90 MB (2026-12-29).
+    /// </summary>
+    const int MostWritten = 1500;
+
+    [Rule] static Facts<WrittenParts> Parts(Table<DescribedBy> all) => from one in all select new WrittenParts(one.Rule, one.Description.Nodes.Count);
+
+    [Rule] static Facts<IsNotGeneral> WritesTooMuch(Table<Owner> owners) => from rule in owners.Rows where IsOwn(rule) && rule.WrittenParts > MostWritten select new IsNotGeneral(rule);
 
     [Rule] static Facts<IsNotGeneral> NotGeneral(Table<IsMisfit> all) => from one in all select new IsNotGeneral(one.Node.Owner);
 
@@ -263,6 +279,25 @@ public static class Generalizing
     [Rule]
     static Facts<IsNaturalOrder> Natural(Table<OrderMatches> all, Table<Ordered> orders) =>
         from one in all join order in orders on one.By equals order.By where one.Variables == (order.Rows.HasRange ? 2 : 1) select new IsNaturalOrder(one.By);
+}
+
+[Repeat(BoundedBy = "how deep descriptions call each other")]
+static class WritingOn
+{
+    [Rule]
+    static Facts<DescribedBy> Itself(Table<Node> nodes, Table<Owner> owners) =>
+        from node in nodes.Rows
+        where node.Kind == NodeKind.CallPiece && Generalizing.IsOwn(node.Owner)
+        join description in owners.Rows on new { node.Name, node.Owner.In, Kind = OwnerKind.Function } equals new { description.Name, description.In, description.Kind }
+        select new DescribedBy(node.Owner, description);
+
+    [Rule]
+    static Facts<DescribedBy> Further(Table<DescribedBy> all, Table<Node> nodes, Table<Owner> owners) =>
+        from one in all
+        join node in nodes.Rows on one.Description equals node.Owner
+        where node.Kind == NodeKind.CallPiece
+        join description in owners.Rows on new { node.Name, node.Owner.In, Kind = OwnerKind.Function } equals new { description.Name, description.In, description.Kind }
+        select new DescribedBy(one.Rule, description);
 }
 
 [Repeat(BoundedBy = "how deep expressions are")]
