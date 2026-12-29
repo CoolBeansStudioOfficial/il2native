@@ -737,7 +737,7 @@ public class GroupingTests
                 // Values are the numbers that something else could be said by: -1, zero, the least and the largest.
                 for (var i = 0; i < others; i++) ys.Add(new(i / times * 7919, i / times % 3, random.Next(5) switch { 0 => -1, 1 => int.MinValue, 2 => int.MaxValue, 3 => 0, _ => random.Next(-100, 100) }, random.Next()));
                 for (var i = 0; i < rows; i++) { var key = random.Next(2 * (others / times) + 1); xs.Add(new(key * 7919, key % 3)); }
-                p.A.AddRange(xs); q.A.AddRange(xs); r.A.AddRange(xs); m.A.AddRange(xs);
+                p.A.AddRange([.. xs]); q.A.AddRange([.. xs]); r.A.AddRange([.. xs]); m.A.AddRange([.. xs]);
                 foreach (var y in ys.OrderBy(_ => random.Next())) { p.B.Add(y); q.B.Add(y); r.B.Add(y); m.B.Add(y); }
                 var found = ys.ToLookup(y => y.Key);
                 static string Say(IEnumerable<string> all) => string.Join(",", all) + "|";
