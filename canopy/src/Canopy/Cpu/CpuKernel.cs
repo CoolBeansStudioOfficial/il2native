@@ -933,14 +933,25 @@ public sealed class CpuColumns
     /// <summary>How many rows each <see cref="Parallel.Chain"/> has, by its heads.</summary>
     internal Dictionary<int, int> Chained { get; } = [];
 
-    /// <summary>From how many bytes on what a kernel looks in is asked for ahead.</summary>
-    internal int NearBytes { get; init; } = CpuBounds.Usual.NearBytes;
+    internal CpuBounds Bounds { get; init; } = CpuBounds.Usual;
+
+    /// <summary>The filters of lookups by their hash that can have one, by where their lists begin.</summary>
+    internal Dictionary<int, KeyFilter> Filters { get; } = [];
+
+    /// <summary>How many rows the kernel at hand goes over, on all cores.</summary>
+    internal int Going { get; set; }
+
+    /// <summary>Whether a filter would pay for a part of so many rows if they seldom find a key: making it costs a row of the lists about what it saves two that look.</summary>
+    public bool MayFilter(int start, int rows) => rows >= Bounds.SampledRows && Filters.TryGetValue(start, out var filter) && Going >= 2L * filter.Rows;
+
+    /// <summary>Whether so few of 256 rows that found a key are few enough for the filter, and it is there.</summary>
+    public bool IsSeldom(int start, int found) => found < Bounds.SeldomFound && Filters[start].IsMade();
 
     /// <summary>
     /// Whether what looks read is more than the last cache holds. Only then is asking ahead for it worth the keys being computed twice: on a
     /// Ryzen 7 7800X3D, 10 M looks among 10 M keys took a fifth less so, and among 1 M keys no less.
     /// </summary>
-    public bool IsFar(int[] starts, int[] members) => sizeof(int) * ((long)starts.Length + members.Length) > NearBytes;
+    public bool IsFar(int[] starts, int[] members) => sizeof(int) * ((long)starts.Length + members.Length) > Bounds.NearBytes;
 
     /// <summary>Adds a word to the hash of a key.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1055,7 +1066,7 @@ public sealed class CpuColumns
     /// <summary>The same columns but for some, which are its own.</summary>
     internal CpuColumns With(params ReadOnlySpan<(int Column, Array Array)> own)
     {
-        var other = new CpuColumns(columns.Length, counts) { NearBytes = NearBytes };
+        var other = new CpuColumns(columns.Length, counts) { Bounds = Bounds };
         columns.CopyTo(other.columns, 0);
         foreach (var (column, array) in own) other.columns[column] = array;
         return other;
@@ -1214,6 +1225,90 @@ public readonly ref struct KeyLists : IKeys
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Row(int at) => Unsafe.Add(ref members, 2 * (nint)(uint)at + 1);
+}
+
+/// <summary>
+/// The same with a filter, for rows that seldom find a key: 64 bits for each eight places, of which each key that is there sets two. So most keys that are not there cost one read of
+/// little memory and no wrong guess. The bits say so apart from where rows begin, unlike those of Birler, Schmidt, Fent and Neumann (DaMoN 2024), so that lists without a filter stay as they are.
+/// </summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public readonly ref struct KeyFiltered : IKeys
+{
+    readonly ref int starts;
+    readonly ref int members;
+    readonly uint places;
+
+    internal KeyFiltered(int[] starts, int[] members, uint places)
+    {
+        this.starts = ref MemoryMarshal.GetArrayDataReference(starts);
+        this.members = ref MemoryMarshal.GetArrayDataReference(members);
+        this.places = places;
+    }
+
+    /// <summary>How many numbers the lists of so many places have with the filter, which is behind key and row of each.</summary>
+    internal static long NumbersFor(int places) => 2L * places + 2 * ((places >> 3) + 1L);
+
+    /// <summary>The two bits of a key, by what is left of its hash.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static ulong BitsOf(ulong place) => 1UL << (int)((uint)place >> 26) | 1UL << (int)((uint)place >> 20 & 63);
+
+    /// <summary>Writes the filter for the first so many rows of the lists.</summary>
+    internal static void Make(int[] members, uint places, int rows)
+    {
+        var bits = MemoryMarshal.Cast<int, ulong>(members.AsSpan(2 * (int)places, 2 * (((int)places >> 3) + 1)));
+        bits.Clear();
+        for (var i = 0; i < rows; i++)
+        {
+            var place = KeyIndex.GroupOf(members[2 * i], places);
+            bits[(int)(place >> 35)] |= BitsOf(place);
+        }
+    }
+
+    /// <summary>The place of a key, or -1 if it is surely not there.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Place(int word)
+    {
+        var place = KeyIndex.GroupOf(word, places);
+        var bits = BitsOf(place);
+        var own = Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<int, byte>(ref Unsafe.Add(ref members, 2 * ((nint)places + (nint)(place >> 35)))));
+        return (own & bits) == bits ? (int)(place >> 32) : -1;
+    }
+
+    /// <summary>No rows are between the starts of -1 and of 0.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Start(int place) => Unsafe.Add(ref starts, (nint)(uint)(place & ~(place >> 31)));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int First(int place, int start) => start;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsBefore(int at, int end) => at < end;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int After(int at) => at + 1;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Has(int at, int word) => Unsafe.Add(ref members, 2 * (nint)(uint)at) == word;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Row(int at) => Unsafe.Add(ref members, 2 * (nint)(uint)at + 1);
+}
+
+/// <summary>The filter of one lookup, which the first core makes that wants it. The others go on without it until it is there.</summary>
+sealed class KeyFilter(int[] members, int places, int rows)
+{
+    int state;
+
+    public int Rows => rows;
+
+    public bool IsMade()
+    {
+        if (Volatile.Read(ref state) == 2) return true;
+        if (Interlocked.CompareExchange(ref state, 1, 0) != 0) return false;
+        KeyFiltered.Make(members, (uint)places, rows);
+        Volatile.Write(ref state, 2);
+        return true;
+    }
 }
 
 /// <summary>Keys that each have a place of their own, by their number.</summary>
@@ -1457,6 +1552,17 @@ public readonly struct KeyIndex
 
     /// <summary>What finds keys of one word that have no table.</summary>
     public KeyLists AsLists(int[] starts, int[] members) => new(starts, members, (uint)places);
+
+    public KeyFiltered AsFiltered(int[] starts, int[] members) => new(starts, members, (uint)places);
+
+    /// <summary>Whether any row has a key of one word that is found by its hash in lists.</summary>
+    public bool IsThere(int[] starts, int[] members, int word)
+    {
+        var place = PlaceOf(CpuColumns.Hash(0, word));
+        for (var at = starts[place]; at < starts[place + 1]; at++)
+            if (members[2 * at] == word) return true;
+        return false;
+    }
 
     public KeyNumbers AsNumbers(int[] starts, int[] members) => new(starts, members, least, (uint)places);
 

@@ -36,7 +36,7 @@ partial class CpuRun
     {
         (this.program, schedule, this.workers, this.options, this.arrays) = (program, program.CpuSchedule, workers, options, arrays);
         counts = new int[schedule.Counts];
-        columns = new(schedule.Columns.Length, counts) { NearBytes = workers.Bounds.NearBytes };
+        columns = new(schedule.Columns.Length, counts) { Bounds = workers.Bounds };
         counts[Schedule.One] = 1;
         liveness = options.Capture ? new(schedule, true, schedule.Commands) : schedule.Ends;
         ticks = new long[schedule.Rules.Count];
@@ -732,7 +732,7 @@ partial class CpuRun
 
     void Execute(Produce produce)
     {
-        var rows = counts[produce.Rows];
+        var rows = columns.Going = counts[produce.Rows];
         if (produce.Into >= 0)
         {
             Claim(produce, rows);
@@ -1563,6 +1563,7 @@ partial class CpuRun
         }
 
         var starts = NewNarrow(lookup.Start, places + 1);
+        var mayFilter = words.Length == 1 && shift == 1 && lookup.Order is null;
         switch (words)
         {
             case [var word] when shift == 0: Make(new ByNumber(index, left, word)); break;
@@ -1572,13 +1573,15 @@ partial class CpuRun
             default: Make(new ByWords(index, left, words)); break;
         }
 
+        if (mayFilter) columns.Filters[lookup.Start] = new(columns.Narrow(lookup.Members), places, starts[places]);
+        else columns.Filters.Remove(lookup.Start);
         if (lookup.Order is not { } order) return;
         var members = columns.Narrow(lookup.Members);
         var values = NewNarrow(lookup.Values!.Value, starts[places]);
         Arranging.Arrange(starts, places, members, 1 << shift, shift == 0 ? 0 : words.Length, columns.Narrow(order), values, workers);
         lengths[lookup.Values!.Value] = starts[places] / Math.Max(places, 1);
 
-        void Make<T>(T listed) where T : struct, IListed => Lists.Make(listed, rows, places, starts, total => NewNarrow(lookup.Members, Rows((long)total << shift, 4)), workers, arrays);
+        void Make<T>(T listed) where T : struct, IListed => Lists.Make(listed, rows, places, starts, total => NewNarrow(lookup.Members, Rows(mayFilter ? KeyFiltered.NumbersFor(places) : (long)total << shift, 4)), workers, arrays);
     }
 
     void Execute(Compose compose)

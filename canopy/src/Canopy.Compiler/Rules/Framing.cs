@@ -111,6 +111,9 @@ public enum Role
 
     /// <summary>A column that is read in the order of the lists of what waits for a fact.</summary>
     Listed,
+
+    /// <summary>For a kernel of the CPU whose first lookup has keys of one word: some of its rows, of which it is counted how many find one.</summary>
+    Sample,
 }
 
 /// <summary>
@@ -503,6 +506,16 @@ public static class Framing
         from kernel in body.Whole
         where kernel.Role == Role.Stream
         select new Repeated(kernel, Role.Direct, 0, body, 0, first.A, members, 0, 0);
+
+    [Rule]
+    static Facts<Repeated> Sampling(Table<Filler> fillers) =>
+        from body in fillers.Rows
+        where body.AheadEnd is not null && !body.HasMoreWords
+        from first in body.FirstDoing
+        from members in body.AheadMembers
+        from kernel in body.Whole
+        where kernel.Role == Role.Stream
+        select new Repeated(kernel, Role.Sample, 0, body, 0, first.A, members, 0, 0);
 
     [Rule]
     static Facts<IsFinding> Finding(Table<Filler> fillers) =>

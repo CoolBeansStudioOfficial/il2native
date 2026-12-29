@@ -171,12 +171,28 @@ static class CpuFrames
     /// <summary>
     /// Makes any number of rows from each, one after another. Where the first lookup has keys of one word, a method of its own goes over the rows, which the runtime compiles for each way
     /// in which such keys are found. So nothing asks for each row which way it is, and what finds the rows is in registers, and so is what is added up: the more loops there are in one
-    /// method, the more of that .NET moves to memory and back for each row. So asking ahead is in no method that looks. What a call prepares costs more than 64 rows are worth.
+    /// method, the more of that .NET moves to memory and back for each row. So asking ahead is in no method that looks. Where few of some rows find a key, a filter says first which keys are not there. What a call prepares costs more than 64 rows are worth.
     /// </summary>
     const string Stream = Kernel + """
                     §if finds§
                     §for direct§
                     var isFar = c.IsFar(§starts§.Numbers, §members§);
+                    §end§
+                    var isSeldom = false;
+                    §for sample§
+                    if (x§#starts§.IsHashed && c.MayFilter(§#starts§, to - from))
+                    {
+                        var found = 0;
+                        var step = global::System.Math.Max((to - from) / 256, 1);
+                        var last = from + 256L * step < to ? from + 256 * step : to;
+                        for (var i = from; i < last; i += step)
+                        {
+                            §lines§
+                        }
+
+                        isSeldom = c.IsSeldom(§#starts§, found);
+                    }
+
                     §end§
                     for (int block = from, stop; block < to; block = stop)
                     {
@@ -190,6 +206,7 @@ static class CpuFrames
                         §end§
                         §for direct§
                         if (x§#starts§.IsTable) Each(x§#starts§.AsTable(), c, block, stop, o);
+                        else if (isSeldom) Each(x§#starts§.AsFiltered(§starts§.Numbers, §members§), c, block, stop, o);
                         else if (x§#starts§.IsHashed) Each(x§#starts§.AsLists(§starts§.Numbers, §members§), c, block, stop, o);
                         else Each(x§#starts§.AsNumbers(§starts§.Numbers, §members§), c, block, stop, o);
                         §end§

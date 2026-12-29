@@ -23,6 +23,7 @@ static class CpuCode
         // Arrays and sums are made before the first row.
         Filling.Lines => line.Do is Act.NewArray or Act.MeetNew ? Write.Nothing
             : place.Spot.Outer == Role.Direct ? Direct(place, line, place.Spot.Depth + line.Depth)
+            : place.Spot.Outer == Role.Sample ? Sampled(place, line, place.Spot.Depth + line.Depth)
             : place.Spot.Outer != Role.Ahead ? Code(line, place.Spot.Depth + line.Depth)
             : Asked(place, line, place.Spot.Depth + line.Depth),
         Filling.Before => line.Do == Act.NewArray ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new int[") + Number(line.A) + Write.Text("];\n")
@@ -45,6 +46,13 @@ static class CpuCode
         place.Of is not { } body || body.AheadEnd is not { } end || body.Lines.IndexOf(line) > body.Lines.IndexOf(end) ? Write.Nothing
         : line.Do == Act.Place ? Texts.Indent(depth) + Write.Text("x") + Number(line.A) + (place.Item == 0 ? Write.Text(".Ask(c") + Number(line.A) + Write.Text(".Numbers") : Write.Text(".AskMembers(c") + Number(line.A) + Write.Text(".Numbers, c") + Number(body.AheadMembers ?? 0))
             + Write.Text(", ")
+        : Code(line, depth);
+
+    /// <summary>The same for some rows, of which those are counted that find one.</summary>
+    static Write Sampled(Ref<Filled> place, Ref<Instruction> line, int depth) =>
+        place.Of is not { } body || body.AheadEnd is not { } end || body.Lines.IndexOf(line) > body.Lines.IndexOf(end) ? Write.Nothing
+        : line == end ? Write.Text(")) found++;\n")
+        : line.Do == Act.Place ? Texts.Indent(depth) + Write.Text("if (x") + Number(line.A) + Write.Text(".IsThere(c") + Number(line.A) + Write.Text(".Numbers, c") + Number(body.AheadMembers ?? 0) + Write.Text(", ")
         : Code(line, depth);
 
     /// <summary>

@@ -15,7 +15,7 @@ static class Roles
         Role.Stream => ("", "", "prepares, asks, finds"),
         Role.Along => ("", "", "prepares"),
         Role.Ahead => ("column starts, column members", "", ""),
-        Role.Direct => ("column starts, column members", "", ""),
+        Role.Direct or Role.Sample => ("column starts, column members", "", ""),
         Role.Parts => ("column numbers", "", "counts"),
         Role.Climb => ("column link, column done", "", ""),
         Role.Ascend => ("column link, column waits, column start, column members", "", ""),
