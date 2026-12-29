@@ -1159,7 +1159,7 @@ static class GpuCommands
     /// <summary>What a workgroup does with its tile.</summary>
     /// <param name="isFull">
     /// Whether all rows of the tile are there. All tiles but the last are full, and not to ask that of each row takes a fifth to a third off the time of such chips: on AMD's the four
-    /// passes over a million rows take 3.0 ms and not 4.4 through D3D12 (2026-12-28).
+    /// passes over 10 million rows take 31 ms and not 45 through D3D12, and 41 and not 44 through Vulkan (2026-12-28).
     /// </param>
     static string Tile(bool isWide, bool isFull)
     {
