@@ -21,12 +21,12 @@ sealed class KernelWriter
     readonly HashSet<int> changes;
     readonly IReadOnlyDictionary<int, (int Fact, Spreading Spreads)>? spreads;
     readonly Dictionary<Known, Ref<Recorded>> quantities = [];
-    readonly Dictionary<int, Value> variables = [];
+    Dictionary<int, Value> variables = [];
     readonly Dictionary<int, Expr> later = [];
 
     /// <summary>Variables of rows that loops inside the kernel go over.</summary>
-    readonly Dictionary<int, (Source Source, Leaf Row)> attached = [];
-    readonly Dictionary<Expr, Value> supposed = [];
+    Dictionary<int, (Source Source, Leaf Row)> attached = [];
+    Dictionary<Expr, Value> supposed = [];
     IReadOnlyDictionary<int, Source> sources = new Dictionary<int, Source>();
 
     /// <summary>What changes while the kernel runs, and what each was when it was last looked at.</summary>
@@ -527,6 +527,10 @@ sealed class KernelWriter
             case FactOf fact: around.Places.Add(PlaceOf(fact.Fact)); break;
             case NestingOf nesting: around.Places.Add(PlaceOf(nesting.Fact)); break;
 
+            case Call call when recorder.InPlace.Contains(call.Function):
+                around.Standing.Add((node, Of(InPlace(layouts.Function(call.Function), [.. call.Arguments.Select(Evaluate)]))));
+                return;
+
             case Call call:
                 var function = recorder.Function(layouts.Function(call.Function), [.. call.Arguments.Select(a => new Value(a.Type, [], SetOf(a)))]);
                 Learn(function);
@@ -557,6 +561,59 @@ sealed class KernelWriter
         {
             foreach (var read in function.Tables) Tables.TryAdd(read.Key, read.Value);
         }
+    }
+
+    /// <summary>What a row function gives, computed here and not called. Its variables have numbers of their own, so none of the kernel's is seen meanwhile.</summary>
+    Value InPlace(Function function, IReadOnlyList<Value> given)
+    {
+        var around = (variables, attached, supposed, sources);
+        (variables, attached, supposed, sources) = ([], [], [], new Dictionary<int, Source>());
+        for (var i = 0; i < given.Count; i++) variables[function.Parameters[i].Id] = given[i];
+        var result = Through([.. function.Body]) ?? throw new InvalidOperationException($"{function.Name} does not always return.");
+        (variables, attached, supposed, sources) = around;
+        return result;
+
+        // What statements return, or nothing if they only set variables.
+        Value? Through(IReadOnlyList<Statement> body)
+        {
+            for (var i = 0; i < body.Count; i++)
+                switch (body[i])
+                {
+                    case Assign assign: variables[assign.Variable.Id] = Evaluate(assign.Value); break;
+                    case Return end: return Evaluate(end.Value);
+                    case If choice:
+                        var holds = Evaluate(choice.Condition).Only;
+                        IReadOnlyList<Statement> rest = [.. body.Skip(i + 1)];
+                        if (holds == Bool(true) || holds == Bool(false)) return Through([.. holds == Bool(true) ? choice.Then : choice.Else, .. rest]);
+                        if (Returns(choice))
+                        {
+                            var ((one, _), (other, _)) = (Side([.. choice.Then, .. rest]), Side([.. choice.Else, .. rest]));
+                            return Either(holds, one!, other!);
+                        }
+
+                        var ((_, first), (_, second)) = (Side([.. choice.Then]), Side([.. choice.Else]));
+                        foreach (var (id, value) in first)
+                            if (second.TryGetValue(id, out var otherwise)) variables[id] = Either(holds, value, otherwise);
+                        break;
+
+                    default: throw new NotSupportedException(body[i].GetType().Name);
+                }
+
+            return null;
+        }
+
+        (Value? Gives, Dictionary<int, Value> Sets) Side(IReadOnlyList<Statement> body)
+        {
+            var before = variables;
+            variables = new(before);
+            var side = (Through(body), variables);
+            variables = before;
+            return side;
+        }
+
+        static bool Returns(Statement one) => one is Return || (one is If choice && (choice.Then.Any(Returns) || choice.Else.Any(Returns)));
+
+        Value Either(Leaf holds, Value one, Value other) => one with { Leaves = [.. one.Leaves.Zip(other.Leaves, (a, b) => a == b ? a : If(holds, a, b))] };
     }
 
     /// <summary>The fact that has the members of a set.</summary>

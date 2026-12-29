@@ -306,6 +306,6 @@ public static class FactKeeping
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(ForTarget), typeof(KeptPlan), typeof(PlanStepPart), typeof(PlanCalls),
         typeof(PlanFact), typeof(PlanCover), typeof(PlanKnown), typeof(GrowsHere), typeof(byte)],
-    Stages = [typeof(FindingOneWords), typeof(SolvedRows), typeof(FactKeeping), typeof(RuleCutting)],
-    Outputs = [typeof(FactUse), typeof(RowOnce), typeof(RuleCut), typeof(NameGivenUp), typeof(KeptAcross)])]
+    Stages = [typeof(FindingOneWords), typeof(SolvedRows), typeof(FactKeeping), typeof(RuleCutting), typeof(Dissolving)],
+    Outputs = [typeof(FactUse), typeof(RowOnce), typeof(RuleCut), typeof(NameGivenUp), typeof(KeptAcross), typeof(ComputedInPlace)])]
 public static partial class FactPlacing;

@@ -9,8 +9,10 @@ sealed class FactUses
     readonly Dictionary<string, FactUse> uses;
     readonly Dictionary<object, Local> rows;
     readonly Layouts layouts;
+    readonly IReadOnlySet<string> inPlace;
 
-    FactUses(bool isSolved, Dictionary<string, FactUse> uses, Dictionary<object, Local> rows, Layouts layouts) => (IsSolved, this.uses, this.rows, this.layouts) = (isSolved, uses, rows, layouts);
+    FactUses(bool isSolved, Dictionary<string, FactUse> uses, Dictionary<object, Local> rows, Layouts layouts, IReadOnlySet<string> inPlace) =>
+        (IsSolved, this.uses, this.rows, this.layouts, this.inPlace) = (isSolved, uses, rows, layouts, inPlace);
 
     /// <summary>For each plan what it does on each target.</summary>
     public static IReadOnlyList<IReadOnlyDictionary<Target, FactUses>> Of(IReadOnlyList<(Pipeline Plan, bool IsSolved)> plans, bool isMerged)
@@ -57,11 +59,13 @@ sealed class FactUses
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         var uses = output.FactUse.ToLookup(u => (u.In.Index, u.On));
         var rows = output.RowOnce.ToLookup(r => r.In.Index);
+        var numbers = functions.Select((f, i) => (f, Owner: owners[parts.Count + i].Index)).ToDictionary(f => f.Owner, f => f.f);
+        var computed = output.ComputedInPlace.Where(c => numbers.ContainsKey(c.Function.Index)).ToLookup(c => (numbers[c.Function.Index].Plan, c.On), c => numbers[c.Function.Index].Function.Name);
         return [.. plans.Select((plan, i) =>
         {
             var own = new Layouts(plan.Plan.Contents);
             var row = rows[i].ToDictionary(r => flat.Parts[r.Solved.Index], r => (Local)flat.Parts[r.Row.Index], ReferenceEqualityComparer.Instance);
-            FactUses On(Target target) => new(plan.IsSolved, uses[(i, target)].ToDictionary(u => tables.Tables[u.Fact.Index].Name), row, own);
+            FactUses On(Target target) => new(plan.IsSolved, uses[(i, target)].ToDictionary(u => tables.Tables[u.Fact.Index].Name), row, own, computed[(i, target)].ToHashSet());
             return (IReadOnlyDictionary<Target, FactUses>)Enum.GetValues<Target>().ToDictionary(t => t, On);
         })];
     }
@@ -70,6 +74,9 @@ sealed class FactUses
     public bool IsSolved { get; }
 
     public FactUse Of(string fact) => uses[fact];
+
+    /// <summary>The row functions that kernels compute in place. Others are called.</summary>
+    public IReadOnlySet<string> InPlace => inPlace;
 
     public bool IsDirect(FactTable fact) => uses.TryGetValue(fact.Name, out var use) && use.IsDirect;
 

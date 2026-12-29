@@ -69,6 +69,7 @@ sealed partial class Divider
         own = isGpu ? card : cpu;
         never = Count();
         uses = divided.UsesOf(plan, target);
+        recorder.InPlace = uses.InPlace;
     }
 
     /// <summary>Divides a pipeline. What its kernels do goes to the other bodies of the program, and the rest can be asked for once the lines of all are there.</summary>

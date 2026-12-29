@@ -27,6 +27,9 @@ sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> 
 
     public Target Target => target;
 
+    /// <summary>The row functions that kernels compute in place, as rules say. Others are called.</summary>
+    public IReadOnlySet<string> InPlace { get; set; } = new HashSet<string>();
+
     /// <summary>The columns of starts whose places the runtime chooses.</summary>
     public HashSet<int> Indexes { get; } = [];
 
@@ -78,7 +81,7 @@ sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> 
         }, changes, of, isPlain, spreads);
 
     /// <summary>Records something only to look at it.</summary>
-    public KernelWriter Try(Action<KernelWriter> body) => new KernelRecorder(new(), layouts, storage, target).Record(body);
+    public KernelWriter Try(Action<KernelWriter> body) => new KernelRecorder(new(), layouts, storage, target) { InPlace = InPlace }.Record(body);
 
     /// <summary>A row function, once for each choice of the facts its sets come from.</summary>
     public KernelWriter Function(Function function, IReadOnlyList<Value> arguments) =>

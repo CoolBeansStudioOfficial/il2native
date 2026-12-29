@@ -320,7 +320,7 @@ public static class Placing
 
     // Several rows at a time.
 
-    static bool FitsVector(Primitive kind) => kind is not (Primitive.I64 or Primitive.U64 or Primitive.F64 or Primitive.F32);
+    public static bool FitsVector(Primitive kind) => kind is not (Primitive.I64 or Primitive.U64 or Primitive.F64 or Primitive.F32);
 
     /// <summary>
     /// Whether a step gives a number of 64 bits that is one of 32 as well, as few digits are. Only totals take such numbers from vectors, which are wide themselves.
@@ -329,13 +329,16 @@ public static class Placing
         step.Is.Kind == Primitive.I64 && (step.Is.Do == Act.Literal ? step.Of.Said is { } said && said.Text.Count is > 0 and <= 9
             : step.Is.Do == Act.Convert && FitsVector(step.Is.From) && step.Is.From is not (Primitive.U32 or Primitive.Bool));
 
+    public static bool HasVector(BinaryKind kind) =>
+        kind is not (BinaryKind.Divide or BinaryKind.Remainder or BinaryKind.ShiftLeft or BinaryKind.ShiftRight or BinaryKind.ShiftRightUnsigned
+            or BinaryKind.RotateLeft or BinaryKind.RotateRight or BinaryKind.AddSaturating or BinaryKind.SubtractSaturating);
+
     static bool HasVector(Op op) => FitsVector(op.Kind) && op.Do switch
     {
         Act.Literal or Act.Row or Act.RowCount or Act.Choose => true,
         Act.Load => op.B == 0 && op.From != Primitive.I64,
         Act.Unary => FitsVector(op.From) && (UnaryKind)op.A is UnaryKind.Not or UnaryKind.Negate or UnaryKind.Complement,
-        Act.Binary => FitsVector(op.From) && (BinaryKind)op.A is not (BinaryKind.Divide or BinaryKind.Remainder or BinaryKind.ShiftLeft or BinaryKind.ShiftRight or BinaryKind.ShiftRightUnsigned
-            or BinaryKind.RotateLeft or BinaryKind.RotateRight or BinaryKind.AddSaturating or BinaryKind.SubtractSaturating),
+        Act.Binary => FitsVector(op.From) && HasVector((BinaryKind)op.A),
         Act.Convert or Act.Word => FitsVector(op.From),
         _ => false,
     };
