@@ -194,6 +194,10 @@ static class CpuFrames
                     }
 
                     §end§
+                    §if once§
+                    global::System.Span<int> places = stackalloc int[global::Canopy.Cpu.KeysFound.Most];
+                    var isOften = true;
+                    §end§
                     for (int block = from, stop; block < to; block = stop)
                     {
                         stop = isFar ? global::System.Math.Min(block + §if prepares§1024§else§64§end§, to) : to;
@@ -205,13 +209,45 @@ static class CpuFrames
 
                         §end§
                         §for direct§
-                        if (x§#starts§.IsTable) Each(x§#starts§.AsTable<global::Canopy.Cpu.§if pairs§TwoWords§else§OneWord§end§>(), c, block, stop, o);
+                        if (x§#starts§.IsTable)
+                        {
+                            var table = x§#starts§.AsTable<global::Canopy.Cpu.§if pairs§TwoWords§else§OneWord§end§>();
+                            §if once§
+                            for (int at = block, end; at < stop; at = end)
+                            {
+                                end = global::System.Math.Min(at + global::Canopy.Cpu.KeysFound.Most, stop);
+                                if (isOften)
+                                {
+                                    isOften = Look(table, c, at, end, places);
+                                    Each(new global::Canopy.Cpu.KeysFound(places), c, at, end, o);
+                                }
+                                else Each(table, c, at, end, o);
+                            }
+                            §else§
+                            Each(table, c, block, stop, o);
+                            §end§
+                        }
                         else if (isSeldom) Each(x§#starts§.AsFiltered<global::Canopy.Cpu.§if pairs§TwoWords§else§OneWord§end§>(§starts§.Numbers, §members§), c, block, stop, o);
                         else if (x§#starts§.IsHashed) Each(x§#starts§.AsLists<global::Canopy.Cpu.§if pairs§TwoWords§else§OneWord§end§>(§starts§.Numbers, §members§), c, block, stop, o);
                         else Each(x§#starts§.AsNumbers<global::Canopy.Cpu.§if pairs§TwoWords§else§OneWord§end§>(§starts§.Numbers, §members§), c, block, stop, o);
                         §end§
                     }
 
+                    §if once§
+                    static bool Look(global::Canopy.Cpu.KeyTable<global::Canopy.Cpu.§if pairs§TwoWords§else§OneWord§end§> keys, global::Canopy.Cpu.CpuColumns c, int from, int to, global::System.Span<int> places)
+                    {
+                        §names§
+                        §for look§
+                        for (var i = from; i < to; i++)
+                        {
+                            §lines§
+                        }
+
+                        §end§
+                        return global::Canopy.Cpu.KeysFound.IsOften(places[..(to - from)]);
+                    }
+
+                    §end§
                     static void Each<TKeys>(TKeys keys, global::Canopy.Cpu.CpuColumns c, int from, int to, global::Canopy.Cpu.CpuRows o) where TKeys : struct, global::Canopy.Cpu.IKeys, allows ref struct
                     {
                         §names§
@@ -222,6 +258,17 @@ static class CpuFrames
                         var o§write§ = o.§stored column§(§write§);
                         §end§
                         var made = o.Count;
+                        §if once§
+                        if (TKeys.IsOne && o.Size - made < to - from)
+                        {
+                            o.Grow(made, to - from);
+                            made = o.Count;
+                            §for write§
+                            o§write§ = o.§stored column§(§write§);
+                            §end§
+                        }
+
+                        §end§
                         §if totals§
                         var (matches, more) = (0L, 0L);
                         §for write§
@@ -235,7 +282,7 @@ static class CpuFrames
                             §if totals§
                             if (matches != 0)
                             {
-                                if (made == o.Size)
+                                if (§if once§!TKeys.IsOne && §end§made == o.Size)
                                 {
                                     o.Grow();
                                     made = o.Count;

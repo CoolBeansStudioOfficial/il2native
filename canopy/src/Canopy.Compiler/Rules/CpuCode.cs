@@ -24,6 +24,7 @@ static class CpuCode
         Filling.Lines => line.Do is Act.NewArray or Act.MeetNew ? Write.Nothing
             : place.Spot.Outer == Role.Direct ? Direct(place, line, place.Spot.Depth + line.Depth)
             : place.Spot.Outer == Role.Group ? Grouped(place, line, place.Spot.Depth + line.Depth)
+            : place.Spot.Outer == Role.Look ? Looked(place, line, place.Spot.Depth + line.Depth)
             : place.Spot.Outer == Role.Sample ? Sampled(place, line, place.Spot.Depth + line.Depth)
             : place.Spot.Outer != Role.Ahead ? Code(line, place.Spot.Depth + line.Depth)
             : Asked(place, line, place.Spot.Depth + line.Depth),
@@ -57,6 +58,13 @@ static class CpuCode
         : line == end ? Write.Text(");\n") + Texts.Indent(depth) + Write.Text("places[i] = ") + Name(first) + Write.Text(";\n")
         : Code(line, depth);
 
+    /// <summary>The same for the first lookup, before what is done with what it finds.</summary>
+    static Write Looked(Ref<Filled> place, Ref<Instruction> line, int depth) =>
+        place.Of is not { } body || body.AheadEnd is not { } end || body.FirstDoing is not { } first || body.Lines.IndexOf(line) > body.Lines.IndexOf(end) ? Write.Nothing
+        : line == end ? Write.Text(");\n") + Texts.Indent(depth) + Write.Text("places[i - from] = ") + Name(first) + Write.Text(";\n")
+        : line == first ? Let(line, depth) + Write.Text("keys.Place(")
+        : Code(line, depth);
+
     /// <summary>The same for some rows, of which those are counted that find one.</summary>
     static Write Sampled(Ref<Filled> place, Ref<Instruction> line, int depth) =>
         place.Of is not { } body || body.AheadEnd is not { } end || body.Lines.IndexOf(line) > body.Lines.IndexOf(end) ? Write.Nothing
@@ -70,7 +78,9 @@ static class CpuCode
     /// </summary>
     static Write Direct(Ref<Filled> place, Ref<Instruction> line, int depth) =>
         place.Of is not { } body || body.FirstDoing is not { } first ? Code(line, depth)
-        : line == first ? Let(line, depth) + Write.Text("keys.Place(")
+        : line == first ? Let(line, depth) + Write.Text("keys.PlaceAt(i - from, ")
+        // Where a row makes one at most there is room for all of the loop before it begins.
+        : line.Do == Act.Grow && body.Whole is { } kernel && !kernel.MakesSeveral ? Texts.Indent(depth) + Write.Text("if (!TKeys.IsOne)\n") + Code(line, depth + 1)
         : line == body.FoundLoop ? Texts.Indent(depth) + Write.Text("for (var ") + Of(line, 0) + Write.Text(" = ") + Write.Text("keys.First(") + Name(first) + Write.Text(", ") + Of(line, 1) + Write.Text("); ")
             + Write.Text("keys.IsBefore(") + Of(line, 0) + Write.Text(", ") + Of(line, 2) + Write.Text("); ") + Of(line, 0) + Write.Text(" = ") + Write.Text("keys.After(") + Of(line, 0) + Write.Text("))\n")
         : line.Do == Act.Load && line.B == 0 && line.A == first.A ? Let(line, depth) + Write.Text("keys.Start(") + Of(line, 0) + Write.Text(");\n")

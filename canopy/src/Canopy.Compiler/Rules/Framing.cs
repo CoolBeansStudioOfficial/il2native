@@ -117,6 +117,9 @@ public enum Role
 
     /// <summary>For a kernel of the CPU that keeps a list for each row: the place of the key by which the row finds it.</summary>
     Group,
+
+    /// <summary>The first lookup of a body by itself, whose places are written down for a loop after it.</summary>
+    Look,
 }
 
 /// <summary>
@@ -157,6 +160,9 @@ public enum Traits
 
     /// <summary>For a kernel of the CPU: all matches of a row have its key, so that their total is kept until the row is done.</summary>
     Totals = 32768,
+
+    /// <summary>For a kernel of the CPU: where no two rows share the key of the first lookup, a row makes one at most. So there may be room for those of many rows before their loop.</summary>
+    Once = 131072,
 
     /// <summary>For the parts of rules on WebGPU: they are the first ones, some have others after them, and some give new facts.</summary>
     Gives = 2048,
@@ -300,6 +306,9 @@ public enum Filling
 
 /// <summary>For whoever writes frames: a kernel whose first lookup has keys of one word.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsFinding(Ref<Filler> Kernel);
+
+/// <summary>That a kernel makes rows deeper than in the loop over what its first lookup finds, so several for one that is found.</summary>
+[Fact(Combine.Any)] public readonly partial record struct MakesSeveral(Ref<Filler> Kernel);
 
 [Fact(Combine.Any)] public readonly partial record struct FindsPairs(Ref<Filler> Kernel);
 
@@ -561,6 +570,25 @@ public static class Framing
         from body in fillers.Rows where body.AheadEnd is not null && body.AheadMembers is not null && body.MoreWords == 1L from kernel in body.Whole where kernel.Role == Role.Stream select new FindsPairs(kernel);
 
     [Rule]
+    static Facts<MakesSeveral> MakingSeveral(Table<Filler> fillers) =>
+        from body in fillers.Rows
+        where body.AheadEnd is not null
+        from line in body.Lines.Rows
+        where line.Do == Act.Grow && line.Depth > (body.FoundLoop is { } loop ? loop.Depth + 1 : 0)
+        from kernel in body.Whole
+        select new MakesSeveral(kernel);
+
+    [Rule]
+    static Facts<Repeated> Looking(Table<Filler> fillers) =>
+        from body in fillers.Rows
+        where body.AheadEnd is not null && body.MoreWords < 2
+        from first in body.FirstDoing
+        from members in body.AheadMembers
+        from kernel in body.Whole
+        where kernel.Role == Role.Stream
+        select new Repeated(kernel, Role.Look, 0, body, 0, first.A, members, 0, 0);
+
+    [Rule]
     static Facts<Repeated> Sampling(Table<Filler> fillers) =>
         from body in fillers.Rows
         where body.AheadEnd is not null && body.MoreWords < 2
@@ -670,7 +698,7 @@ public static class Framing
 
     static int ValueIn(Repeated item, int field) => field switch { 0 => item.A, 1 => item.B, 2 => item.C, 3 => item.D, _ => ValueOf(item.Filler, field, item.Place) };
 
-    static long TraitsOf(Ref<Filler>? filler) => filler is { } one ? (long)(AllTraits(one) | If(one.IsPrepared, Traits.Prepares) | If(one.IsAsking, Traits.Asks) | If(one.IsFinding, Traits.Finds) | If(one.FindsPairs, Traits.Pairs) | If(one.IsKeeping, Traits.Keeps)) : 0;
+    static long TraitsOf(Ref<Filler>? filler) => filler is { } one ? (long)(AllTraits(one) | If(one.IsPrepared, Traits.Prepares) | If(one.IsAsking, Traits.Asks) | If(one.IsFinding, Traits.Finds) | If(one.IsFinding && !one.MakesSeveral, Traits.Once) | If(one.FindsPairs, Traits.Pairs) | If(one.IsKeeping, Traits.Keeps)) : 0;
 
     static bool IsThere(Ref<Spot> spot, long traits) => (traits & spot.Mask) == spot.Value;
 

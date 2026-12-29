@@ -1227,6 +1227,14 @@ public interface IKeys
 
     int Place(int word, int second);
 
+    /// <summary>The same for the row that is so many after the first of a loop.</summary>
+    int PlaceAt(int at, int word);
+
+    int PlaceAt(int at, int word, int second);
+
+    /// <summary>Whether no two rows have the same key.</summary>
+    static abstract bool IsOne { get; }
+
     int Start(int place);
 
     /// <summary>The first to look at for a place, whose rows begin at start.</summary>
@@ -1254,6 +1262,14 @@ public interface IKeys
 [EditorBrowsable(EditorBrowsableState.Never)]
 public readonly ref struct KeyLists<T> : IKeys where T : struct, IWords<T>
 {
+    public static bool IsOne => false;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int PlaceAt(int at, int word) => Place(word);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int PlaceAt(int at, int word, int second) => Place(word, second);
+
     readonly ref int starts;
     readonly ref int members;
     readonly uint places;
@@ -1311,6 +1327,14 @@ public readonly ref struct KeyLists<T> : IKeys where T : struct, IWords<T>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public readonly ref struct KeyFiltered<T> : IKeys where T : struct, IWords<T>
 {
+    public static bool IsOne => false;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int PlaceAt(int at, int word) => Place(word);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int PlaceAt(int at, int word, int second) => Place(word, second);
+
     readonly ref int starts;
     readonly ref int members;
     readonly uint places;
@@ -1421,6 +1445,14 @@ sealed class KeyFilter(int[] members, int places, int rows, bool isOfTwo)
 [EditorBrowsable(EditorBrowsableState.Never)]
 public readonly ref struct KeyNumbers<T> : IKeys where T : struct, IWords<T>
 {
+    public static bool IsOne => false;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int PlaceAt(int at, int word) => Place(word);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int PlaceAt(int at, int word, int second) => Place(word, second);
+
     readonly ref int starts;
     readonly ref int members;
 
@@ -1476,6 +1508,68 @@ public readonly ref struct KeyNumbers<T> : IKeys where T : struct, IWords<T>
 }
 
 /// <summary>
+/// The places of the keys of so many rows in a <see cref="KeyTable{T}"/>, found before anything is done with them. A processor waits for more keys at once the less there is to do for each, but it guesses
+/// twice for each row whether its key is there. So this pays where nearly all are: 10 M rows of which each finds one of a million took 55 ms so by hand and 70 in one loop, and 116 and 91 if only
+/// every second does.
+/// </summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public readonly ref struct KeysFound(Span<int> places) : IKeys
+{
+    /// <summary>For how many rows at once: what stays in the nearest cache.</summary>
+    public const int Most = 1024;
+
+    readonly ref int first = ref MemoryMarshal.GetReference(places);
+
+    public static bool IsOne => true;
+
+    /// <summary>Whether at least 31 of 32 keys are there.</summary>
+    public static bool IsOften(ReadOnlySpan<int> places)
+    {
+        var (left, i) = (0, 0);
+        for (; i <= places.Length - Vector<int>.Count; i += Vector<int>.Count) left -= Vector.Sum(Vector.LessThan(new Vector<int>(places[i..]), Vector<int>.Zero));
+        for (; i < places.Length; i++) left += places[i] >>> 31;
+        return 32 * left <= places.Length;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int PlaceAt(int at, int word) => Unsafe.Add(ref first, at);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int PlaceAt(int at, int word, int second) => Unsafe.Add(ref first, at);
+
+    public int Place(int word) => throw new NotSupportedException();
+
+    public int Place(int word, int second) => throw new NotSupportedException();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Start(int place) => (place + 1) >> 1;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int First(int place, int start) => place >> 1;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsBefore(int at, int end) => at >= 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int After(int at) => -1;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Has(int at, int word) => true;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Has(int at, int word, int second) => true;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Row(int at) => at;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasAny(int place, int word) => place >= 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasAny(int place, int word, int second) => place >= 0;
+}
+
+/// <summary>
 /// The one table that keys are in when no two rows share one: groups of 16 slots with a byte for each, as Abseil's and Folly's tables have them. A loop has it in a local, and so
 /// its two addresses in registers. The same loop that read them from arrays, tested each time whether there is a table and went over the rows found as a range
 /// took 67 ms for 10 M rows among 100,000 keys on one core of a Ryzen 7 7800X3D, and 38 so, each written by hand.
@@ -1483,6 +1577,14 @@ public readonly ref struct KeyNumbers<T> : IKeys where T : struct, IWords<T>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public readonly ref struct KeyTable<T> : IKeys where T : struct, IWords<T>
 {
+    public static bool IsOne => true;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int PlaceAt(int at, int word) => Place(word);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int PlaceAt(int at, int word, int second) => Place(word, second);
+
     readonly ref int first;
     readonly ref byte bytes;
     readonly uint groups;
