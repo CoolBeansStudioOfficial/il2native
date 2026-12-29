@@ -206,17 +206,21 @@ public sealed class CpuRows
     void Choose<TWork>(TWork work) where TWork : struct, IOverColumns
     {
         if (Folds == Parallel.Produce.Once) Choose(work, new NoValue(), Columns.Length);
-        else if (Columns[^1] is long[] wide)
+        else if (Columns[^1] is long[] wide) Choose<TWork, long, ulong>(work, wide);
+        else Choose<TWork, int, uint>(work, (int[])Columns[^1]);
+    }
+
+    /// <typeparam name="TUnsigned">The same number without a sign.</typeparam>
+    void Choose<TWork, T, TUnsigned>(TWork work, T[] column) where TWork : struct, IOverColumns where T : struct, INumber<T> where TUnsigned : struct, INumber<TUnsigned>
+    {
+        var keys = Columns.Length - 1;
+        switch (Folds)
         {
-            if (Folds == Parallel.Produce.Summed) Choose(work, new SumOfWide(wide), Columns.Length - 1);
-            else if (Folds == Parallel.Produce.Smallest) Choose(work, new LeastOfWide(wide), Columns.Length - 1);
-            else Choose(work, new MostOfWide(wide), Columns.Length - 1);
-        }
-        else
-        {
-            var narrow = (int[])Columns[^1];
-            if (Folds == Parallel.Produce.Smallest) Choose(work, new LeastOfNarrow(narrow), Columns.Length - 1);
-            else Choose(work, new MostOfNarrow(narrow), Columns.Length - 1);
+            case Parallel.Produce.Summed: Choose(work, new LastColumn<T, Added<T>>(column), keys); break;
+            case Parallel.Produce.Smallest: Choose(work, new LastColumn<T, Least<T>>(column), keys); break;
+            case Parallel.Produce.Largest: Choose(work, new LastColumn<T, Most<T>>(column), keys); break;
+            case Parallel.Produce.SmallestUnsigned: Choose(work, new LastColumn<TUnsigned, Least<TUnsigned>>(Unsafe.As<TUnsigned[]>(column)), keys); break;
+            default: Choose(work, new LastColumn<TUnsigned, Most<TUnsigned>>(Unsafe.As<TUnsigned[]>(column)), keys); break;
         }
     }
 
@@ -672,11 +676,11 @@ public sealed class CpuRows
         static abstract Vector<T> Of(Vector<T> one, Vector<T> other);
     }
 
-    readonly struct Added : ITogether<long>
+    readonly struct Added<T> : ITogether<T> where T : struct, INumber<T>
     {
-        public static long Of(long one, long other) => unchecked(one + other);
+        public static T Of(T one, T other) => unchecked(one + other);
 
-        public static Vector<long> Of(Vector<long> one, Vector<long> other) => one + other;
+        public static Vector<T> Of(Vector<T> one, Vector<T> other) => one + other;
     }
 
     readonly struct Least<T> : ITogether<T> where T : struct, INumber<T>
@@ -782,47 +786,12 @@ public sealed class CpuRows
         public void Move(int to, int from) { }
     }
 
-    readonly struct SumOfWide(long[] column) : IFoldedValue
+    /// <summary>The last column, of which rows with the same key become one.</summary>
+    readonly struct LastColumn<T, TTogether>(T[] column) : IFoldedValue where T : struct where TTogether : ITogether<T>
     {
-        public void AddAll(int from, int to) => PutTogether<long, Added>(column, from, to);
+        public void AddAll(int from, int to) => PutTogether<T, TTogether>(column, from, to);
 
-        public void Add(int into, int row) => column[into] = unchecked(column[into] + column[row]);
-
-        public void Move(int to, int from) => column[to] = column[from];
-    }
-
-    readonly struct LeastOfWide(long[] column) : IFoldedValue
-    {
-        public void AddAll(int from, int to) => PutTogether<long, Least<long>>(column, from, to);
-
-        public void Add(int into, int row) => column[into] = Math.Min(column[into], column[row]);
-
-        public void Move(int to, int from) => column[to] = column[from];
-    }
-
-    readonly struct MostOfWide(long[] column) : IFoldedValue
-    {
-        public void AddAll(int from, int to) => PutTogether<long, Most<long>>(column, from, to);
-
-        public void Add(int into, int row) => column[into] = Math.Max(column[into], column[row]);
-
-        public void Move(int to, int from) => column[to] = column[from];
-    }
-
-    readonly struct LeastOfNarrow(int[] column) : IFoldedValue
-    {
-        public void AddAll(int from, int to) => PutTogether<int, Least<int>>(column, from, to);
-
-        public void Add(int into, int row) => column[into] = Math.Min(column[into], column[row]);
-
-        public void Move(int to, int from) => column[to] = column[from];
-    }
-
-    readonly struct MostOfNarrow(int[] column) : IFoldedValue
-    {
-        public void AddAll(int from, int to) => PutTogether<int, Most<int>>(column, from, to);
-
-        public void Add(int into, int row) => column[into] = Math.Max(column[into], column[row]);
+        public void Add(int into, int row) => column[into] = TTogether.Of(column[into], column[row]);
 
         public void Move(int to, int from) => column[to] = column[from];
     }

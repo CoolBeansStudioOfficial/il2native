@@ -436,7 +436,7 @@ public static class ClassTelling
 /// <summary>What the kernels do for a row, step by step.</summary>
 [Stage(Reads = [
     typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(RowPart), typeof(AlongBody), typeof(FoldBody),
-    typeof(FoldCommand), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(CountedBefore), typeof(GoingAlong), typeof(ResultAlong), typeof(AlongStep), typeof(QuickIn), typeof(KeyVaries), typeof(HasWidePart),
+    typeof(FoldCommand), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(CountedBefore), typeof(GoingAlong), typeof(ResultAlong), typeof(AlongStep), typeof(QuickIn), typeof(KeyVaries), 
     typeof(StatesOnward), typeof(OnwardBefore), typeof(TotalsBefore), typeof(TotalsOf), typeof(RowOfAll), typeof(IsTabled), typeof(IsReadAfter)])]
 public static class ResultTelling
 {
@@ -504,10 +504,10 @@ public static class ResultTelling
 
     /// <summary>
     /// How all rows of a result are put together, as <see cref="Parallel.Produce"/> numbers it, or zero. The rule says their key, so they become one row, which is kept at hand and not
-    /// written down for each. Where numbers are small, several rows at once are written and put together sooner.
+    /// written down for each.
     /// </summary>
-    static int TogetherOf(Ref<AlongBody> one, Ref<ResultAlong> result, bool isQuick) =>
-        isQuick && result.Folds is 1 or 2 or 3 && result.Goes == Landing.Next && one.Of.Solved.HasWidePart.Contains(one.Of.In)
+    static int TogetherOf(Ref<ResultAlong> result) =>
+        result.Folds is 1 or 2 or 3 && result.Goes == Landing.Next
         && result.Result.Second is { } output && !output.KeyVaries && output.Declared is { } fact && Routing.HasShortKey(fact) ? result.Folds : 0;
 
     [Rule]
@@ -518,7 +518,7 @@ public static class ResultTelling
         join step in steps.Rows on result.Result equals step.Node
         let isQuick = one.Of.Solved.QuickIn.Contains(one.Of.In)
         select new ToldResult(
-            one.Of.In, one.Body, 1, PartOf(step), result.Item, result.Result, result.Goes, !isQuick, false, isQuick, new Label(Parameter.AlongResults, one.Of.At.At, Labels.InRecord(result.Item, 2, 0)), SolvedMarks.Nowhere(), -1, TogetherOf(one, result, isQuick));
+            one.Of.In, one.Body, 1, PartOf(step), result.Item, result.Result, result.Goes, !isQuick, false, isQuick, new Label(Parameter.AlongResults, one.Of.At.At, Labels.InRecord(result.Item, 2, 0)), SolvedMarks.Nowhere(), -1, TogetherOf(result));
 
     // On cards. What goes to places has a kernel of its own. Others are stored for every row, or where a total says.
 

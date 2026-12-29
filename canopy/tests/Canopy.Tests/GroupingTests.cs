@@ -507,6 +507,11 @@ public class GroupingTests
         [Fact(Combine.Sum)] public readonly partial record struct Larges(int Of, long Sum);
         [Fact(Combine.Sum)] public readonly partial record struct Billions(int Of, long Sum);
         [Fact(Combine.Min)] public readonly partial record struct LeastWide(int Of, long Value);
+        [Fact(Combine.Min)] public readonly partial record struct LeastLarge(int Of, uint Value);
+        [Fact(Combine.Max)] public readonly partial record struct MostLarge(int Of, uint Value);
+        [Fact(Combine.Max)] public readonly partial record struct MostSmall(int Of, byte Value);
+        [Fact(Combine.Min)] public readonly partial record struct LeastShort(int Of, short Value);
+        [Fact(Combine.Sum)] public readonly partial record struct SumLarge(int Of, uint Value);
 
         /// <summary>What several rows at once can do.</summary>
         [Stage(Reads = [typeof(A)])]
@@ -530,13 +535,18 @@ public class GroupingTests
             [Rule] static Facts<Shorts> AddShorts(Table<A> xs) => from x in xs.Rows where x.Flag select new Shorts(0, x.Short);
             [Rule] static Facts<Larges> AddLarges(Table<A> xs) => from x in xs.Rows where x.Large > 2000000000u select new Larges(0, x.Large);
             [Rule] static Facts<Billions> AddBillions(Table<A> xs) => from x in xs.Rows where x.Kind < 50 select new Billions(0, 5000000000);
+            [Rule] static Facts<LeastLarge> SmallestLarge(Table<A> xs) => from x in xs.Rows where x.Flag select new LeastLarge(x.Kind, x.Large);
+            [Rule] static Facts<MostLarge> LargestLarge(Table<A> xs) => from x in xs.Rows where x.Flag select new MostLarge(5, x.Large);
+            [Rule] static Facts<MostSmall> LargestSmall(Table<A> xs) => from x in xs.Rows where x.Small != 255 select new MostSmall(5, x.Small);
+            [Rule] static Facts<LeastShort> SmallestShort(Table<A> xs) => from x in xs.Rows where x.Kind > 60 select new LeastShort(x.Kind & 3, x.Short);
+            [Rule] static Facts<SumLarge> AddLarge(Table<A> xs) => from x in xs.Rows where x.Kind > 60 select new SumLarge(x.Kind, x.Large);
             [Rule] static Facts<LeastWide> SmallestWide(Table<A> xs) => from x in xs.Rows where x.Kind < 50 select new LeastWide(0, x.Wide);
         }
 
         [Pipeline(Inputs = [typeof(A)], Stages = [typeof(Narrow)], Outputs = [typeof(All), typeof(Some), typeof(Wraps), typeof(Counted), typeof(Less), typeof(Bytes), typeof(Least), typeof(Most), typeof(Never)])]
         public static partial class P;
 
-        [Pipeline(Inputs = [typeof(A)], Stages = [typeof(Broad)], Outputs = [typeof(Shorts), typeof(Larges), typeof(Billions), typeof(LeastWide)])]
+        [Pipeline(Inputs = [typeof(A)], Stages = [typeof(Broad)], Outputs = [typeof(Shorts), typeof(Larges), typeof(Billions), typeof(LeastWide), typeof(LeastLarge), typeof(MostLarge), typeof(MostSmall), typeof(LeastShort), typeof(SumLarge)])]
         public static partial class Q;
 
         public static class Host
@@ -560,15 +570,19 @@ public class GroupingTests
                     + Sum(0, all.Where(x => x.Kind >= 50).Select(x => 1L)) + Sum(0, all.Where(x => x.Flag).Select(x => -5L)) + Sum(0, all.Where(x => !x.Flag).Select(x => (long)x.Small))
                     + Low(1, all.Where(x => x.Kind > 20).Select(x => (long)x.Value)) + High(1, all.Where(x => x.Kind > 20).Select(x => (long)x.Value)) + "|"
                     + Sum(0, all.Where(x => x.Flag).Select(x => (long)x.Short)) + Sum(0, all.Where(x => x.Large > 2000000000u).Select(x => (long)x.Large))
-                    + Sum(0, all.Where(x => x.Kind < 50).Select(x => 5000000000L)) + Low(0, all.Where(x => x.Kind < 50).Select(x => x.Wide));
+                    + Sum(0, all.Where(x => x.Kind < 50).Select(x => 5000000000L)) + Low(0, all.Where(x => x.Kind < 50).Select(x => x.Wide))
+                    + Each(all.Where(x => x.Flag), x => x.Kind, g => g.Min(x => x.Large)) + High(5, all.Where(x => x.Flag).Select(x => (long)x.Large)) + High(5, all.Where(x => x.Small != 255).Select(x => (long)x.Small))
+                    + Each(all.Where(x => x.Kind > 60), x => x.Kind & 3, g => g.Min(x => x.Short)) + Each(all.Where(x => x.Kind > 60), x => x.Kind, g => (uint)g.Sum(x => (long)x.Large));
 
-                static string Say<T>(IEnumerable<T> some, System.Func<T, (int, long)> of) => string.Join(",", some.Select(of).Select(f => $"{f.Item1} {f.Item2}")) + "|";
+                static string Each(IEnumerable<A> some, System.Func<A, int> key, System.Func<IEnumerable<A>, long> of) => string.Join(",", some.GroupBy(key).OrderBy(g => g.Key).Select(g => $"{g.Key} {of(g)}")) + "|";
+                static string Say<T>(IEnumerable<T> some, System.Func<T, (int, long)> of) => string.Join(",", some.Select(of).OrderBy(f => f.Item1).Select(f => $"{f.Item1} {f.Item2}")) + "|";
                 var (first, second) = (P.Run(input, device), Q.Run(other, device));
                 if (first.Status != RunStatus.Done || second.Status != RunStatus.Done) return (expected, $"{first.Status} {first.Problem} {second.Status} {second.Problem}");
                 var (o, q) = (first.Output!, second.Output!);
                 return (expected, Say(o.All, f => (f.Of, f.Sum)) + Say(o.Some, f => (f.Of, f.Sum)) + Say(o.Wraps, f => (f.Of, f.Sum)) + Say(o.Counted, f => (f.Of, f.Rows)) + Say(o.Less, f => (f.Of, f.Sum))
                     + Say(o.Bytes, f => (f.Of, f.Sum)) + Say(o.Least, f => (f.Of, f.Value)) + Say(o.Most, f => (f.Of, f.Value)) + Say(o.Never, f => (f.Of, f.Value))
-                    + Say(q.Shorts, f => (f.Of, f.Sum)) + Say(q.Larges, f => (f.Of, f.Sum)) + Say(q.Billions, f => (f.Of, f.Sum)) + Say(q.LeastWide, f => (f.Of, f.Value)));
+                    + Say(q.Shorts, f => (f.Of, f.Sum)) + Say(q.Larges, f => (f.Of, f.Sum)) + Say(q.Billions, f => (f.Of, f.Sum)) + Say(q.LeastWide, f => (f.Of, f.Value)) + Say(q.LeastLarge, f => (f.Of, f.Value)) + Say(q.MostLarge, f => (f.Of, f.Value))
+                    + Say(q.MostSmall, f => (f.Of, f.Value)) + Say(q.LeastShort, f => (f.Of, f.Value)) + Say(q.SumLarge, f => (f.Of, f.Value)));
             }
         }
         """;

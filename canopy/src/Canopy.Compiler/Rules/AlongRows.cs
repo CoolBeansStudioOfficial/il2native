@@ -15,24 +15,13 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That an expression is not made only of what a row itself has, and of what is quick to do with it.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsSlow(Ref<Node> Node);
 
-/// <summary>That a number of 64 bits, or one with a fraction, or a fact is in an expression, so that it is not for several rows at once.</summary>
-[Fact(Combine.Any)] public readonly partial record struct HasWide(Ref<Node> Node);
-
-/// <summary>That a type has a number of 64 bits, or one with a fraction.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsWideType(Ref<Typed> Type);
-
 /// <summary>The partitions in which some of what is done for a row of a solution is not quick.</summary>
 [Fact(Combine.Union)] public readonly partial record struct HasSlowPart(Ref<Node> Solved, Ref<Partition> In);
 
-/// <summary>The same for what has wide numbers.</summary>
-[Fact(Combine.Union)] public readonly partial record struct HasWidePart(Ref<Node> Solved, Ref<Partition> In);
-
-/// <summary>That all that is done for a row is quick, and only with small numbers that the row itself has, and that all results go after those of the row before it, or that every row has one. So it can be done for several rows at once.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsQuickAlong(Ref<Partition> In, Ref<Node> Solved);
-
 /// <summary>
-/// The same where numbers may be wide. Then a result is stored for each row, and the next one over it if it does not count, which leaves nothing for the processor to guess: of 10 million rows of
-/// which every second one counts, a branch took 32 ms on one core of a Ryzen 7 7800X3D.
+/// That all that is done for a row is quick, and only with numbers that the row itself has, and that all results go after those of the row before it, or that every row has one. Then a result is
+/// stored for each row, and the next one over it if it does not count, which leaves nothing for the processor to guess: of 10 million rows of which every second one counts, a branch took 32 ms on
+/// one core of a Ryzen 7 7800X3D. Where the numbers allow it, all is done for several rows at once.
 /// </summary>
 [Fact(Combine.Any)] public readonly partial record struct IsSmoothAlong(Ref<Partition> In, Ref<Node> Solved);
 
@@ -54,10 +43,6 @@ public static class AlongRows
 
     // Whether it is quick.
 
-    [Rule] static Facts<IsWideType> Wide(Table<TypeColumn> columns) => from column in columns where column.As == Stored.Wide select new IsWideType(column.Type);
-
-    [Rule] static Facts<IsWideType> Fractions(Table<Typed> types) => from type in types.Rows where type.Form == TypeForm.Primitive && type.Primitive == Primitive.F32 select new IsWideType(type);
-
     [Rule] static Facts<HasSlowPart> ByCarrying(Table<DividedRule> rules, Table<Inside> parts) =>
         from one in rules join part in parts.Rows on one.Rule.Root equals part.Of where part.Part.Kind is NodeKind.CarriedTotal or NodeKind.CarriedState && !part.Part.IsTabled select new HasSlowPart(part.Of, one.In);
 
@@ -72,22 +57,12 @@ public static class AlongRows
         from one in results from output in one.Result.Second join column in columns.Rows on output equals column.Of where column.Part.IsSlow select new HasSlowPart(one.Result.Owner.Root, one.In);
 
     [Rule]
-    static Facts<HasWidePart> WideByResult(Table<ResultAlong> results) =>
-        from one in results from condition in one.Result.First where condition.HasWide select new HasWidePart(one.Result.Owner.Root, one.In);
-
-    [Rule]
-    static Facts<HasWidePart> WideByColumn(Table<ResultAlong> results, Table<Inside> columns) =>
-        from one in results from output in one.Result.Second join column in columns.Rows on output equals column.Of where column.Part.HasWide select new HasWidePart(one.Result.Owner.Root, one.In);
-
-    [Rule]
     static Facts<IsSmoothAlong> Smooth(Table<DividedRule> rules) =>
         from one in rules
         where one.Rule.Root.Kind == NodeKind.Solved
         from rows in one.Rule.Root.First
         where rows.Kind == NodeKind.Scan && !one.Rule.Root.HasSlowPart.Contains(one.In)
         select new IsSmoothAlong(one.In, one.Rule.Root);
-
-    [Rule] static Facts<IsQuickAlong> Quick(Table<IsSmoothAlong> all) => from one in all where !one.Solved.HasWidePart.Contains(one.In) select new IsQuickAlong(one.In, one.Solved);
 }
 
 [Repeat(BoundedBy = "how deep expressions are")]
@@ -106,16 +81,6 @@ static class Slowing
             && (!(IsQuick(node.Kind) || node.Kind == NodeKind.FactOf) || (node.Kind is NodeKind.ColumnOf or NodeKind.FactOf && node.First != RowOf(node))
                 || (node.Kind == NodeKind.Local && node.DefinedAs is null && (Ref<Node>?)node != RowOf(node) && !node.IsTabled))
         select new IsSlow(node);
-
-    [Rule]
-    static Facts<HasWide> WideItself(Table<Node> nodes) =>
-        from node in nodes.Rows where node.Owner.Kind == OwnerKind.Solution && Ordering.IsExpression(node.Kind) from type in node.Type where type.IsWideType select new HasWide(node);
-
-    [Rule] static Facts<HasWide> OfFacts(Table<Node> nodes) => from node in nodes.Rows where node.Owner.Kind == OwnerKind.Solution && node.Kind == NodeKind.FactOf select new HasWide(node);
-
-    [Rule] static Facts<HasWide> WideByPart(Table<HasWide> all, Table<Inside> parts) => from one in all join part in parts.Rows on one.Node equals part.Part where Ordering.IsExpression(part.Of.Kind) select new HasWide(part.Of);
-
-    [Rule] static Facts<HasWide> WideByName(Table<HasWide> all, Table<DefinedAs> names) => from one in all join name in names on one.Node equals name.Value select new HasWide(name.Variable);
 
     [Rule] static Facts<IsSlow> ByPart(Table<IsSlow> all, Table<Inside> parts) => from one in all join part in parts.Rows on one.Node equals part.Part where Ordering.IsExpression(part.Of.Kind) select new IsSlow(part.Of);
 

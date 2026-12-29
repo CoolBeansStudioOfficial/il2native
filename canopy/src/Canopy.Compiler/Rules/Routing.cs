@@ -340,9 +340,13 @@ public static class Routing
         if (fact.Nesting != 0 || fact.Limit != 0) return 0;
         if (fact.Combine == Combining.Any) return fact.Columns.Count == fact.Keys ? 4 : 0;
         if (fact.Columns.Count != fact.Keys + 1 || fact.Columns.At(fact.Keys) is not { } value || value.Type.Form != TypeForm.Primitive) return 0;
-        if (fact.Combine == Combining.Sum) return value.Type.Primitive == Primitive.I64 || value.Type.Primitive == Primitive.U64 ? 1 : 0;
-        if (value.Type.Primitive != Primitive.I32 && value.Type.Primitive != Primitive.I64) return 0;
-        return fact.Combine == Combining.Min ? 2 : fact.Combine == Combining.Max ? 3 : 0;
+        var kind = value.Type.Primitive;
+        if (fact.Combine == Combining.Sum) return kind is Primitive.I32 or Primitive.U32 or Primitive.I64 or Primitive.U64 ? 1 : 0;
+        if (kind is Primitive.F32 or Primitive.F64 or Primitive.Bool) return 0;
+
+        // Shorter numbers are kept as ones of 32 bits, where none is negative that has no sign.
+        var isUnsigned = kind is Primitive.U32 or Primitive.U64;
+        return fact.Combine == Combining.Min ? isUnsigned ? 5 : 2 : fact.Combine == Combining.Max ? isUnsigned ? 6 : 3 : 0;
     }
 
     /// <summary>
@@ -548,6 +552,6 @@ public static class Routing
     Outputs = [
         typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(NamedAs), typeof(Keeps), typeof(NeededTotal), typeof(MadeFacts), typeof(SideRows), typeof(SearchedBy), typeof(SideStep), typeof(HeldFor),
         typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(FoldLast), typeof(FoldedInto), typeof(HasMaps), typeof(HasTooManyStates), typeof(DriveOf), typeof(Finishing), typeof(PlacePart), typeof(CountedPart), typeof(FlowStageOf), typeof(FlowKernelOf), typeof(FlowRecord), typeof(FlowColumnAt), typeof(FlowPartAt), typeof(FlowSourceAt), typeof(FlowTurn), typeof(FlowDiffers), typeof(FlowCounted), typeof(FlowHeldWord), typeof(FlowShape), typeof(FlowTasks),
-        typeof(MadeTable), typeof(SpreadRepeat), typeof(UnitedRepeat), typeof(HandedTo), typeof(UsesBucketsOf), typeof(IsQuickAlong), typeof(IsSmoothAlong), typeof(IsTabled), typeof(IsReadAfter), typeof(TabledBy), typeof(ClassedBy), typeof(WaitsOn),
+        typeof(MadeTable), typeof(SpreadRepeat), typeof(UnitedRepeat), typeof(HandedTo), typeof(UsesBucketsOf), typeof(IsSmoothAlong), typeof(IsTabled), typeof(IsReadAfter), typeof(TabledBy), typeof(ClassedBy), typeof(WaitsOn),
         typeof(PieceWidth), typeof(PieceAt), typeof(StatesIn), typeof(Reckoning), typeof(Binding), typeof(Happens), typeof(Supposed), typeof(Walks), typeof(Closure), typeof(SpreadPart), typeof(SpreadUse), typeof(SpreadNumbered), typeof(SpreadVariant), typeof(SharedPairs), typeof(MadeAs), typeof(FoldPass), typeof(BegunAt), typeof(IsInItsFlow), typeof(BackEnd)])]
 public static partial class RuleDividing;
