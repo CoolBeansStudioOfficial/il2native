@@ -489,6 +489,103 @@ public class GroupingTests
         }
     }
 
+    const string Plain = """
+        using System.Linq;
+        using System.Collections.Generic;
+
+        [Table] public readonly partial record struct A(int Value, int Kind, byte Small, short Short, bool Flag, uint Large, long Wide);
+        [Fact(Combine.Sum)] public readonly partial record struct All(int Of, long Sum);
+        [Fact(Combine.Sum)] public readonly partial record struct Some(int Of, long Sum);
+        [Fact(Combine.Sum)] public readonly partial record struct Wraps(int Of, int Sum);
+        [Fact(Combine.Sum)] public readonly partial record struct Counted(int Of, long Rows);
+        [Fact(Combine.Sum)] public readonly partial record struct Less(int Of, long Sum);
+        [Fact(Combine.Sum)] public readonly partial record struct Bytes(int Of, long Sum);
+        [Fact(Combine.Min)] public readonly partial record struct Least(int Of, int Value);
+        [Fact(Combine.Max)] public readonly partial record struct Most(int Of, int Value);
+        [Fact(Combine.Max)] public readonly partial record struct Never(int Of, int Value);
+        [Fact(Combine.Sum)] public readonly partial record struct Shorts(int Of, long Sum);
+        [Fact(Combine.Sum)] public readonly partial record struct Larges(int Of, long Sum);
+        [Fact(Combine.Sum)] public readonly partial record struct Billions(int Of, long Sum);
+        [Fact(Combine.Min)] public readonly partial record struct LeastWide(int Of, long Value);
+
+        /// <summary>What several rows at once can do.</summary>
+        [Stage(Reads = [typeof(A)])]
+        public static class Narrow
+        {
+            [Rule] static Facts<All> AddAll(Table<A> xs) => from x in xs.Rows select new All(0, x.Value);
+            [Rule] static Facts<Some> AddSome(Table<A> xs) => from x in xs.Rows where x.Kind < 50 && x.Flag select new Some(7, x.Value);
+            [Rule] static Facts<Wraps> AddNarrow(Table<A> xs) => from x in xs.Rows where x.Kind != 3 select new Wraps(-2, x.Value);
+            [Rule] static Facts<Counted> Count(Table<A> xs) => from x in xs.Rows where x.Kind >= 50 select new Counted(0, 1);
+            [Rule] static Facts<Less> Take(Table<A> xs) => from x in xs.Rows where x.Flag select new Less(0, -5);
+            [Rule] static Facts<Bytes> AddBytes(Table<A> xs) => from x in xs.Rows where !x.Flag select new Bytes(0, x.Small);
+            [Rule] static Facts<Least> Smallest(Table<A> xs) => from x in xs.Rows where x.Kind > 20 select new Least(1, x.Value);
+            [Rule] static Facts<Most> Largest(Table<A> xs) => from x in xs.Rows where x.Kind > 20 select new Most(1, x.Value);
+            [Rule] static Facts<Never> None(Table<A> xs) => from x in xs.Rows where x.Kind > 100 select new Never(1, x.Value);
+        }
+
+        /// <summary>What takes numbers that do not fit there.</summary>
+        [Stage(Reads = [typeof(A)])]
+        public static class Broad
+        {
+            [Rule] static Facts<Shorts> AddShorts(Table<A> xs) => from x in xs.Rows where x.Flag select new Shorts(0, x.Short);
+            [Rule] static Facts<Larges> AddLarges(Table<A> xs) => from x in xs.Rows where x.Large > 2000000000u select new Larges(0, x.Large);
+            [Rule] static Facts<Billions> AddBillions(Table<A> xs) => from x in xs.Rows where x.Kind < 50 select new Billions(0, 5000000000);
+            [Rule] static Facts<LeastWide> SmallestWide(Table<A> xs) => from x in xs.Rows where x.Kind < 50 select new LeastWide(0, x.Wide);
+        }
+
+        [Pipeline(Inputs = [typeof(A)], Stages = [typeof(Narrow)], Outputs = [typeof(All), typeof(Some), typeof(Wraps), typeof(Counted), typeof(Less), typeof(Bytes), typeof(Least), typeof(Most), typeof(Never)])]
+        public static partial class P;
+
+        [Pipeline(Inputs = [typeof(A)], Stages = [typeof(Broad)], Outputs = [typeof(Shorts), typeof(Larges), typeof(Billions), typeof(LeastWide)])]
+        public static partial class Q;
+
+        public static class Host
+        {
+            public static (string, string) Of(int rows, Device device)
+            {
+                var (random, input, other, all) = (new System.Random(rows), new P.Input(), new Q.Input(), new List<A>());
+                for (var i = 0; i < rows; i++)
+                {
+                    var value = random.Next(8) switch { 0 => int.MinValue, 1 => int.MaxValue, _ => random.Next(int.MinValue, int.MaxValue) };
+                    all.Add(new(value, random.Next(100), (byte)random.Next(256), (short)random.Next(-32768, 32768), random.Next(2) == 0, (uint)random.NextInt64(1L << 32), random.NextInt64(long.MinValue, long.MaxValue)));
+                    input.A.Add(all[i]);
+                    other.A.Add(all[i]);
+                }
+
+                static string Sum(int key, IEnumerable<long> some) => some.Any() ? $"{key} {some.Sum()}|" : "|";
+                static string Wrap(int key, IEnumerable<long> some) => some.Any() ? $"{key} {unchecked((int)some.Sum())}|" : "|";
+                static string Low(int key, IEnumerable<long> some) => some.Any() ? $"{key} {some.Min()}|" : "|";
+                static string High(int key, IEnumerable<long> some) => some.Any() ? $"{key} {some.Max()}|" : "|";
+                var expected = Sum(0, all.Select(x => (long)x.Value)) + Sum(7, all.Where(x => x.Kind < 50 && x.Flag).Select(x => (long)x.Value)) + Wrap(-2, all.Where(x => x.Kind != 3).Select(x => (long)x.Value))
+                    + Sum(0, all.Where(x => x.Kind >= 50).Select(x => 1L)) + Sum(0, all.Where(x => x.Flag).Select(x => -5L)) + Sum(0, all.Where(x => !x.Flag).Select(x => (long)x.Small))
+                    + Low(1, all.Where(x => x.Kind > 20).Select(x => (long)x.Value)) + High(1, all.Where(x => x.Kind > 20).Select(x => (long)x.Value)) + "|"
+                    + Sum(0, all.Where(x => x.Flag).Select(x => (long)x.Short)) + Sum(0, all.Where(x => x.Large > 2000000000u).Select(x => (long)x.Large))
+                    + Sum(0, all.Where(x => x.Kind < 50).Select(x => 5000000000L)) + Low(0, all.Where(x => x.Kind < 50).Select(x => x.Wide));
+
+                static string Say<T>(IEnumerable<T> some, System.Func<T, (int, long)> of) => string.Join(",", some.Select(of).Select(f => $"{f.Item1} {f.Item2}")) + "|";
+                var (first, second) = (P.Run(input, device), Q.Run(other, device));
+                if (first.Status != RunStatus.Done || second.Status != RunStatus.Done) return (expected, $"{first.Status} {first.Problem} {second.Status} {second.Problem}");
+                var (o, q) = (first.Output!, second.Output!);
+                return (expected, Say(o.All, f => (f.Of, f.Sum)) + Say(o.Some, f => (f.Of, f.Sum)) + Say(o.Wraps, f => (f.Of, f.Sum)) + Say(o.Counted, f => (f.Of, f.Rows)) + Say(o.Less, f => (f.Of, f.Sum))
+                    + Say(o.Bytes, f => (f.Of, f.Sum)) + Say(o.Least, f => (f.Of, f.Value)) + Say(o.Most, f => (f.Of, f.Value)) + Say(o.Never, f => (f.Of, f.Value))
+                    + Say(q.Shorts, f => (f.Of, f.Sum)) + Say(q.Larges, f => (f.Of, f.Sum)) + Say(q.Billions, f => (f.Of, f.Sum)) + Say(q.LeastWide, f => (f.Of, f.Value)));
+            }
+        }
+        """;
+
+    /// <summary>All rows of a table become one, for several rows at once where their numbers allow it. Rows are left over behind the last vector, and numbers are the least and the largest there are.</summary>
+    [Theory]
+    [InlineData(0), InlineData(1), InlineData(7), InlineData(8), InlineData(9), InlineData(31), InlineData(1_000), InlineData(100_003)]
+    public void Totals_of_a_table_are_those_of_plain_loops(int rows)
+    {
+        var host = Build.Load(Plain).GetType("Host")!;
+        foreach (var device in (Device[])[Device.Scalar, .. Devices.Parallel, new Canopy.Cpu.CpuDevice(new(5, 64))])
+        {
+            var (expected, given) = ((string, string))host.GetMethod("Of")!.Invoke(null, [rows, device])!;
+            Assert.True(expected == given, $"{device.Name}: {given}, expected {expected}");
+        }
+    }
+
     /// <summary>The same with keys of two columns, where two keys each have the same number in the first.</summary>
     static readonly string TotalsOfPairs = Totals
         .Replace("struct A(int Key, ", "struct A(int Key, int Part, ").Replace("struct B(int Key, ", "struct B(int Key, int Part, ")
