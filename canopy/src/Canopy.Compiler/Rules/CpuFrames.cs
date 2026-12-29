@@ -58,7 +58,7 @@ static class CpuFrames
                         var block = i;
                         var stop = global::System.Math.Min(block + 64, to);
                         §for ahead§
-                        if (x§#starts§.IsFar(§starts§.Numbers, §members§))
+                        if (c.IsFar(§starts§.Numbers, §members§))
                         {
                             for (i = block; i < stop; i++)
                             {
@@ -170,17 +170,54 @@ static class CpuFrames
 
     /// <summary>
     /// Makes any number of rows from each, one after another. Where the first lookup has keys of one word, a method of its own goes over the rows, which the runtime compiles for each way
-    /// in which such keys are found. So nothing asks for each row which way it is, and what finds the rows is in registers: with the loops for all ways in one method .NET had too
-    /// few of them, and moved some fifteen numbers to memory and back for each row.
+    /// in which such keys are found. So nothing asks for each row which way it is, and what finds the rows is in registers, and so is what is added up: the more loops there are in one
+    /// method, the more of that .NET moves to memory and back for each row. So asking ahead is in no method that looks. What a call prepares costs more than 64 rows are worth.
     /// </summary>
     const string Stream = Kernel + """
+                    §if finds§
                     §for direct§
-                    if (x§#starts§.IsTable) Direct(x§#starts§.AsTable(), c, from, to, o);
-                    else if (x§#starts§.IsHashed) Direct(x§#starts§.AsLists(§starts§.Numbers, §members§), c, from, to, o);
-                    else Direct(x§#starts§.AsNumbers(§starts§.Numbers, §members§), c, from, to, o);
-
+                    var isFar = c.IsFar(§starts§.Numbers, §members§);
                     §end§
-                    §unless finds§
+                    for (int block = from, stop; block < to; block = stop)
+                    {
+                        stop = isFar ? global::System.Math.Min(block + §if prepares§1024§else§64§end§, to) : to;
+                        §for ahead§
+                        for (var i = block; isFar && i < stop; i++)
+                        {
+                            §lines§
+                        }
+
+                        §end§
+                        §for direct§
+                        if (x§#starts§.IsTable) Each(x§#starts§.AsTable(), c, block, stop, o);
+                        else if (x§#starts§.IsHashed) Each(x§#starts§.AsLists(§starts§.Numbers, §members§), c, block, stop, o);
+                        else Each(x§#starts§.AsNumbers(§starts§.Numbers, §members§), c, block, stop, o);
+                        §end§
+                    }
+
+                    static void Each<TKeys>(TKeys keys, global::Canopy.Cpu.CpuColumns c, int from, int to, global::Canopy.Cpu.CpuRows o) where TKeys : struct, global::Canopy.Cpu.IKeys, allows ref struct
+                    {
+                        §names§
+                        §if prepares§
+                        §before body§
+                        §end§
+                        §for write§
+                        var o§write§ = o.§stored column§(§write§);
+                        §end§
+                        var made = o.Count;
+                        §for direct§
+                        for (var i = from; i < to; i++)
+                        {
+                            §lines§
+                        }
+
+                        §end§
+                        o.Count = made;
+                        §if prepares§
+                        §after body§
+                        §end§
+                    }
+                    §else§
                     §if prepares§
                     §before body§
                     §end§
@@ -203,7 +240,7 @@ static class CpuFrames
                         var block = i;
                         var stop = global::System.Math.Min(block + 64, to);
                         §for ahead§
-                        if (x§#starts§.IsFar(§starts§.Numbers, §members§))
+                        if (c.IsFar(§starts§.Numbers, §members§))
                         {
                             for (i = block; i < stop; i++)
                             {
@@ -228,45 +265,6 @@ static class CpuFrames
                     §if prepares§
                     §after body§
                     §end§
-                    §end§
-                    §for direct§
-                    static void Direct<TKeys>(TKeys d§#starts§, global::Canopy.Cpu.CpuColumns c, int from, int to, global::Canopy.Cpu.CpuRows o) where TKeys : struct, global::Canopy.Cpu.IKeys, allows ref struct
-                    {
-                        §names§
-                        §if prepares§
-                        §before body§
-                        §end§
-                        §for write§
-                        var o§write§ = o.§stored column§(§write§);
-                        §end§
-                        var isFar = x§#starts§.IsFar(§starts§.Numbers, §members§);
-                        var made = o.Count;
-                        var i = from;
-                        while (i < to)
-                        {
-                            var block = i;
-                            var stop = isFar ? global::System.Math.Min(block + 64, to) : to;
-                            §for ahead§
-                            if (isFar)
-                            {
-                                for (i = block; i < stop; i++)
-                                {
-                                    §lines§
-                                }
-                            }
-
-                            §end§
-                            for (i = block; i < stop; i++)
-                            {
-                                §lines§
-                            }
-                        }
-
-                        o.Count = made;
-                        §if prepares§
-                        §after body§
-                        §end§
-                    }
                     §end§
         """ + End;
 

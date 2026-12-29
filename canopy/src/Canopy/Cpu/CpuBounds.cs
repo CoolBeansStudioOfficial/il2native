@@ -72,6 +72,9 @@ sealed record CpuBounds
     /// <summary>For how many more facts a growing table makes room at least.</summary>
     public int GrownRows { get; init; } = 1 << 10;
 
+    /// <summary>Up to how many bytes that a kernel looks in none are asked for ahead: what the last cache holds.</summary>
+    public int NearBytes { get; init; } = (int)Math.Min(Sorting.LastCache, int.MaxValue);
+
     /// <summary>Up to how many slots none is asked for ahead.</summary>
     public int NearSlots { get; init; } = 1 << 18;
 
@@ -117,7 +120,7 @@ sealed record CpuBounds
             CloseShare = One(1 << 14, 1), SweptLinks = One(8, 0), SplitLinks = One(1 << 17, 1), ClaimChunkBits = bits, ClaimBatch = Math.Clamp(One(512, 16), 16, 1 << bits),
             ClaimFan = One(16, 1), GrownRows = One(1 << 10, 1), NearSlots = One(1 << 18, 0), LookTwiceRows = One(1 << 16, 1), BestFew = One(128, 1),
             PreferredFew = One(1024, 1), BestTogetherFacts = One(1024, 1), PushShare = One(256, 1), PushTurn = One(1 << 14, 1), ImproveShare = One(64, 1),
-            TogetherChunk = One(64, 1), CompositionFew = One(16, 0),
+            TogetherChunk = One(64, 1), CompositionFew = One(16, 0), NearBytes = One(Usual.NearBytes, 0),
         };
     }
 }

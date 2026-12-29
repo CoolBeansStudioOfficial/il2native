@@ -53,15 +53,13 @@ static class CpuCode
     /// </summary>
     static Write Direct(Ref<Filled> place, Ref<Instruction> line, int depth) =>
         place.Of is not { } body || body.FirstDoing is not { } first ? Code(line, depth)
-        : line == first ? Let(line, depth) + Keys(first) + Write.Text(".Place(")
-        : line == body.FoundLoop ? Texts.Indent(depth) + Write.Text("for (var ") + Of(line, 0) + Write.Text(" = ") + Keys(first) + Write.Text(".First(") + Name(first) + Write.Text(", ") + Of(line, 1) + Write.Text("); ")
-            + Keys(first) + Write.Text(".IsBefore(") + Of(line, 0) + Write.Text(", ") + Of(line, 2) + Write.Text("); ") + Of(line, 0) + Write.Text(" = ") + Keys(first) + Write.Text(".After(") + Of(line, 0) + Write.Text("))\n")
-        : line.Do == Act.Load && line.B == 0 && line.A == first.A ? Let(line, depth) + Keys(first) + Write.Text(".Start(") + Of(line, 0) + Write.Text(");\n")
-        : line.Do == Act.HasKey && line.A == first.A ? Let(line, depth) + Keys(first) + Write.Text(".Has(") + Of(line, 0)
-        : line.Do == Act.RowOf && line.A == first.A ? Let(line, depth) + Keys(first) + Write.Text(".Row(") + Of(line, 0) + Write.Text(");\n")
+        : line == first ? Let(line, depth) + Write.Text("keys.Place(")
+        : line == body.FoundLoop ? Texts.Indent(depth) + Write.Text("for (var ") + Of(line, 0) + Write.Text(" = ") + Write.Text("keys.First(") + Name(first) + Write.Text(", ") + Of(line, 1) + Write.Text("); ")
+            + Write.Text("keys.IsBefore(") + Of(line, 0) + Write.Text(", ") + Of(line, 2) + Write.Text("); ") + Of(line, 0) + Write.Text(" = ") + Write.Text("keys.After(") + Of(line, 0) + Write.Text("))\n")
+        : line.Do == Act.Load && line.B == 0 && line.A == first.A ? Let(line, depth) + Write.Text("keys.Start(") + Of(line, 0) + Write.Text(");\n")
+        : line.Do == Act.HasKey && line.A == first.A ? Let(line, depth) + Write.Text("keys.Has(") + Of(line, 0)
+        : line.Do == Act.RowOf && line.A == first.A ? Let(line, depth) + Write.Text("keys.Row(") + Of(line, 0) + Write.Text(");\n")
         : Code(line, depth);
-
-    static Write Keys(Ref<Instruction> lookup) => Write.Text("d") + Number(lookup.A);
 
     static Write Code(Ref<Instruction> line, int depth) =>
         IsStatement(line.Do) ? Texts.Indent(depth) + Statement(line, Target.Cpu) + Write.Text("\n")

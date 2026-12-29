@@ -933,6 +933,15 @@ public sealed class CpuColumns
     /// <summary>How many rows each <see cref="Parallel.Chain"/> has, by its heads.</summary>
     internal Dictionary<int, int> Chained { get; } = [];
 
+    /// <summary>From how many bytes on what a kernel looks in is asked for ahead.</summary>
+    internal int NearBytes { get; init; } = CpuBounds.Usual.NearBytes;
+
+    /// <summary>
+    /// Whether what looks read is more than the last cache holds. Only then is asking ahead for it worth the keys being computed twice: on a
+    /// Ryzen 7 7800X3D, 10 M looks among 10 M keys took a fifth less so, and among 1 M keys no less.
+    /// </summary>
+    public bool IsFar(int[] starts, int[] members) => sizeof(int) * ((long)starts.Length + members.Length) > NearBytes;
+
     /// <summary>Adds a word to the hash of a key.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static uint Hash(uint hash, int word) => (hash ^ (uint)word) * 0x9E3779B1u;
@@ -1046,7 +1055,7 @@ public sealed class CpuColumns
     /// <summary>The same columns but for some, which are its own.</summary>
     internal CpuColumns With(params ReadOnlySpan<(int Column, Array Array)> own)
     {
-        var other = new CpuColumns(columns.Length, counts);
+        var other = new CpuColumns(columns.Length, counts) { NearBytes = NearBytes };
         columns.CopyTo(other.columns, 0);
         foreach (var (column, array) in own) other.columns[column] = array;
         return other;
@@ -1491,12 +1500,6 @@ public readonly struct KeyIndex
         foreach (var word in words) hash = CpuColumns.Hash(hash, word);
         return PlaceOf(hash);
     }
-
-    /// <summary>
-    /// Whether what looks read is more than the last cache holds. Only then is asking ahead for it worth the keys being computed twice: on a
-    /// Ryzen 7 7800X3D, 10 M looks among 10 M keys took a fifth less so, and among 1 M keys no less.
-    /// </summary>
-    public bool IsFar(int[] starts, int[] members) => sizeof(int) * ((long)starts.Length + members.Length) > Sorting.LastCache;
 
     /// <summary>
     /// Asks the cache for what a look for a key reads first: its slot of a table, or where the rows of its place begin. A kernel asks this for

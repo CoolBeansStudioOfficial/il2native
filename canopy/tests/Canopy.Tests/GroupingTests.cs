@@ -393,7 +393,9 @@ public class GroupingTests
     public void A_join_that_becomes_one_row_is_that_of_plain_loops(int rows, int others, int times)
     {
         var host = Build.Load(Totals).GetType("Host")!;
-        foreach (var device in (Device[])[Device.Scalar, .. Devices.Parallel])
+        // What is looked in is asked for ahead where the last cache does not hold it, and here always.
+        var far = Canopy.Cpu.CpuBounds.Usual with { NearBytes = 0 };
+        foreach (var device in (Device[])[Device.Scalar, .. Devices.Parallel, new CpuDevice(new(1, int.MaxValue) { Bounds = far }), new CpuDevice(new(5, 64) { Bounds = far })])
         {
             var (expected, given) = ((string, string))host.GetMethod("Of")!.Invoke(null, [rows, others, times, device])!;
             Assert.True(expected == given, $"{device.Name}: {given}, expected {expected}");

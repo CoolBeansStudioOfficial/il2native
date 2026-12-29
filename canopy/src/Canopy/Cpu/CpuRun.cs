@@ -36,7 +36,7 @@ partial class CpuRun
     {
         (this.program, schedule, this.workers, this.options, this.arrays) = (program, program.CpuSchedule, workers, options, arrays);
         counts = new int[schedule.Counts];
-        columns = new(schedule.Columns.Length, counts);
+        columns = new(schedule.Columns.Length, counts) { NearBytes = workers.Bounds.NearBytes };
         counts[Schedule.One] = 1;
         liveness = options.Capture ? new(schedule, true, schedule.Commands) : schedule.Ends;
         ticks = new long[schedule.Rules.Count];
