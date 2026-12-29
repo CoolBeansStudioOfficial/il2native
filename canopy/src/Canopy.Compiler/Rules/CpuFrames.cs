@@ -168,8 +168,19 @@ static class CpuFrames
                     }
         """ + End;
 
-    /// <summary>Makes any number of rows from each, one after another.</summary>
+    /// <summary>
+    /// Makes any number of rows from each, one after another. Where the first lookup is in a table, which only a run knows, a method of its own goes over the rows: with the loops for both in one
+    /// method .NET has too few registers, and a loop over a table moved some fifteen numbers to memory and back for each row.
+    /// </summary>
     const string Stream = Kernel + """
+                    §for direct§
+                    if (x§#starts§.IsTable)
+                    {
+                        Direct(c, from, to, o);
+                        return;
+                    }
+
+                    §end§
                     §if prepares§
                     §before body§
                     §end§
@@ -201,18 +212,6 @@ static class CpuFrames
                         }
 
                         §end§
-                        §for direct§
-                        if (x§#starts§.IsTable)
-                        {
-                            for (i = block; i < stop; i++)
-                            {
-                                §lines§
-                            }
-
-                            continue;
-                        }
-
-                        §end§
                         for (i = block; i < stop; i++)
                         {
                             §lines body§
@@ -228,6 +227,47 @@ static class CpuFrames
                     o.Count = made;
                     §if prepares§
                     §after body§
+                    §end§
+                    §if asks§
+
+                    static void Direct(global::Canopy.Cpu.CpuColumns c, int from, int to, global::Canopy.Cpu.CpuRows o)
+                    {
+                        §names§
+                        §if prepares§
+                        §before body§
+                        §end§
+                        §for write§
+                        var o§write§ = o.§stored column§(§write§);
+                        §end§
+                        var made = o.Count;
+                        var i = from;
+                        while (i < to)
+                        {
+                            var block = i;
+                            var stop = global::System.Math.Min(block + 64, to);
+                            §for ahead§
+                            if (x§#starts§.IsFar(§starts§.Numbers, §members§))
+                            {
+                                for (i = block; i < stop; i++)
+                                {
+                                    §lines§
+                                }
+                            }
+
+                            §end§
+                            §for direct§
+                            for (i = block; i < stop; i++)
+                            {
+                                §lines§
+                            }
+                            §end§
+                        }
+
+                        o.Count = made;
+                        §if prepares§
+                        §after body§
+                        §end§
+                    }
                     §end§
         """ + End;
 

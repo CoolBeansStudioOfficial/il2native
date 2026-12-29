@@ -1280,17 +1280,18 @@ public readonly struct KeyIndex
             if ((int)entry == word) return (int)(entry >> 32) * 2;
         }
         else if (own.ExtractMostSignificantBits() != 0) return -1;
-        return FindOn(word, place);
+        return FindOn(slots!, (uint)places, word, place);
     }
 
-    /// <summary>The same where another key has the same byte, or the group is full.</summary>
+    /// <summary>The same where another key has the same byte, or the group is full. It gets what it needs by value: an index whose address is taken stays in memory in each kernel's loop.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    int FindOn(int word, ulong place)
+    static int FindOn(int[] slots, uint groups, int word, ulong place)
     {
-        ref var first = ref Unsafe.As<int, long>(ref MemoryMarshal.GetArrayDataReference(slots!));
-        for (var group = (nint)(place >> 32); ; group = group + 1 == (nint)(uint)places ? 0 : group + 1)
+        ref var first = ref Unsafe.As<int, long>(ref MemoryMarshal.GetArrayDataReference(slots));
+        ref var bytes = ref Unsafe.As<long, byte>(ref Unsafe.Add(ref first, (nint)groups * GroupSlots));
+        for (var group = (nint)(place >> 32); ; group = group + 1 == (nint)groups ? 0 : group + 1)
         {
-            var own = Vector128.LoadUnsafe(ref Bytes, (nuint)(group * GroupSlots));
+            var own = Vector128.LoadUnsafe(ref bytes, (nuint)(group * GroupSlots));
             for (var alike = Vector128.Equals(own, Vector128.Create(ByteOf(place))).ExtractMostSignificantBits(); alike != 0; alike &= alike - 1)
             {
                 var entry = Unsafe.Add(ref first, group * GroupSlots + BitOperations.TrailingZeroCount(alike));
