@@ -741,8 +741,8 @@ partial class CpuRun
         var (kernel, kinds) = (program.Cpu[produce.Kernel], Kinds(produce.Writes));
         if (parts.Length > 1 && rows >= 8L * workers.Bounds.TurnRows && produce.Folds == 0 && !produce.IsSet)
         {
-            // Blocks are as large as parts are otherwise: a kernel looks at its first rows to see how to go on, and what so many rows make still stays in the last cache.
-            var size = Math.Max(workers.Bounds.TurnRows, rows / parts.Length + 1);
+            // A kernel looks at some rows to see how to go on, so blocks have more of them than where rows are only kept.
+            var size = Math.Max(1, 4 * workers.Bounds.TurnRows / Math.Max(1, longest));
             MakeInTurn(kernel, rows, size, [kinds], [0], most: rows, (from, to, mine) => Run(kernel, from, to, mine[0]), (_, count, made) =>
             {
                 counts[produce.Made] = count;
