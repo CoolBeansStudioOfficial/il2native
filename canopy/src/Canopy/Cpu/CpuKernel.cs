@@ -1147,13 +1147,111 @@ public readonly struct KeyStarts(int[] starts, int[]? slots)
     }
 }
 
+/// <summary>One way in which the rows with a key of one word are found. A loop over rows that look for keys is compiled for each way.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public interface IKeys
+{
+    /// <summary>The place of a key. The rows with it are among those that begin there and end where those of the next place begin.</summary>
+    int Place(int word);
+
+    int Start(int place);
+
+    /// <summary>The first to look at for a place, whose rows begin at start.</summary>
+    int First(int place, int start);
+
+    /// <summary>Whether there is still one to look at.</summary>
+    bool IsBefore(int at, int end);
+
+    int After(int at);
+
+    /// <summary>Whether the one there has the key, and which row that is.</summary>
+    bool Has(int at, int word);
+
+    int Row(int at);
+}
+
+/// <summary>Keys that are found by their hash: where the rows of each place begin, and then key and row of each.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public readonly ref struct KeyLists : IKeys
+{
+    readonly ref int starts;
+    readonly ref int members;
+    readonly uint places;
+
+    internal KeyLists(int[] starts, int[] members, uint places)
+    {
+        this.starts = ref MemoryMarshal.GetArrayDataReference(starts);
+        this.members = ref MemoryMarshal.GetArrayDataReference(members);
+        this.places = places;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Place(int word) => (int)((ulong)CpuColumns.Hash(0, word) * places >> 32);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Start(int place) => Unsafe.Add(ref starts, (nint)(uint)place);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int First(int place, int start) => start;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsBefore(int at, int end) => at < end;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int After(int at) => at + 1;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Has(int at, int word) => Unsafe.Add(ref members, 2 * (nint)(uint)at) == word;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Row(int at) => Unsafe.Add(ref members, 2 * (nint)(uint)at + 1);
+}
+
+/// <summary>Keys that each have a place of their own, by their number.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public readonly ref struct KeyNumbers : IKeys
+{
+    readonly ref int starts;
+    readonly ref int members;
+    readonly uint least, places;
+
+    internal KeyNumbers(int[] starts, int[] members, uint least, uint places)
+    {
+        this.starts = ref MemoryMarshal.GetArrayDataReference(starts);
+        this.members = ref MemoryMarshal.GetArrayDataReference(members);
+        (this.least, this.places) = (least, places);
+    }
+
+    /// <summary>One that no row has gets the place after all, which has no rows.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Place(int word) => (int)Math.Min((uint)word - least, places);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Start(int place) => Unsafe.Add(ref starts, (nint)(uint)place);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int First(int place, int start) => start;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsBefore(int at, int end) => at < end;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int After(int at) => at + 1;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Has(int at, int word) => true;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Row(int at) => Unsafe.Add(ref members, (nint)(uint)at);
+}
+
 /// <summary>
 /// The one table that keys of one word are in when no two rows share one: groups of 16 slots with a byte for each, as Abseil's and Folly's tables have them. A loop has
 /// it in a local, and so its two addresses in registers. The same loop that read them from arrays, tested each time whether there is a table and went over the rows found as a range
 /// took 67 ms for 10 M rows among 100,000 keys on one core of a Ryzen 7 7800X3D, and 38 so, each written by hand.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public readonly ref struct KeyTable
+public readonly ref struct KeyTable : IKeys
 {
     readonly ref long first;
     readonly ref byte bytes;
@@ -1165,6 +1263,25 @@ public readonly ref struct KeyTable
         this.bytes = ref bytes;
         this.groups = groups;
     }
+
+    /// <summary>The rows of a place begin at half of it, rounded up, so that none are there or one, which has the key and is the row. A loop takes that one without a range.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Start(int place) => (place + 1) >> 1;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int First(int place, int start) => place >> 1;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsBefore(int at, int end) => at >= 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int After(int at) => -1;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Has(int at, int word) => true;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Row(int at) => at;
 
     /// <summary>
     /// Twice the row of a key, or -1. What nearly every look needs is one look at a group, and at the first slot whose byte is the key's. That is short enough to be a part
@@ -1325,6 +1442,14 @@ public readonly struct KeyIndex
     /// <summary>The bits that come after those which say the group.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static byte ByteOf(ulong place) => (byte)((uint)place >> 25);
+
+    /// <summary>Whether keys are found by their hash in lists.</summary>
+    public bool IsHashed => slots is null && shift > 0;
+
+    /// <summary>What finds keys of one word that have no table.</summary>
+    public KeyLists AsLists(int[] starts, int[] members) => new(starts, members, (uint)places);
+
+    public KeyNumbers AsNumbers(int[] starts, int[] members) => new(starts, members, least, (uint)places);
 
     /// <summary>The table by itself, for a loop that has it in registers.</summary>
     public KeyTable AsTable() => new(ref Unsafe.As<int, long>(ref MemoryMarshal.GetArrayDataReference(slots!)), ref Bytes, (uint)places);

@@ -48,17 +48,20 @@ static class CpuCode
         : Code(line, depth);
 
     /// <summary>
-    /// A line of a body where the first lookup is in a table: the rows of a place begin at half of it, rounded up, so that none are there or
-    /// one, which has the key and is the row. So neither starts nor rows are read, and the loop over the rows found takes one or none.
+    /// A line of a body whose first lookup has keys of one word. What finds their rows is a local, which knows how: where the rows of a place begin, which of them has the
+    /// key, and which row that is.
     /// </summary>
     static Write Direct(Ref<Filled> place, Ref<Instruction> line, int depth) =>
         place.Of is not { } body || body.FirstDoing is not { } first ? Code(line, depth)
-        : line == first ? Let(line, depth) + Write.Text("d") + Number(line.A) + Write.Text(".Place(")
-        : line == body.FoundLoop ? Texts.Indent(depth) + Write.Text("for (var ") + Of(line, 0) + Write.Text(" = ") + Name(first) + Write.Text(" >> 1; ") + Of(line, 0) + Write.Text(" >= 0; ") + Of(line, 0) + Write.Text(" = -1)\n")
-        : line.Do == Act.Load && line.B == 0 && line.A == first.A ? Let(line, depth) + Write.Text("(") + Of(line, 0) + Write.Text(" + 1) >> 1;\n")
-        : line.Do == Act.HasKey && line.A == first.A ? Let(line, depth) + Write.Text("true || x") + Number(line.A) + Write.Text(".Has(") + Column(line.B) + Write.Text(", ") + Of(line, 0)
-        : line.Do == Act.RowOf && line.A == first.A ? Let(line, depth) + Of(line, 0) + Write.Text(";\n")
+        : line == first ? Let(line, depth) + Keys(first) + Write.Text(".Place(")
+        : line == body.FoundLoop ? Texts.Indent(depth) + Write.Text("for (var ") + Of(line, 0) + Write.Text(" = ") + Keys(first) + Write.Text(".First(") + Name(first) + Write.Text(", ") + Of(line, 1) + Write.Text("); ")
+            + Keys(first) + Write.Text(".IsBefore(") + Of(line, 0) + Write.Text(", ") + Of(line, 2) + Write.Text("); ") + Of(line, 0) + Write.Text(" = ") + Keys(first) + Write.Text(".After(") + Of(line, 0) + Write.Text("))\n")
+        : line.Do == Act.Load && line.B == 0 && line.A == first.A ? Let(line, depth) + Keys(first) + Write.Text(".Start(") + Of(line, 0) + Write.Text(");\n")
+        : line.Do == Act.HasKey && line.A == first.A ? Let(line, depth) + Keys(first) + Write.Text(".Has(") + Of(line, 0)
+        : line.Do == Act.RowOf && line.A == first.A ? Let(line, depth) + Keys(first) + Write.Text(".Row(") + Of(line, 0) + Write.Text(");\n")
         : Code(line, depth);
+
+    static Write Keys(Ref<Instruction> lookup) => Write.Text("d") + Number(lookup.A);
 
     static Write Code(Ref<Instruction> line, int depth) =>
         IsStatement(line.Do) ? Texts.Indent(depth) + Statement(line, Target.Cpu) + Write.Text("\n")

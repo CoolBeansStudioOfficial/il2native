@@ -169,18 +169,18 @@ static class CpuFrames
         """ + End;
 
     /// <summary>
-    /// Makes any number of rows from each, one after another. Where the first lookup is in a table, which only a run knows, a method of its own goes over the rows: with the loops for both in one
-    /// method .NET has too few registers, and a loop over a table moved some fifteen numbers to memory and back for each row.
+    /// Makes any number of rows from each, one after another. Where the first lookup has keys of one word, a method of its own goes over the rows, which the runtime compiles for each way
+    /// in which such keys are found. So nothing asks for each row which way it is, and what finds the rows is in registers: with the loops for all ways in one method .NET had too
+    /// few of them, and moved some fifteen numbers to memory and back for each row.
     /// </summary>
     const string Stream = Kernel + """
                     §for direct§
-                    if (x§#starts§.IsTable)
-                    {
-                        Direct(c, from, to, o);
-                        return;
-                    }
+                    if (x§#starts§.IsTable) Direct(x§#starts§.AsTable(), c, from, to, o);
+                    else if (x§#starts§.IsHashed) Direct(x§#starts§.AsLists(§starts§.Numbers, §members§), c, from, to, o);
+                    else Direct(x§#starts§.AsNumbers(§starts§.Numbers, §members§), c, from, to, o);
 
                     §end§
+                    §unless finds§
                     §if prepares§
                     §before body§
                     §end§
@@ -228,9 +228,9 @@ static class CpuFrames
                     §if prepares§
                     §after body§
                     §end§
+                    §end§
                     §for direct§
-
-                    static void Direct(global::Canopy.Cpu.CpuColumns c, int from, int to, global::Canopy.Cpu.CpuRows o)
+                    static void Direct<TKeys>(TKeys d§#starts§, global::Canopy.Cpu.CpuColumns c, int from, int to, global::Canopy.Cpu.CpuRows o) where TKeys : struct, global::Canopy.Cpu.IKeys, allows ref struct
                     {
                         §names§
                         §if prepares§
@@ -239,7 +239,6 @@ static class CpuFrames
                         §for write§
                         var o§write§ = o.§stored column§(§write§);
                         §end§
-                        var d§#starts§ = x§#starts§.AsTable();
                         var isFar = x§#starts§.IsFar(§starts§.Numbers, §members§);
                         var made = o.Count;
                         var i = from;
