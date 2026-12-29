@@ -655,8 +655,8 @@ public class GroupingTests
                 var (first, second) = (P.Run(input, device), Q.Run(other, device));
                 if (first.Status != RunStatus.Done || second.Status != RunStatus.Done) return (expected, $"{first.Status} {first.Problem} {second.Status} {second.Problem}");
                 var (o, q) = (first.Output!, second.Output!);
-                return (expected, Say(o.Few.Select(f => (f.Row.Index, f.Value)).OrderBy(f => f.Item1)) + Say(o.Many.Select(f => (f.Row.Index, f.Value)).OrderBy(f => f.Item1)) + Say(o.Every.Select(f => (f.Row.Index, f.Value)))
-                    + Say(o.Alone.Select(f => (f.Row.Index, 0))) + Say(q.Every.Select(f => (f.Row.Index, f.Value))) + Say(q.Total.Select(f => (f.Of, f.Sum)).OrderBy(f => f.Item1)));
+                return (expected, Say(o.Few.Select(f => (f.Row.GetHashCode(), f.Value)).OrderBy(f => f.Item1)) + Say(o.Many.Select(f => (f.Row.GetHashCode(), f.Value)).OrderBy(f => f.Item1)) + Say(o.Every.Select(f => (f.Row.GetHashCode(), f.Value)))
+                    + Say(o.Alone.Select(f => (f.Row.GetHashCode(), 0))) + Say(q.Every.Select(f => (f.Row.GetHashCode(), f.Value))) + Say(q.Total.Select(f => (f.Of, f.Sum)).OrderBy(f => f.Item1)));
             }
         }
         """;

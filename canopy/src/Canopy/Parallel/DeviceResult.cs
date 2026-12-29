@@ -7,7 +7,17 @@ namespace Canopy.Parallel;
 /// <summary>The columns of a finished table.</summary>
 /// <param name="Rows">How many rows it has. A column may be longer.</param>
 /// <param name="Columns">Null for one that only says of each row which it is.</param>
-sealed record FinishedColumns(int Rows, Array?[] Columns);
+sealed record FinishedColumns(int Rows, Array?[] Columns)
+{
+    /// <summary>A column as an array that is as long as there are rows, whatever it is kept as.</summary>
+    public Array this[int column] => Columns[column] switch
+    {
+        null => Enumerable.Range(0, Rows).ToArray(),
+        int[] narrow when narrow.Length > Rows => narrow[..Rows],
+        long[] wide when wide.Length > Rows => wide[..Rows],
+        { } whole => whole,
+    };
+}
 
 /// <summary>What a parallel back end gives back.</summary>
 sealed record DeviceResult(RunStatus Status, string? Problem, long Memory, IReadOnlyList<RuleCost> Costs)
