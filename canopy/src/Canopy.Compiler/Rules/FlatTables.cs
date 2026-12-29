@@ -110,6 +110,9 @@ sealed class FlatTables(
 
     public Ref<Name> NameOf(string text) => nameOf[text];
 
+    /// <summary>Whether anything here has a name.</summary>
+    public bool HasName(string text) => nameOf.ContainsKey(text);
+
     /// <summary>A name that is only known after <see cref="Fill"/>.</summary>
     public Ref<Name> Later(string text) => nameOf.TryGetValue(text, out var known) ? known : nameOf[text] = names.Add(new(Bytes(text)));
 

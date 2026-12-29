@@ -295,6 +295,7 @@ sealed class PlanDivision
 
         var dividedRepeats = new Dictionary<(int Partition, int Step), int>();
         input.Digits.Add(new(0, slots));
+        input.InPlace.AddRange([.. plans.SelectMany(p => UsesOf(p.Plan, Target.Cpu).InPlace).Distinct().Where(tables.HasName).Order(StringComparer.Ordinal).Select(name => new InPlace(tables.NameOf(name)))]);
 
         // A tree is solved once for all solutions of a plan that use it.
         var climbed = new List<(int Plan, int Step, Ref<Node> Part, Ref<Node> Tree)>();

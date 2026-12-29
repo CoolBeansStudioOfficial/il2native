@@ -12,6 +12,11 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Place">Its place among them.</param>
 [Fact(Combine.Any)] public readonly partial record struct AlongStep(Ref<Node> Solved, int Place, Ref<Node> Node);
 
+/// <summary>The name of a row function that the processor's kernels compute in place, as <see cref="Dissolving"/> says.</summary>
+[Table] public readonly partial record struct InPlace(Ref<Name> Function);
+
+[Fact(Combine.Any)] public readonly partial record struct IsInPlace(Ref<Name> Function);
+
 /// <summary>That an expression is not made only of what a row itself has, and of what is quick to do with it.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsSlow(Ref<Node> Node);
 
@@ -27,7 +32,7 @@ namespace Canopy.Compiler.Rules;
 
 /// <summary>Finds what is done along the rows of a solution, and whether all of it is quick.</summary>
 [Stage(
-    Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Partition), typeof(DividedRule), typeof(ResultAlong), typeof(TypeColumn), typeof(IsTabled), typeof(byte)],
+    Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(InPlace), typeof(Partition), typeof(DividedRule), typeof(ResultAlong), typeof(TypeColumn), typeof(IsTabled), typeof(byte)],
     Rules = [typeof(Slowing)])]
 public static class AlongRows
 {
@@ -42,6 +47,8 @@ public static class AlongRows
         select new AlongStep(part.Of, (part.Part.Kind == NodeKind.Result ? 1 << 20 : 0) + part.Place, part.Part);
 
     // Whether it is quick.
+
+    [Rule] static Facts<IsInPlace> InPlaces(Table<InPlace> all) => from one in all.Rows select new IsInPlace(one.Function);
 
     [Rule] static Facts<HasSlowPart> ByCarrying(Table<DividedRule> rules, Table<Inside> parts) =>
         from one in rules join part in parts.Rows on one.Rule.Root equals part.Of where part.Part.Kind is NodeKind.CarriedTotal or NodeKind.CarriedState && !part.Part.IsTabled select new HasSlowPart(part.Of, one.In);
@@ -78,7 +85,7 @@ static class Slowing
     static Facts<IsSlow> Itself(Table<Node> nodes) =>
         from node in nodes.Rows
         where node.Owner.Kind == OwnerKind.Solution && Ordering.IsExpression(node.Kind)
-            && (!(IsQuick(node.Kind) || node.Kind == NodeKind.FactOf) || (node.Kind is NodeKind.ColumnOf or NodeKind.FactOf && node.First != RowOf(node))
+            && (!(IsQuick(node.Kind) || node.Kind == NodeKind.FactOf || (node.Kind == NodeKind.Call && node.Name is { } function && function.IsInPlace)) || (node.Kind is NodeKind.ColumnOf or NodeKind.FactOf && node.First != RowOf(node))
                 || (node.Kind == NodeKind.Local && node.DefinedAs is null && (Ref<Node>?)node != RowOf(node) && !node.IsTabled))
         select new IsSlow(node);
 
