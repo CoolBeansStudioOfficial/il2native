@@ -1,28 +1,50 @@
+using System.Buffers;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 
 namespace Canopy.Cpu;
 
 /// <summary>
-/// Adds to the sums of many places. A core collects what it has for a few of them, because several cores that add to one
-/// place all the time would spend their time waiting for each other.
+/// Adds to the sums of many places. Several cores that add to one place all the time would spend their time waiting for each other. So where
+/// there are fewer places than a core has rows, it has sums of its own, which are added to those of all in the end. Otherwise it collects what it has for a few places.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public readonly struct Sums(long[] totals, bool isShared)
+public readonly struct Sums
 {
     const int Places = 64;
 
-    readonly (int Row, long Amount)[] held = isShared ? new (int, long)[Places] : [];
+    /// <summary>With more places than these, sums of its own would not stay near a core. Then it is also seldom that two cores add to one at once.</summary>
+    const int MostOwn = 1 << 16;
+
+    readonly long[] totals;
+
+    /// <summary>What is added to without asking others: the sums of all where no other core adds, or those of this core.</summary>
+    readonly long[]? own;
+
+    readonly (int Row, long Amount)[] held;
+
+    /// <param name="rows">How many rows this core adds.</param>
+    public Sums(long[] totals, bool isShared, int rows)
+    {
+        (this.totals, held) = (totals, []);
+        if (!isShared) own = totals;
+        else if (totals.Length <= Math.Min(rows, MostOwn))
+        {
+            own = ArrayPool<long>.Shared.Rent(totals.Length);
+            Array.Clear(own, 0, totals.Length);
+        }
+        else held = new (int, long)[Places];
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Add(int row, long amount)
     {
-        if (!isShared)
-        {
-            totals[row] = unchecked(totals[row] + amount);
-            return;
-        }
+        if (own is { } mine) mine[row] = unchecked(mine[row] + amount);
+        else Hold(row, amount);
+    }
 
+    void Hold(int row, long amount)
+    {
         ref var place = ref held[row & (Places - 1)];
         if (place.Row != row)
         {
@@ -35,6 +57,15 @@ public readonly struct Sums(long[] totals, bool isShared)
 
     public void Finish()
     {
+        if (own is not null && own != totals)
+        {
+            for (var row = 0; row < totals.Length; row++)
+                if (own[row] != 0)
+                    Interlocked.Add(ref totals[row], own[row]);
+            ArrayPool<long>.Shared.Return(own);
+            return;
+        }
+
         foreach (var (row, amount) in held)
             if (amount != 0)
                 Interlocked.Add(ref totals[row], amount);

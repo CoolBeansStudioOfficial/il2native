@@ -29,7 +29,7 @@ static class CpuCode
             : Asked(place, line, place.Spot.Depth + line.Depth),
         Filling.Before => line.Do == Act.NewArray ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new int[") + Number(line.A) + Write.Text("];\n")
             : line.Do == Act.MeetNew ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new global::Canopy.Cpu.Meeting(") + Number(line.A) + Write.Text(");\n")
-            : line.Do == Act.AddTo ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new global::Canopy.Cpu.Sums(") + Column(line.A) + Write.Text(", o.IsShared);\n")
+            : line.Do == Act.AddTo ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new global::Canopy.Cpu.Sums(") + Column(line.A) + Write.Text(", o.IsShared, to - from);\n")
             : line.Do == Act.PutTogether && line.B >= 2 ? Begun(line, place.Spot.Depth)
             : line.Do == Act.PutTogether && line.B == 0 ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + (line.A == 1 ? Write.Text(" = 0L;") : line.A == 2 ? Write.Text(" = long.MaxValue;") : Write.Text(" = long.MinValue;"))
                 + Write.Text("\n") + Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text("_made = 0L;\n")
