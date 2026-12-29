@@ -15,6 +15,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That a variable counts the rounds of a loop, so that it is a constant in each.</summary>
 [Fact(Combine.Any)] public readonly partial record struct CountsRounds(Ref<Node> Variable);
 
+/// <summary>That a struct has a field that several rows at a time cannot have.</summary>
+[Fact(Combine.Any)] public readonly partial record struct HasWideField(Ref<Typed> Struct);
+
 /// <summary>That a row function does something that only one row at a time can, or too much.</summary>
 [Fact(Combine.Any)] public readonly partial record struct StaysCalled(Ref<Owner> Function);
 
@@ -28,21 +31,25 @@ public static class Dissolving
     /// How much a function may do. Eight rows at a time do both sides of each choice, and a row alone only one. Up to about this much that is less than what a wrong guess at a
     /// branch costs.
     /// </summary>
-    const int MostNodes = 64, MostWays = 6;
+    const int MostNodes = 64, MostWays = 6, MostFields = 8;
 
     /// <summary>The same for a function whose loops go round for every row, whatever it is. Each round is written out, so it is the code that must not grow too much.</summary>
     const int MostRounds = 64, MostInRounds = 2400;
 
     static bool Fits(Ref<Typed> type) => type.Form is TypeForm.Ref || (type.Form is TypeForm.Primitive or TypeForm.Named && type.Fields.Count == 0 && Placing.FitsVector(type.Primitive));
 
-    static bool HasForm(Ref<Typed> type) => type.Form == TypeForm.Optional ? type.Of is { } of && Fits(of) : Fits(type);
+    static bool HasForm(Ref<Typed> type) =>
+        type.Form == TypeForm.Optional ? type.Of is { } of && Fits(of) : type.Form == TypeForm.Named && type.Fields.Count > 0 ? type.Fields.Count <= MostFields && !type.HasWideField : Fits(type);
+
+    // A struct in a struct counts as wide.
+    [Rule] static Facts<HasWideField> Fields(Table<Typed> types) => from type in types.Rows from field in type.Fields.Rows where !Fits(field.Type) select new HasWideField(type);
 
     /// <summary>Whether several rows at a time can do what a part of a function does, whatever its parts are.</summary>
     static bool HasForm(Ref<Node> node) => node.Kind switch
     {
         NodeKind.Unary => (UnaryKind)node.Operator is UnaryKind.Not or UnaryKind.Negate or UnaryKind.Complement,
         NodeKind.Binary => Placing.HasVector((BinaryKind)node.Operator) && (!Placing.IsShift((BinaryKind)node.Operator) || (node.Second is { } far && (far.Kind == NodeKind.Const || far.CountsRounds))),
-        NodeKind.Const or NodeKind.Local or NodeKind.Convert or NodeKind.Choose or NodeKind.Call or NodeKind.None or NodeKind.Some or NodeKind.HasValue or NodeKind.ValueOf
+        NodeKind.Const or NodeKind.Local or NodeKind.Convert or NodeKind.Choose or NodeKind.Call or NodeKind.None or NodeKind.Some or NodeKind.HasValue or NodeKind.ValueOf or NodeKind.Make or NodeKind.FieldOf
             or NodeKind.Assign or NodeKind.If or NodeKind.Loop or NodeKind.Return or NodeKind.Function => true,
         _ => false,
     };
