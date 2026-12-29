@@ -33,7 +33,7 @@ sealed partial class Divider
                 });
             Keep(
                 made, result.Goes, into.IsAppended ? Of(into.Rows) : -1, RowNumber,
-                into.IsAppended ? Columns(part => into.IsTaken ? Fold.Taken(n, i, part) : Fold.Column(n, folded.HasMaps, i, part)) : [], result.IsFinal);
+                into.IsAppended ? Columns(part => into.IsTaken ? Fold.Taken(n, i, part) : into.IsNumbered && part == 0 ? Fold.Numbers(n, i) : Fold.Column(n, folded.HasMaps, i, part)) : [], result.IsFinal);
         }
     }
 

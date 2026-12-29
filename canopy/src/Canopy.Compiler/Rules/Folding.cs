@@ -73,7 +73,8 @@ public static class StateCounting
 /// <param name="IsTaken">Whether only those that are there were taken from the rows.</param>
 /// <param name="Flags">Which rows have one, if <paramref name="IsFlagged"/>.</param>
 /// <param name="Skipped">How many columns of the fact are not stored, since the row says them.</param>
-[Fact(Combine.Any)] public readonly partial record struct FoldedInto(Ref<Folding> Of, int Number, bool IsAppended, Label Rows, bool IsTaken, bool IsFlagged, Label Flags, int Skipped);
+/// <param name="IsNumbered">Whether the first column has a command of its own, as it only says which row it is.</param>
+[Fact(Combine.Any)] public readonly partial record struct FoldedInto(Ref<Folding> Of, int Number, bool IsAppended, Label Rows, bool IsTaken, bool IsFlagged, Label Flags, int Skipped, bool IsNumbered);
 
 /// <summary>That something is carried, if only how many rows have a result.</summary>
 [Fact(Combine.Any)] public readonly partial record struct HasMaps(Ref<Folding> Folding);
@@ -86,6 +87,9 @@ public static class StateCounting
 /// <param name="Pieces">For bytes: in how many pieces each row writes them.</param>
 [Fact(Combine.Any)] public readonly partial record struct FoldedResult(
     Ref<Folding> Of, int Number, Ref<Node> Result, Landing Goes, bool IsEvery, bool IsCounted, bool HasFlags, bool IsFinal, int Pieces, Ref<Declared>? Input);
+
+/// <summary>That a result that every row has says with its first column which row it is. No kernel writes that, and mostly nobody reads it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct SaysRow(Ref<FoldedResult> Result);
 
 [Fact(Combine.Sum)] public readonly partial record struct CountedIn(Ref<Folding> Folding, long Number);
 
@@ -187,6 +191,9 @@ static class Fold
     public static Label Counted(int solution, int result) => Made(Parameter.FoldResults, solution, All, Labels.InRecord(result, 1, 0));
 
     public static Label Kept(int solution, int result) => Made(Parameter.KeepKept, solution, After + 2 * result, 0);
+
+    /// <summary>The first column of a result that every row has, which says which row it is.</summary>
+    public static Label Numbers(int solution, int result) => Made(Parameter.ScatterResult, solution, After + 2 * result, 0);
 
     public static Label Index(int solution, int result) => Made(Parameter.KeepIndex, solution, After + 2 * result, 0);
 
@@ -298,7 +305,17 @@ public static class FoldDividing
         where one.Goes != Landing.Bytes
         select new FoldedInto(
             one.Of, one.Number, one.Goes == Landing.Next, RowsInto(one), one.HasFlags, !one.IsEvery && one.HasFlags, Fold.Flags(one.Of.Solved.Number, one.Of.HasMaps, one.Number),
-            one.Goes == Landing.OwnPlace ? 1 : 0);
+            one.Goes == Landing.OwnPlace ? 1 : 0, one.SaysRow);
+
+    [Rule]
+    static Facts<SaysRow> Rows(Table<FoldedResult> results, Table<Inside> columns) =>
+        from one in results.Rows
+        where one.Goes == Landing.Next && one.IsEvery && !one.Of.HasMaps && one.Result.Second is { } output && output.Declared is { } fact && fact.Columns.Count > 1
+        join column in columns.Rows on new { Of = one.Result.Second, Place = 0 } equals new { Of = (Ref<Node>?)column.Of, column.Place }
+        where one.Of.Solved.RowOfAll == column.Part
+        select new SaysRow(one);
+
+    [Rule] static Facts<FoldCommand> Numbered(Table<SaysRow> all) => from one in all select new FoldCommand(one.Result.Of, Fold.After + 2 * one.Result.Number, CommandKind.Scatter, one.Result);
 
     [Rule] static Facts<CountedIn> CountsIn(Table<FoldedResult> results) => from one in results where one.IsCounted select new CountedIn(one.Of, 1);
 
@@ -400,6 +417,10 @@ public static class FoldDividing
                 1 => Hand.Count(Over(one)), 2 => Hand.NewCount(), 3 => Hand.NewColumn(Stored.Narrow), _ => Hand.Nothing(),
             },
             CommandKind.Take => number switch { 0 => Hand.Column(one.For is { } result ? Fold.Index(n, result.Number) : new Label(Parameter.KeepIndex, kept, 0)), 1 => Hand.Count(Over(one)), _ => Hand.Nothing() },
+            CommandKind.Scatter when one.For is not null => number switch
+            {
+                0 or 1 => Hand.Column(Labels.RowNumber()), 2 or 3 => Hand.Count(RowsOf(one.Of)), 4 => Hand.NewColumn(Stored.Narrow), 5 => Hand.Said(Giving.Null), 6 => Hand.Flag(true), _ => Hand.Nothing(),
+            },
             CommandKind.Scatter => number switch
             {
                 0 => Hand.Column(new Label(Parameter.TakeTo, Times.Of(n, Fold.Firsts), 1)), 1 => Hand.Column(Labels.RowNumber()), 2 => Hand.Count(Over(one)), 3 => Hand.Count(RowsOf(one.Of)),
@@ -471,7 +492,7 @@ public static class FoldDividing
         from output in one.Result.Second
         from fact in output.Declared
         join column in columns.Rows on fact equals column.Table
-        where one.Goes == Landing.Next || column.Column > 0
+        where (one.Goes == Landing.Next && !one.SaysRow) || column.Column > 0
         select new StoredOf(one, 2, Labels.PartOf(column.Column, column.Leaf), column.As);
 
     [Rule] static Facts<StoredOf> PieceColumns(Table<FoldedResult> results) => from one in results.Rows where one.Goes == Landing.Bytes from slot in one.Of.In.Slots.Part(1, 4).Rows select new StoredOf(one, 2, slot.Number, Stored.Narrow);
