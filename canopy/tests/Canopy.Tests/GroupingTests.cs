@@ -600,6 +600,86 @@ public class GroupingTests
         }
     }
 
+    const string Keeps = """
+        using System.Linq;
+        using System.Collections.Generic;
+
+        [Table] public readonly partial record struct A(int Value, int Kind);
+        [Fact(Combine.Only)] public readonly partial record struct Few(Ref<A> Row, int Value);
+        [Fact(Combine.Only)] public readonly partial record struct Many(Ref<A> Row, long Value);
+        [Fact(Combine.Only)] public readonly partial record struct Every(Ref<A> Row, int Value);
+        [Fact(Combine.Any)] public readonly partial record struct Alone(Ref<A> Row);
+        [Fact(Combine.Sum)] public readonly partial record struct Total(int Of, long Sum);
+
+        [Stage(Reads = [typeof(A)])]
+        public static class Rules
+        {
+            [Rule] static Facts<Few> Keep(Table<A> xs) => from x in xs.Rows where x.Kind < 10 select new Few(x, x.Value);
+            [Rule] static Facts<Many> KeepOthers(Table<A> xs) => from x in xs.Rows where x.Kind >= 10 select new Many(x, 5000000000L * x.Kind);
+            [Rule] static Facts<Every> Make(Table<A> xs) => from x in xs.Rows select new Every(x, x.Value + 3 * x.Kind);
+            [Rule] static Facts<Alone> Have(Table<A> xs) => from x in xs.Rows select new Alone(x);
+        }
+
+        [Stage(Reads = [typeof(A), typeof(Every), typeof(Few)])]
+        public static class Uses
+        {
+            [Rule] static Facts<Total> Add(Table<Every> all) => from one in all select new Total(one.Row.Kind & 3, one.Value);
+            [Rule] static Facts<Total> AddFew(Table<Few> all) => from one in all select new Total(9, one.Row.Value);
+        }
+
+        [Pipeline(Inputs = [typeof(A)], Stages = [typeof(Rules)], Outputs = [typeof(Few), typeof(Many), typeof(Every), typeof(Alone)])]
+        public static partial class P;
+
+        [Pipeline(Inputs = [typeof(A)], Stages = [typeof(Rules), typeof(Uses)], Outputs = [typeof(Every), typeof(Total)])]
+        public static partial class Q;
+
+        public static class Host
+        {
+            /// <param name="kinds">With few kinds, few rows have a large one.</param>
+            public static (string, string) Of(int rows, int kinds, Device device)
+            {
+                var (random, input, other, all) = (new System.Random(rows), new P.Input(), new Q.Input(), new List<A>());
+                for (var i = 0; i < rows; i++)
+                {
+                    all.Add(new(random.Next(-1000, 1000), random.Next(kinds)));
+                    input.A.Add(all[i]);
+                    other.A.Add(all[i]);
+                }
+
+                static string Say<T>(IEnumerable<(int Row, T Value)> some) => string.Join(",", some.Select(f => $"{f.Row} {f.Value}")) + "|";
+                var every = Say(all.Select((x, i) => (i, x.Value + 3 * x.Kind)));
+                var sums = all.GroupBy(x => x.Kind & 3).Select(g => (g.Key, g.Sum(x => (long)x.Value + 3 * x.Kind))).ToList();
+                if (all.Any(x => x.Kind < 10)) sums.Add((9, all.Where(x => x.Kind < 10).Sum(x => (long)x.Value)));
+                var expected = Say(all.Select((x, i) => (i, x)).Where(f => f.x.Kind < 10).Select(f => (f.i, f.x.Value))) + Say(all.Select((x, i) => (i, x)).Where(f => f.x.Kind >= 10).Select(f => (f.i, 5000000000L * f.x.Kind)))
+                    + every + Say(all.Select((x, i) => (i, 0))) + every + Say(sums.OrderBy(f => f.Item1));
+                var (first, second) = (P.Run(input, device), Q.Run(other, device));
+                if (first.Status != RunStatus.Done || second.Status != RunStatus.Done) return (expected, $"{first.Status} {first.Problem} {second.Status} {second.Problem}");
+                var (o, q) = (first.Output!, second.Output!);
+                return (expected, Say(o.Few.Select(f => (f.Row.Index, f.Value)).OrderBy(f => f.Item1)) + Say(o.Many.Select(f => (f.Row.Index, f.Value)).OrderBy(f => f.Item1)) + Say(o.Every.Select(f => (f.Row.Index, f.Value)))
+                    + Say(o.Alone.Select(f => (f.Row.Index, 0))) + Say(q.Every.Select(f => (f.Row.Index, f.Value))) + Say(q.Total.Select(f => (f.Of, f.Sum)).OrderBy(f => f.Item1)));
+            }
+        }
+        """;
+
+    /// <summary>
+    /// Rows that are kept go where they belong block by block, and a column that only says which row it is is made only if something reads it. One device runs three times: the second time far more rows
+    /// have one of the facts than it has learned to make room for, and the third time far fewer.
+    /// </summary>
+    [Theory]
+    [InlineData(0), InlineData(1), InlineData(130), InlineData(5_000), InlineData(70_000)]
+    public void Rows_that_are_kept_are_those_of_plain_loops(int rows)
+    {
+        var host = Build.Load(Keeps).GetType("Host")!;
+        var blocks = Canopy.Cpu.CpuBounds.Usual with { TurnRows = 16 };
+        foreach (var device in (Device[])[Device.Scalar, .. Devices.Parallel, new Canopy.Cpu.CpuDevice(new(1, int.MaxValue)), new Canopy.Cpu.CpuDevice(new(5, 64) { Bounds = blocks })])
+            foreach (var kinds in (int[])[11, 1_000, 11])
+            {
+                var (expected, given) = ((string, string))host.GetMethod("Of")!.Invoke(null, [rows, kinds, device])!;
+                var differs = expected.Zip(given).TakeWhile(c => c.First == c.Second).Count();
+                Assert.True(expected == given, $"{device.Name}, {kinds} kinds, from {differs} on: {given[Math.Max(0, Math.Min(differs - 40, given.Length))..Math.Min(given.Length, differs + 80)]}, expected {expected[Math.Max(0, differs - 40)..Math.Min(expected.Length, differs + 80)]}");
+            }
+    }
+
     /// <summary>The same with keys of two columns, where two keys each have the same number in the first.</summary>
     static readonly string TotalsOfPairs = Totals
         .Replace("struct A(int Key, ", "struct A(int Key, int Part, ").Replace("struct B(int Key, ", "struct B(int Key, int Part, ")
