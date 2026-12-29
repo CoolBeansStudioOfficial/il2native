@@ -320,6 +320,12 @@ public enum Happening
 
     /// <summary>The row is left out if the fact that the node emits is in its growing table.</summary>
     RequireUnknown,
+
+    /// <summary>
+    /// What the node, an output, emits is put together with that of all rows before it, if the first mark holds. The number is four times how, and 1,024 times which of the kernel's results
+    /// gets the row in the end.
+    /// </summary>
+    PutTogether,
 }
 
 /// <summary>How many of the members of an unknown set are enough for a step, which is gone over in a rule that gives only so many.</summary>

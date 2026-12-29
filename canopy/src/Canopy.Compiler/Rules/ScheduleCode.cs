@@ -343,8 +343,8 @@ public static class ScheduleCode
             : Write.Text("],\n") + Texts.Indent(piece.In.Depth + 1) + Write.Text("};\n\n") + Texts.Indent(piece.In.Depth + 1) + Write.Text("static void Tables(global::Canopy.Parallel.FinishedTables tables)") + Texts.Begin(piece.In.Depth + 1),
 
         // A rule may compare a value with itself, which only NaN makes false. And it may not need all of what a condition decides.
-        _ => Texts.End(piece.In.Depth + 1) + Write.Text("\n") + Texts.Indent(piece.In.Depth + 1) + Write.Text("#pragma warning disable CS0162, CS1718, CS0219\n") + Write.Bytes(piece.In.Methods) + Write.Text("\n")
-            + Texts.Indent(piece.In.Depth + 1) + Write.Text("#pragma warning restore CS0162, CS1718, CS0219\n") + Texts.End(piece.In.Depth),
+        _ => Texts.End(piece.In.Depth + 1) + Write.Text("\n") + Texts.Indent(piece.In.Depth + 1) + Write.Text("#pragma warning disable CS0162, CS0429, CS1718, CS0219\n") + Write.Bytes(piece.In.Methods) + Write.Text("\n")
+            + Texts.Indent(piece.In.Depth + 1) + Write.Text("#pragma warning restore CS0162, CS0429, CS1718, CS0219\n") + Texts.End(piece.In.Depth),
     };
 }
 

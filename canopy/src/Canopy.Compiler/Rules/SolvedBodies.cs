@@ -436,7 +436,7 @@ public static class ClassTelling
 /// <summary>What the kernels do for a row, step by step.</summary>
 [Stage(Reads = [
     typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(RowPart), typeof(AlongBody), typeof(FoldBody),
-    typeof(FoldCommand), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(CountedBefore), typeof(GoingAlong), typeof(ResultAlong), typeof(AlongStep), typeof(QuickIn),
+    typeof(FoldCommand), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(CountedBefore), typeof(GoingAlong), typeof(ResultAlong), typeof(AlongStep), typeof(QuickIn), typeof(KeyVaries), typeof(HasWidePart),
     typeof(StatesOnward), typeof(OnwardBefore), typeof(TotalsBefore), typeof(TotalsOf), typeof(RowOfAll), typeof(IsTabled), typeof(IsReadAfter)])]
 public static class ResultTelling
 {
@@ -502,6 +502,14 @@ public static class ResultTelling
 
     // Results on the CPU.
 
+    /// <summary>
+    /// How all rows of a result are put together, as <see cref="Parallel.Produce"/> numbers it, or zero. The rule says their key, so they become one row, which is kept at hand and not
+    /// written down for each. Where numbers are small, several rows at once are written and put together sooner.
+    /// </summary>
+    static int TogetherOf(Ref<AlongBody> one, Ref<ResultAlong> result, bool isQuick) =>
+        isQuick && result.Folds is 1 or 2 or 3 && result.Goes == Landing.Next && one.Of.Solved.HasWidePart.Contains(one.Of.In)
+        && result.Result.Second is { } output && !output.KeyVaries && output.Declared is { } fact && Routing.HasShortKey(fact) ? result.Folds : 0;
+
     [Rule]
     static Facts<ToldResult> OnCpu(Table<AlongBody> all, Table<AlongStep> steps, Table<ResultAlong> results) =>
         from one in all.Rows
@@ -510,7 +518,7 @@ public static class ResultTelling
         join step in steps.Rows on result.Result equals step.Node
         let isQuick = one.Of.Solved.QuickIn.Contains(one.Of.In)
         select new ToldResult(
-            one.Of.In, one.Body, 1, PartOf(step), result.Item, result.Result, result.Goes, !isQuick, false, isQuick, new Label(Parameter.AlongResults, one.Of.At.At, Labels.InRecord(result.Item, 2, 0)), SolvedMarks.Nowhere(), -1);
+            one.Of.In, one.Body, 1, PartOf(step), result.Item, result.Result, result.Goes, !isQuick, false, isQuick, new Label(Parameter.AlongResults, one.Of.At.At, Labels.InRecord(result.Item, 2, 0)), SolvedMarks.Nowhere(), -1, TogetherOf(one, result, isQuick));
 
     // On cards. What goes to places has a kernel of its own. Others are stored for every row, or where a total says.
 
@@ -524,14 +532,14 @@ public static class ResultTelling
         select new ToldResult(
             one.Of.Of.In, one.Body, hasMaps ? 2 : 0, 2 * SolvedMarks.Steps + result.Number, result.Number, result.Result, result.Goes, result.IsCounted, result.HasFlags, false,
             Fold.Column(result.Of.Solved.Number, hasMaps, result.Number, 0), Fold.Flags(result.Of.Solved.Number, hasMaps, result.Number),
-            result.IsCounted ? 1 + (int)result.Of.Solved.TotalsOf + (int)result.CountedBefore : -1);
+            result.IsCounted ? 1 + (int)result.Of.Solved.TotalsOf + (int)result.CountedBefore : -1, 0);
 
     [Rule]
     static Facts<ToldResult> ToPlaces(Table<FoldBody> all) =>
         from one in all.Rows
         from result in one.Of.For
         where one.Of.Do == CommandKind.Update
-        select new ToldResult(one.Of.Of.In, one.Body, 0, 2 * SolvedMarks.Steps, result.Number, result.Result, Landing.Place, true, false, false, SolvedMarks.Nowhere(), SolvedMarks.Nowhere(), -1);
+        select new ToldResult(one.Of.Of.In, one.Body, 0, 2 * SolvedMarks.Steps, result.Number, result.Result, Landing.Place, true, false, false, SolvedMarks.Nowhere(), SolvedMarks.Nowhere(), -1, 0);
 
     /// <summary>How many rows have a result is one of the totals, so each says whether it has one.</summary>
     [Rule]
@@ -562,8 +570,9 @@ public static class ResultTelling
 /// <param name="IsQuick">Whether it is stored in any case, and the next one over it if it does not count.</param>
 /// <param name="First">The columns that it goes to, and the one that says who has one.</param>
 /// <param name="Given">Which of the numbers that the part is given is its place, or -1 if that is the row.</param>
+/// <param name="Together">How all rows become one that is kept at hand, as <see cref="Parallel.Produce"/> numbers it, or zero if they do not.</param>
 [Fact(Combine.Any)] public readonly partial record struct ToldResult(
-    Ref<Partition> In, Label Body, int Part, int When, int Number, Ref<Node> Result, Landing Goes, bool IsAsked, bool HasFlags, bool IsQuick, Label First, Label Flags, int Given);
+    Ref<Partition> In, Label Body, int Part, int When, int Number, Ref<Node> Result, Landing Goes, bool IsAsked, bool HasFlags, bool IsQuick, Label First, Label Flags, int Given, int Together);
 
 /// <summary>Says how each result is given.</summary>
 [Stage(Reads = [
@@ -603,13 +612,13 @@ public static class GivingTelling
 
     static bool GoesOn(Ref<ToldResult> one) => IsCpu(one) && one.Goes is Landing.Next or Landing.Bytes;
 
-    static Happening AddOf(Ref<ToldResult> one) => one.Goes == Landing.Bytes ? Happening.Write : one.IsQuick ? Happening.MakeIf : Happening.Make;
+    static Happening AddOf(Ref<ToldResult> one) => one.Goes == Landing.Bytes ? Happening.Write : one.Together != 0 ? Happening.PutTogether : one.IsQuick ? Happening.MakeIf : Happening.Make;
 
     [Rule]
     static Facts<Happens> Adds(Table<ToldResult> all) =>
         from one in all.Rows
         where GoesOn(one)
-        select new Happens(one.In, one.Body, At(one, SolvedMarks.Gives), AddOf(one), one.Number, one.First, Holds(one), Marks.Kernel(), Marks.Kernel(), one.Result.Second, null, SolvedMarks.Nowhere());
+        select new Happens(one.In, one.Body, At(one, SolvedMarks.Gives), AddOf(one), 4 * one.Together + (one.Together == 0 ? one.Number : 1024 * one.Number), one.First, Holds(one), Marks.Kernel(), Marks.Kernel(), one.Result.Second, null, SolvedMarks.Nowhere());
 
     // What has a row, which is that of the kernel, one that a total says, or the one that the result is about.
 

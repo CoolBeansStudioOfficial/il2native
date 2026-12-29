@@ -409,6 +409,8 @@ public class GroupingTests
         [Fact(Combine.Sum)] public readonly partial record struct Found(int Of, long Sum);
         [Fact(Combine.Sum)] public readonly partial record struct Missing(int Of, int Sum);
         [Fact(Combine.Max)] public readonly partial record struct Pairs(int Of, long Most);
+        [Fact(Combine.Sum)] public readonly partial record struct Every(int Of, uint And, long Sum);
+        [Fact(Combine.Min)] public readonly partial record struct Lowest(int Of, long Least);
 
         [Stage(Reads = [typeof(A), typeof(B)])]
         public static class Rules
@@ -417,10 +419,12 @@ public class GroupingTests
             [Rule] static Facts<FindsPair> FindPair(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on new { x.Key, x.Part } equals new { y.Key, y.Part } select new FindsPair(x);
             [Rule] static Facts<Found> Add(Table<A> xs) => from x in xs.Rows where x.Finds select new Found(0, x.Wide);
             [Rule] static Facts<Missing> AddOthers(Table<A> xs) => from x in xs.Rows where !x.Finds select new Missing(x.Value & 3, x.Value);
+            [Rule] static Facts<Every> AddAll(Table<A> xs) => from x in xs.Rows select new Every(-1, 3000000000u, x.Value);
+            [Rule] static Facts<Lowest> Smallest(Table<A> xs) => from x in xs.Rows where x.Value % 3 == 0 select new Lowest(9, x.Wide);
             [Rule] static Facts<Pairs> Largest(Table<A> xs) => from x in xs.Rows where x.FindsPair select new Pairs(x.Value & 1, x.Wide);
         }
 
-        [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(Rules)], Outputs = [typeof(Found), typeof(Missing), typeof(Pairs)])]
+        [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(Rules)], Outputs = [typeof(Found), typeof(Missing), typeof(Pairs), typeof(Every), typeof(Lowest)])]
         public static partial class P;
 
         public static class Host
@@ -438,10 +442,13 @@ public class GroupingTests
                 }
 
                 var (found, missing, most) = (new SortedDictionary<int, long>(), new SortedDictionary<int, int>(), new SortedDictionary<int, long>());
+                var (every, lowest) = (new SortedDictionary<int, long>(), new SortedDictionary<int, long>());
                 for (var i = 0; i < rows; i++)
                 {
                     var (key, part, value, wide) = (random.Next(2 * (others / times) + 1) * 7919, random.Next(4), random.Next(), random.NextInt64(long.MinValue / 2, long.MaxValue / 2));
                     input.A.Add(new(key, part, value, wide));
+                    every[-1] = every.GetValueOrDefault(-1) + value;
+                    if (value % 3 == 0) lowest[9] = System.Math.Min(lowest.GetValueOrDefault(9, long.MaxValue), wide);
                     if (keys.Contains(key)) found[0] = unchecked(found.GetValueOrDefault(0) + wide);
                     else missing[value & 3] = unchecked(missing.GetValueOrDefault(value & 3) + value);
                     if (pairs.Contains((key, part))) most[value & 1] = System.Math.Max(most.GetValueOrDefault(value & 1, long.MinValue), wide);
@@ -460,8 +467,8 @@ public class GroupingTests
                     }
 
                     var o = result.Output!;
-                    return ($"{Say(found)}|{Say(missing)}|{Say(most)}",
-                        $"{Say(o.Found.Select(f => KeyValuePair.Create(f.Of, f.Sum)))}|{Say(o.Missing.Select(f => KeyValuePair.Create(f.Of, f.Sum)))}|{Say(o.Pairs.Select(f => KeyValuePair.Create(f.Of, f.Most)))}");
+                    return ($"{Say(found)}|{Say(missing)}|{Say(most)}|{Say(every)}|{Say(lowest)}",
+                        $"{Say(o.Found.Select(f => KeyValuePair.Create(f.Of, f.Sum)))}|{Say(o.Missing.Select(f => KeyValuePair.Create(f.Of, f.Sum)))}|{Say(o.Pairs.Select(f => KeyValuePair.Create(f.Of, f.Most)))}|{Say(o.Every.Where(f => f.And == 3000000000u).Select(f => KeyValuePair.Create(f.Of, f.Sum)))}|{Say(o.Lowest.Select(f => KeyValuePair.Create(f.Of, f.Least)))}");
                 }
             }
         }

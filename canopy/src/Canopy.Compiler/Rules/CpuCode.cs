@@ -30,11 +30,11 @@ static class CpuCode
         Filling.Before => line.Do == Act.NewArray ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new int[") + Number(line.A) + Write.Text("];\n")
             : line.Do == Act.MeetNew ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new global::Canopy.Cpu.Meeting(") + Number(line.A) + Write.Text(");\n")
             : line.Do == Act.AddTo ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new global::Canopy.Cpu.Sums(") + Column(line.A) + Write.Text(", o.IsShared);\n")
-            : line.Do == Act.PutTogether && line.B == 0 ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + (line.A == 1 ? Write.Text(" = 0L;") : line.A == 2 ? Write.Text(" = long.MaxValue;") : Write.Text(" = long.MinValue;"))
+            : line.Do == Act.PutTogether && line.B != 1 ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + (line.A == 1 ? Write.Text(" = 0L;") : line.A == 2 ? Write.Text(" = long.MaxValue;") : Write.Text(" = long.MinValue;"))
                 + Write.Text("\n") + Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text("_made = 0L;\n")
             : Write.Nothing,
         Filling.After => line.Do == Act.AddTo ? Texts.Indent(place.Spot.Depth) + Name(line) + Write.Text(".Finish();\n")
-            : line.Do == Act.PutTogether && line.B == 0 ? Texts.Indent(place.Spot.Depth) + Write.Text("if (") + Name(line) + Write.Text("_made != 0) o.AddTotal(") + Name(line) + Write.Text(", ") + Name(line) + Write.Text("_made") + Key(line, 1) + Key(line, 2) + Key(line, 3) + Write.Text(");\n")
+            : line.Do == Act.PutTogether && line.B != 1 ? Texts.Indent(place.Spot.Depth) + Write.Text("if (") + Name(line) + Write.Text("_made != 0) ") + (line.B == 0 ? Write.Text("o") : Write.Text("r") + Number(line.B - 2)) + Write.Text(".AddTotal(") + Name(line) + Write.Text(", ") + Name(line) + Write.Text("_made") + KeyOf(line, 1) + KeyOf(line, 2) + KeyOf(line, 3) + Write.Text(");\n")
             : Write.Nothing,
         _ => Write.Bytes(place.Spot.Text) + Fill(place),
     };
@@ -325,6 +325,9 @@ static class CpuCode
             + Column(line.A) + Write.Text("[") + Name(line) + Write.Text("])\n"),
     };
 
+    /// <summary>The same where the last operand is no number of the key but whether a row counts.</summary>
+    static Write KeyOf(Ref<Instruction> line, int operand) => line.B >= 2 && operand == line.Operands.Count - 1 ? Write.Nothing : Key(line, operand);
+
     /// <summary>A number of the key of the one row that all become, if it has so many.</summary>
     static Write Key(Ref<Instruction> line, int operand) => line.Operands.At(operand) is null ? Write.Nothing : Write.Text(", (long)") + Of(line, operand);
 
@@ -372,6 +375,11 @@ static class CpuCode
         Act.SpreadRaise => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") o.Spread.Raise(") + Spread(line) + Write.Text(", c") + Of(line, 3) + Write.Text(", ") + Of(line, 2) + Write.Text(");\n"),
         Act.Start => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") o.Spread.Start(") + Of(line, 1) + Write.Text(", ") + Of(line, 2) + Write.Text(", (uint)") + Of(line, 3) + Write.Text(");\n"),
         Act.AddTo => Texts.Indent(depth) + Name(line) + Write.Text(".Add(") + Of(line, 0) + Write.Text(", ") + Of(line, 1) + Write.Text(");\n"),
+        // Where the last operand says whether a row counts, nothing depends on a guess.
+        Act.PutTogether when line.B >= 2 => Texts.Indent(depth) + Name(line) + (line.A == 1 ? Write.Text(" += ") : Write.Text(" = ")) + Of(line, line.Operands.Count - 1) + Write.Text(" ? ")
+            + (line.A == 1 ? AsStored(line, 0, true) + Write.Text(" : 0L")
+                : (line.A == 2 ? Write.Text("global::System.Math.Min(") : Write.Text("global::System.Math.Max(")) + Name(line) + Write.Text(", ") + AsStored(line, 0, true) + Write.Text(") : ") + Name(line))
+            + Write.Text(";\n") + Texts.Indent(depth) + Name(line) + Write.Text("_made += ") + Of(line, line.Operands.Count - 1) + Write.Text(" ? 1L : 0L;\n"),
         // The last operand of a row is its total, and the others are what its key is, which all its matches have.
         Act.PutTogether when line.B == 1 => Texts.Indent(depth) + Together(line) + Write.Text(" = ")
             + (line.A == 1 ? Together(line) + Write.Text(" + ") + AsStored(line, 0, true)

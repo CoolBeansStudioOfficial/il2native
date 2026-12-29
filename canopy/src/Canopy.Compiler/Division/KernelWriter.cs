@@ -1065,6 +1065,10 @@ sealed class KernelWriter
     /// <param name="isOfRow">Only with those that the same row leads to.</param>
     public void PutTogether(int how, IReadOnlyList<Leaf> values, bool isOfRow) => Do(Act.PutTogether, values[^1].Kind, x: how, y: isOfRow ? 1 : 0, operands: [Of(values[^1]), .. values.Take(values.Count - 1).Select(Of)]);
 
+    /// <summary>Puts a row together with all others that a pass makes for one of its results, if a condition holds. That is a choice and no branch, because whether it holds cannot be foreseen.</summary>
+    public void PutTogether(int how, int result, Leaf condition, IReadOnlyList<Leaf> values) =>
+        Do(Act.PutTogether, values[^1].Kind, x: how, y: 2 + result, operands: [Of(values[^1]), .. values.Take(values.Count - 1).Select(Of), Of(condition)]);
+
     /// <summary>
     /// The same if a condition holds. The row is stored in any case, and the next one over it if it does not, because whether it does cannot
     /// be foreseen. Only for values that are quick to compute.

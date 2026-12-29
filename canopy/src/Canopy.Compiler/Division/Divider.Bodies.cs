@@ -149,6 +149,7 @@ sealed partial class Divider
                 case Happening.SetWord: w.SetWord(Of(one.A), NumberOf(partition, one.Column), Of(one.B), w.Words(ValueOf(one))[0]); break;
                 case Happening.Start: w.Start(Of(one.A), Of(one.C), Of(one.B), w.Words(ValueOf(one))[0]); break;
                 case Happening.Count: w.CountRow(Of(one.A), NumberOf(partition, one.Column), one.Number); break;
+                case Happening.PutTogether: w.PutTogether(one.Number % 1024 / 4, one.Number / 1024, Of(one.A), [.. ((Emit)divided.Parts[one.Node!.Index]).Columns.SelectMany(c => w.Parts(w.Evaluate(c)))]); break;
                 case Happening.Make or Happening.MakeIf:
                     var emitted = ((Emit)divided.Parts[one.Node!.Index]).Columns;
                     List<Leaf> values = [.. emitted.SelectMany(c => w.Parts(w.Evaluate(c)))];

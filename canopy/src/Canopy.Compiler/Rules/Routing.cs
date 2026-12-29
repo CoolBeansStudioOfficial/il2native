@@ -371,7 +371,10 @@ public static class Routing
 
     static bool IsTotal(Ref<Ending> one) =>
         one.In.Target == Target.Cpu && one.Makes == Purpose.Fact && one.Loop == 0 && one.Relation.LastOver is not null
-        && one.Output.Declared is { } fact && FoldOf(fact) is 1 or 2 or 3 && fact.Keys is > 0 and <= 3 && IsShort(fact.Columns.At(0)) && IsShort(fact.Columns.At(fact.Keys / 2)) && IsShort(fact.Columns.At(fact.Keys - 1));
+        && one.Output.Declared is { } fact && FoldOf(fact) is 1 or 2 or 3 && HasShortKey(fact);
+
+    /// <summary>Whether the key of a fact is at most three numbers of 32 bits, as one row that all are put together in has it.</summary>
+    internal static bool HasShortKey(Ref<Declared> fact) => fact.Keys is > 0 and <= 3 && IsShort(fact.Columns.At(0)) && IsShort(fact.Columns.At(fact.Keys / 2)) && IsShort(fact.Columns.At(fact.Keys - 1));
 
     static bool IsShort(Ref<Field>? column) => column is { } one && one.Type.Form == TypeForm.Primitive && one.Type.Primitive is Primitive.I32 or Primitive.U32;
 
