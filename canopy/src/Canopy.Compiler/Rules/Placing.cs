@@ -322,6 +322,13 @@ public static class Placing
 
     static bool FitsVector(Primitive kind) => kind is not (Primitive.I64 or Primitive.U64 or Primitive.F64 or Primitive.F32);
 
+    /// <summary>
+    /// Whether a step gives a number of 64 bits that is one of 32 as well, as few digits are. Only totals take such numbers from vectors, which are wide themselves.
+    /// </summary>
+    static bool IsNarrowInside(Ref<Deed> step) =>
+        step.Is.Kind == Primitive.I64 && (step.Is.Do == Act.Literal ? step.Of.Said is { } said && said.Text.Count is > 0 and <= 9
+            : step.Is.Do == Act.Convert && FitsVector(step.Is.From) && step.Is.From is not (Primitive.U32 or Primitive.Bool));
+
     static bool HasVector(Op op) => FitsVector(op.Kind) && op.Do switch
     {
         Act.Literal or Act.Row or Act.RowCount or Act.Choose => true,
@@ -339,10 +346,11 @@ public static class Placing
         Act.Store => effect.Y != 1,
         Act.GrowColumn or Act.StoreMade => effect.From == Primitive.I32,
         Act.SkipUnless or Act.Grow or Act.EndOfGrow or Act.CountMade => true,
+        Act.PutTogether => effect.Y >= 2,
         _ => false,
     };
 
-    [Rule] static Facts<IsSingle> BySteps(Table<Due> dues) => from due in dues.Rows where due.Zone.Body.MayBeVectors && !HasVector(due.Step.Is) select new IsSingle(due.Zone.Body);
+    [Rule] static Facts<IsSingle> BySteps(Table<Due> dues) => from due in dues.Rows where due.Zone.Body.MayBeVectors && !HasVector(due.Step.Is) && !IsNarrowInside(due.Step) select new IsSingle(due.Zone.Body);
 
     [Rule]
     static Facts<IsSingle> ByColumns(Table<Takes> operands) =>
@@ -355,7 +363,7 @@ public static class Placing
     [Rule]
     static Facts<IsSingle> ByOperands(Table<Given> all) =>
         from one in all
-        where one.Of.Block.Body.MayBeVectors && ((one.Of.Do == Act.Store && one.Place == 0 && one.Is.Is.Do != Act.Row) || !FitsVector(one.Is.Is.Kind))
+        where one.Of.Block.Body.MayBeVectors && ((one.Of.Do == Act.Store && one.Place == 0 && one.Is.Is.Do != Act.Row) || !(FitsVector(one.Is.Is.Kind) || (one.Of.Do == Act.PutTogether && IsNarrowInside(one.Is))))
         select new IsSingle(one.Of.Block.Body);
 
     [Rule] static Facts<Zone> ForVectors(Table<Body> bodies) => from body in bodies.Rows where body.MayBeVectors select new Zone(body, null, null, Side.Vectors);

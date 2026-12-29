@@ -11,7 +11,7 @@ static class CpuCode
 
     static bool IsValue(Act act) => act is Act.Copy or Act.Vary or >= Act.Load and <= Act.LoadArray;
 
-    static bool IsVector(Act act) => act is >= Act.VectorCopy and <= Act.VectorMade;
+    static bool IsVector(Act act) => act is >= Act.VectorCopy and <= Act.VectorMade or Act.VectorTogether;
 
     static bool IsPiece(Act act) => act is >= Act.Has and <= Act.OverSet or Act.HasAny;
 
@@ -30,11 +30,13 @@ static class CpuCode
         Filling.Before => line.Do == Act.NewArray ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new int[") + Number(line.A) + Write.Text("];\n")
             : line.Do == Act.MeetNew ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new global::Canopy.Cpu.Meeting(") + Number(line.A) + Write.Text(");\n")
             : line.Do == Act.AddTo ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new global::Canopy.Cpu.Sums(") + Column(line.A) + Write.Text(", o.IsShared);\n")
-            : line.Do == Act.PutTogether && line.B != 1 ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + (line.A == 1 ? Write.Text(" = 0L;") : line.A == 2 ? Write.Text(" = long.MaxValue;") : Write.Text(" = long.MinValue;"))
+            : line.Do == Act.PutTogether && line.B >= 2 ? Begun(line, place.Spot.Depth)
+            : line.Do == Act.PutTogether && line.B == 0 ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + (line.A == 1 ? Write.Text(" = 0L;") : line.A == 2 ? Write.Text(" = long.MaxValue;") : Write.Text(" = long.MinValue;"))
                 + Write.Text("\n") + Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text("_made = 0L;\n")
             : Write.Nothing,
         Filling.After => line.Do == Act.AddTo ? Texts.Indent(place.Spot.Depth) + Name(line) + Write.Text(".Finish();\n")
-            : line.Do == Act.PutTogether && line.B != 1 ? Texts.Indent(place.Spot.Depth) + Write.Text("if (") + Name(line) + Write.Text("_made != 0) ") + (line.B == 0 ? Write.Text("o") : Write.Text("r") + Number(line.B - 2)) + Write.Text(".AddTotal(") + Name(line) + Write.Text(", ") + Name(line) + Write.Text("_made") + KeyOf(line, 1) + KeyOf(line, 2) + KeyOf(line, 3) + Write.Text(");\n")
+            : line.Do == Act.PutTogether && line.B >= 2 ? Ended(line, place.Spot.Depth)
+            : line.Do == Act.PutTogether && line.B == 0 ? Texts.Indent(place.Spot.Depth) + Write.Text("if (") + Name(line) + Write.Text("_made != 0) o.AddTotal(") + Name(line) + Write.Text(", ") + Name(line) + Write.Text("_made") + Key(line, 1) + Key(line, 2) + Key(line, 3) + Write.Text(");\n")
             : Write.Nothing,
         _ => Write.Bytes(place.Spot.Text) + Fill(place),
     };
@@ -325,6 +327,41 @@ static class CpuCode
             + Column(line.A) + Write.Text("[") + Name(line) + Write.Text("])\n"),
     };
 
+    // A total of a pass that has a fixed key: what it is so far, of how many rows, and the same for several rows at once. The last operand says whether a row counts.
+
+    static Write Sum(Ref<Instruction> line) => Write.Text("sum") + Number(line.B - 2);
+
+    static Write Counts(Ref<Instruction> line) => Of(line, line.Operands.Count - 1);
+
+    static Write Begun(Ref<Instruction> line, int depth) =>
+        Texts.Indent(depth) + Write.Text("var ") + Sum(line) + (line.A == 1 ? Write.Text(" = 0L;\n") : line.A == 2 ? Write.Text(" = long.MaxValue;\n") : Write.Text(" = long.MinValue;\n"))
+        + Texts.Indent(depth) + Write.Text("var ") + Sum(line) + Write.Text("_made = 0L;\n")
+        + Texts.Indent(depth) + Write.Text("var ") + Sum(line) + Write.Text("_counts = global::System.Numerics.Vector<int>.Zero;\n")
+        + Texts.Indent(depth) + Write.Text("var ") + Sum(line)
+        + (line.A == 1 ? Write.Text("_all = global::System.Numerics.Vector<long>.Zero;\n")
+            : line.A == 2 ? Write.Text("_all = new global::System.Numerics.Vector<int>(int.MaxValue);\n") : Write.Text("_all = new global::System.Numerics.Vector<int>(int.MinValue);\n"));
+
+    static Write Ended(Ref<Instruction> line, int depth) =>
+        Texts.Indent(depth) + Write.Text("global::Canopy.Cpu.Compacting.") + (line.A == 1 ? Write.Text("Add(ref ") : line.A == 2 ? Write.Text("Lower(ref ") : Write.Text("Raise(ref ")) + Sum(line) + Write.Text(", ref ") + Sum(line)
+        + Write.Text("_made, ") + Sum(line) + Write.Text("_all, ") + Sum(line) + Write.Text("_counts);\n")
+        + Texts.Indent(depth) + Write.Text("if (") + Sum(line) + Write.Text("_made != 0) r") + Number(line.B - 2) + Write.Text(".AddTotal(") + Sum(line) + Write.Text(", ") + Sum(line) + Write.Text("_made")
+        + KeyOf(line, 1) + KeyOf(line, 2) + KeyOf(line, 3) + Write.Text(");\n");
+
+    /// <summary>One row. A mask leaves out what does not count: of a choice the runtime makes a branch, and a wrong guess for every fourth row took ten times as long as all else.</summary>
+    static Write Masked(Ref<Instruction> line, int depth) =>
+        Texts.Indent(depth) + Write.Text("var ") + Sum(line) + Write.Text("_is = -(") + Counts(line) + Write.Text(" ? 1L : 0L);\n")
+        + Texts.Indent(depth) + Sum(line)
+        + (line.A == 1 ? Write.Text(" += ") + AsStored(line, 0, true) + Write.Text(" & ") + Sum(line) + Write.Text("_is;\n")
+            : (line.A == 2 ? Write.Text(" = global::System.Math.Min(") : Write.Text(" = global::System.Math.Max(")) + Sum(line) + Write.Text(", (") + AsStored(line, 0, true) + Write.Text(" & ") + Sum(line)
+                + (line.A == 2 ? Write.Text("_is) | (long.MaxValue & ~") : Write.Text("_is) | (long.MinValue & ~")) + Sum(line) + Write.Text("_is));\n"))
+        + Texts.Indent(depth) + Sum(line) + Write.Text("_made -= ") + Sum(line) + Write.Text("_is;\n");
+
+    /// <summary>Several rows at once.</summary>
+    static Write Several(Ref<Instruction> line) =>
+        Sum(line) + (line.A == 1 ? Write.Text("_all += global::Canopy.Cpu.Compacting.Widened(") : line.A == 2 ? Write.Text("_all = global::Canopy.Cpu.Compacting.Lower(") + Sum(line) + Write.Text("_all, ")
+            : Write.Text("_all = global::Canopy.Cpu.Compacting.Raise(") + Sum(line) + Write.Text("_all, "))
+        + Of(line, 0) + Write.Text(", ") + Counts(line) + Write.Text("); ") + Sum(line) + Write.Text("_counts -= ") + Counts(line) + Write.Text(";\n");
+
     /// <summary>The same where the last operand is no number of the key but whether a row counts.</summary>
     static Write KeyOf(Ref<Instruction> line, int operand) => line.B >= 2 && operand == line.Operands.Count - 1 ? Write.Nothing : Key(line, operand);
 
@@ -375,11 +412,7 @@ static class CpuCode
         Act.SpreadRaise => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") o.Spread.Raise(") + Spread(line) + Write.Text(", c") + Of(line, 3) + Write.Text(", ") + Of(line, 2) + Write.Text(");\n"),
         Act.Start => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") o.Spread.Start(") + Of(line, 1) + Write.Text(", ") + Of(line, 2) + Write.Text(", (uint)") + Of(line, 3) + Write.Text(");\n"),
         Act.AddTo => Texts.Indent(depth) + Name(line) + Write.Text(".Add(") + Of(line, 0) + Write.Text(", ") + Of(line, 1) + Write.Text(");\n"),
-        // Where the last operand says whether a row counts, nothing depends on a guess.
-        Act.PutTogether when line.B >= 2 => Texts.Indent(depth) + Name(line) + (line.A == 1 ? Write.Text(" += ") : Write.Text(" = ")) + Of(line, line.Operands.Count - 1) + Write.Text(" ? ")
-            + (line.A == 1 ? AsStored(line, 0, true) + Write.Text(" : 0L")
-                : (line.A == 2 ? Write.Text("global::System.Math.Min(") : Write.Text("global::System.Math.Max(")) + Name(line) + Write.Text(", ") + AsStored(line, 0, true) + Write.Text(") : ") + Name(line))
-            + Write.Text(";\n") + Texts.Indent(depth) + Name(line) + Write.Text("_made += ") + Of(line, line.Operands.Count - 1) + Write.Text(" ? 1L : 0L;\n"),
+        Act.PutTogether when line.B >= 2 => Masked(line, depth),
         // The last operand of a row is its total, and the others are what its key is, which all its matches have.
         Act.PutTogether when line.B == 1 => Texts.Indent(depth) + Together(line) + Write.Text(" = ")
             + (line.A == 1 ? Together(line) + Write.Text(" + ") + AsStored(line, 0, true)
@@ -439,6 +472,7 @@ static class CpuCode
             + Write.Text("); made") + ResultNumber(line) + Write.Text(" = ") + ResultName(line) + Write.Text(".Count; "),
         Act.VectorPut => Write.Text("global::Canopy.Cpu.Compacting.Put(") + ResultColumn(line) + Write.Text(", made") + ResultNumber(line) + Write.Text(", ") + Of(line, 0)
             + (line.Kind == Primitive.Bool ? Write.Text(" & global::System.Numerics.Vector<int>.One, ") : Write.Text(", ")) + Kept(line, 1) + Write.Text(");\n"),
+        Act.VectorTogether => Several(line),
         _ => Write.Text("made") + ResultNumber(line) + Write.Text(" += global::Canopy.Cpu.Compacting.CountOf(") + Kept(line, 0) + Write.Text(");\n"),
     };
 
@@ -457,6 +491,7 @@ static class CpuCode
         Act.VectorBinary => VectorBinary(line, (BinaryKind)line.A),
         Act.VectorConvert => line.From == Primitive.Bool ? Of(line, 0) + Write.Text(" & global::System.Numerics.Vector<int>.One")
             : line.Kind == Primitive.Bool ? Write.Text("~global::System.Numerics.Vector.Equals(") + Of(line, 0) + Write.Text(", global::System.Numerics.Vector<int>.Zero)")
+            : line.Kind == Primitive.I64 ? Of(line, 0)
             : BeforeFitted(line.Kind) + Of(line, 0) + AfterFitted(line.Kind),
         Act.VectorWord => line.From switch
         {

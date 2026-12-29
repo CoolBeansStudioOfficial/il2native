@@ -54,6 +54,43 @@ public static class Compacting
         : Vector<int>.Count == 16 ? BitOperations.PopCount((uint)kept.AsVector512().ExtractMostSignificantBits())
         : -Vector.Sum(kept);
 
+    // Totals of several rows at once: each part of a vector has one of its own, and only in the end they become one.
+
+    /// <summary>The values of those that are kept, in twice as many bits.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector<long> Widened(Vector<int> values, Vector<int> kept)
+    {
+        values &= kept;
+        return Vector.WidenLower(values) + Vector.WidenUpper(values);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector<int> Lower(Vector<int> least, Vector<int> values, Vector<int> kept) => Vector.Min(least, Vector.ConditionalSelect(kept, values, new Vector<int>(int.MaxValue)));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector<int> Raise(Vector<int> most, Vector<int> values, Vector<int> kept) => Vector.Max(most, Vector.ConditionalSelect(kept, values, new Vector<int>(int.MinValue)));
+
+    /// <summary>Adds what several rows at once came to, and how many of them counted.</summary>
+    public static void Add(ref long sum, ref long made, Vector<long> all, Vector<int> counts)
+    {
+        sum += Vector.Sum(all);
+        made += Vector.Sum(Vector.WidenLower(counts) + Vector.WidenUpper(counts));
+    }
+
+    public static void Lower(ref long least, ref long made, Vector<int> all, Vector<int> counts)
+    {
+        var more = Vector.Sum(Vector.WidenLower(counts) + Vector.WidenUpper(counts));
+        made += more;
+        for (var i = 0; i < Vector<int>.Count && more != 0; i++) least = Math.Min(least, all[i]);
+    }
+
+    public static void Raise(ref long most, ref long made, Vector<int> all, Vector<int> counts)
+    {
+        var more = Vector.Sum(Vector.WidenLower(counts) + Vector.WidenUpper(counts));
+        made += more;
+        for (var i = 0; i < Vector<int>.Count && more != 0; i++) most = Math.Max(most, all[i]);
+    }
+
     /// <summary>Writes the numbers of the rows whose flag is one.</summary>
     /// <param name="at">Where the first one goes.</param>
     /// <param name="end">What comes from here on belongs to others.</param>

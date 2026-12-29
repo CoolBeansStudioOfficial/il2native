@@ -237,6 +237,9 @@ public enum Act
 
     /// <summary>Whether any row at a place of a lookup has a key. The first operand is the place and then come the words. A and B are as in HasKey.</summary>
     HasAny,
+
+    /// <summary>The same as PutTogether for several rows at once.</summary>
+    VectorTogether,
 }
 
 /// <summary>One line of a kernel, or a piece of one. All of them are in their order.</summary>

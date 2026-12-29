@@ -151,6 +151,7 @@ public static class Lining
         Act.GrowColumn or Act.EndOfGrow => act,
         Act.StoreMade => Act.VectorPut,
         Act.CountMade => Act.VectorMade,
+        Act.PutTogether => Act.VectorTogether,
         _ => Act.VectorStore,
     };
 
