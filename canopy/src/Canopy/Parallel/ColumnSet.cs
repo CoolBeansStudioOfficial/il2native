@@ -32,7 +32,16 @@ public sealed class ColumnSet
         small = [.. kinds.Select((kind, i) => kind != 's' ? null : i < columns.Length ? (byte[]?)columns[i] : new byte[rows])];
     }
 
-    public int Rows { get; }
+    public int Rows { get; private set; }
+
+    /// <summary>Forgets the columns, which others get. There are no rows from here on.</summary>
+    internal void Release()
+    {
+        Rows = 0;
+        Array.Clear(narrow);
+        Array.Clear(wide);
+        Array.Clear(small);
+    }
 
     internal int Count => narrow.Length;
 

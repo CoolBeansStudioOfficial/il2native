@@ -164,6 +164,12 @@ sealed class KeptArrays
         Volatile.Write(ref held, arrays);
     }
 
+    /// <summary>Takes an array of a finished run, unless a run is on its way that has the others.</summary>
+    public void Return(Array array)
+    {
+        if (array.Length >= Arrays.Large) Volatile.Read(ref held)?.Return(array);
+    }
+
     void GrowOld()
     {
         if (Interlocked.Increment(ref age) > 2) Interlocked.Exchange(ref held, null);

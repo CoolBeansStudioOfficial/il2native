@@ -17,6 +17,28 @@ sealed record FinishedColumns(int Rows, Array?[] Columns)
         long[] wide when wide.Length > Rows => wide[..Rows],
         { } whole => whole,
     };
+
+    readonly List<ColumnSet> seenAs = [];
+
+    /// <summary>These columns as the rows of a type have them.</summary>
+    public ColumnSet As(string kinds, Store store)
+    {
+        ObjectDisposedException.ThrowIf(isReleased, typeof(RunResult<>));
+        var set = new ColumnSet(kinds, Rows, store, Columns);
+        lock (seenAs) seenAs.Add(set);
+        return set;
+    }
+
+    bool isReleased;
+
+    /// <summary>Whoever looks at these from now on finds no rows. The columns are for others.</summary>
+    public IEnumerable<Array> Release()
+    {
+        isReleased = true;
+        lock (seenAs)
+            foreach (var set in seenAs) set.Release();
+        return Columns.OfType<Array>();
+    }
 }
 
 /// <summary>What a parallel back end gives back.</summary>
@@ -33,6 +55,18 @@ sealed record DeviceResult(RunStatus Status, string? Problem, long Memory, IRead
 
     /// <summary>The keys of each fact's unknown sets.</summary>
     public IReadOnlyList<FinishedColumns?> Unknown { get; init; } = [];
+
+    /// <summary>Takes a column that nobody looks at any more, to use its memory again. Null if the device has no use for that.</summary>
+    public Action<Array>? TakesBack { get; init; }
+
+    /// <summary>Gives back all columns, but for those of the input.</summary>
+    public void GiveBack(InputColumns input)
+    {
+        HashSet<Array> others = new(input.Tables.SelectMany(t => Enumerable.Range(0, t.Count).Select(c => t[c])), ReferenceEqualityComparer.Instance);
+        foreach (var facts in Facts.Concat(Unknown))
+            foreach (var column in facts?.Release() ?? [])
+                if (others.Add(column)) TakesBack?.Invoke(column);
+    }
 
     /// <summary>The time from the first step to the last.</summary>
     public TimeSpan Computation { get; init; }
@@ -75,9 +109,7 @@ public sealed class FinishedTables
     {
         if (result.Facts[position] is not { } columns)
             throw new InvalidOperationException($"{typeof(T).Name} is not an output, and the run finished without capturing its tables.");
-        return new FactRows<T>(T.Info, store, Set(columns), result.Unknown[position] is { } keys ? Set(keys) : null);
-
-        ColumnSet Set(FinishedColumns given) => new(T.Info.Columns, given.Rows, store, given.Columns);
+        return new FactRows<T>(T.Info, store, columns.As(T.Info.Columns, store), result.Unknown[position]?.As(T.Info.Columns, store));
     }));
 }
 
@@ -161,6 +193,7 @@ public static class PipelineRun
         return new(RunStatus.Done, made, null, result.Memory, result.Costs, store, options)
         {
             Measurement = Measured(result.Status, device, columns, Stopwatch.GetElapsedTime(start) - result.Preparation, result.Memory),
+            GiveBack = result.TakesBack is null ? null : () => result.GiveBack(columns),
             Preparation = result.Preparation,
             Reasons = reasons,
             Next = result.Next ?? options,

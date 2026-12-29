@@ -163,8 +163,11 @@ public sealed record RuleCost(string Rule, long Rows, int Rounds, TimeSpan Time)
     public string Operation { get; init; } = "";
 }
 
-/// <summary>A finished run.</summary>
-public sealed class RunResult<O> where O : class
+/// <summary>
+/// A finished run. Whoever is done with its outputs may dispose of it: the next run on the same device then has their memory, which takes longer to get anew than many rules take. Without that the
+/// garbage collector finds it like any other.
+/// </summary>
+public sealed class RunResult<O> : IDisposable where O : class
 {
     readonly Store? store;
     readonly RunOptions options;
@@ -186,8 +189,17 @@ public sealed class RunResult<O> where O : class
 
     public RunStatus Status { get; }
 
-    /// <summary>The outputs, when the run is <see cref="RunStatus.Done"/>.</summary>
+    /// <summary>The outputs, when the run is <see cref="RunStatus.Done"/>. Once the result is disposed of, their tables have no rows.</summary>
     public O? Output { get; }
+
+    /// <summary>Gives the memory of the outputs back to the device, if it uses it again.</summary>
+    internal Action? GiveBack { private get; set; }
+
+    public void Dispose()
+    {
+        GiveBack?.Invoke();
+        GiveBack = null;
+    }
 
     /// <summary>What went wrong, when something did.</summary>
     public string? Problem { get; }

@@ -15,7 +15,8 @@ sealed class CpuDevice(Workers workers) : Device
     {
         var arrays = kept.Take();
         var result = new CpuRun(program, workers, options, arrays).Execute(input);
-        if (result.Status == RunStatus.Done) kept.GiveBack(arrays);
-        return result;
+        if (result.Status != RunStatus.Done) return result;
+        kept.GiveBack(arrays);
+        return result with { TakesBack = kept.Return };
     }
 }

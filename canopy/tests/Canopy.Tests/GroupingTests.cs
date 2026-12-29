@@ -655,8 +655,14 @@ public class GroupingTests
                 var (first, second) = (P.Run(input, device), Q.Run(other, device));
                 if (first.Status != RunStatus.Done || second.Status != RunStatus.Done) return (expected, $"{first.Status} {first.Problem} {second.Status} {second.Problem}");
                 var (o, q) = (first.Output!, second.Output!);
-                return (expected, Say(o.Few.Select(f => (f.Row.GetHashCode(), f.Value)).OrderBy(f => f.Item1)) + Say(o.Many.Select(f => (f.Row.GetHashCode(), f.Value)).OrderBy(f => f.Item1)) + Say(o.Every.Select(f => (f.Row.GetHashCode(), f.Value)))
-                    + Say(o.Alone.Select(f => (f.Row.GetHashCode(), 0))) + Say(q.Every.Select(f => (f.Row.GetHashCode(), f.Value))) + Say(q.Total.Select(f => (f.Of, f.Sum)).OrderBy(f => f.Item1)));
+                var given = Say(o.Few.Select(f => (f.Row.GetHashCode(), f.Value)).OrderBy(f => f.Item1)) + Say(o.Many.Select(f => (f.Row.GetHashCode(), f.Value)).OrderBy(f => f.Item1)) + Say(o.Every.Select(f => (f.Row.GetHashCode(), f.Value)))
+                    + Say(o.Alone.Select(f => (f.Row.GetHashCode(), 0))) + Say(q.Every.Select(f => (f.Row.GetHashCode(), f.Value))) + Say(q.Total.Select(f => (f.Of, f.Sum)).OrderBy(f => f.Item1));
+
+                // The next run gets the memory of what this one gave, and nobody sees that here.
+                first.Dispose();
+                second.Dispose();
+                if ((device.Name.EndsWith("cores") || device.Name.EndsWith("single core")) && (o.Every.Count != 0 || q.Total.Count != 0)) given += "still there";
+                return (expected, given);
             }
         }
         """;
