@@ -95,6 +95,17 @@ public sealed class CpuRows
 
     public long[] Wide(int column) => (long[])Columns[column];
 
+    /// <summary>Adds the one row that a kernel has put so many rows together into.</summary>
+    public void AddTotal(long total, long made, params ReadOnlySpan<long> key)
+    {
+        if (Count == Size) Grow();
+        Folded += made - 1;
+        for (var c = 0; c < key.Length; c++) Narrow(c)[Count] = unchecked((int)key[c]);
+        if (Columns[^1] is long[] wide) wide[Count] = total;
+        else Narrow(Columns.Length - 1)[Count] = (int)total;
+        Count++;
+    }
+
     /// <summary>Whether a row that is there twice counts once.</summary>
     internal bool IsSet { get; init; }
 

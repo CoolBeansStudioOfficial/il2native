@@ -312,4 +312,91 @@ public class GroupingTests
             Assert.True(expected == given, $"{device.Name}: {given[..Math.Min(300, given.Length)]}, expected {expected[..Math.Min(300, expected.Length)]}");
         }
     }
+
+    const string Totals = """
+        using System.Linq;
+        using System.Collections.Generic;
+
+        [Table] public readonly partial record struct A(int Key, int Value);
+        [Table] public readonly partial record struct B(int Key, int Narrow, long Wide);
+
+        [Fact(Combine.Sum)] public readonly partial record struct All(int Of, long Sum);
+        [Fact(Combine.Min)] public readonly partial record struct Least(int Of, uint And, int Value);
+        [Fact(Combine.Max)] public readonly partial record struct Most(int Of, long Value);
+        [Fact(Combine.Sum)] public readonly partial record struct Counted(int Of, long Rows);
+
+        [Stage(Reads = [typeof(A), typeof(B)])]
+        public static class Rules
+        {
+            [Rule] static Facts<All> Sum(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on x.Key equals y.Key select new All(7, y.Wide);
+            [Rule] static Facts<Least> Smallest(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on x.Key equals y.Key where x.Value > y.Narrow select new Least(-3, 4000000000u, y.Narrow);
+            [Rule] static Facts<Most> Largest(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on x.Key equals y.Key select new Most(0, y.Wide - x.Value);
+
+            // Two rules give to one row, and one of them goes over no other rows.
+            [Rule] static Facts<Counted> Pairs(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on x.Key equals y.Key select new Counted(1, 1L);
+            [Rule] static Facts<Counted> Rows(Table<A> xs) => from x in xs.Rows where x.Value < 0 select new Counted(1, 1000L);
+        }
+
+        [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(Rules)], Outputs = [typeof(All), typeof(Least), typeof(Most), typeof(Counted)])]
+        public static partial class P;
+
+        public static class Host
+        {
+            /// <summary>What two plain loops find, and what the program does. Every key of B is there so many times.</summary>
+            public static (string, string) Of(int rows, int others, int times, Device device)
+            {
+                var (random, input) = (new System.Random(rows + others), new P.Input());
+                var lists = new Dictionary<int, List<(int Narrow, long Wide)>>();
+                for (var i = 0; i < others; i++)
+                {
+                    var (key, narrow, wide) = (i / times * 7919, random.Next(int.MinValue, int.MaxValue), random.NextInt64(long.MinValue / 2, long.MaxValue / 2));
+                    input.B.Add(new(key, narrow, wide));
+                    if (!lists.TryGetValue(key, out var list)) lists.Add(key, list = []);
+                    list.Add((narrow, wide));
+                }
+
+                var (sum, least, most, counted, met, below) = (0L, int.MaxValue, long.MinValue, 0L, false, false);
+                for (var i = 0; i < rows; i++)
+                {
+                    var (key, value) = (random.Next(others + 1) * 7919, random.Next(int.MinValue, int.MaxValue));
+                    input.A.Add(new(key, value));
+                    if (value < 0) counted += 1000;
+                    foreach (var (narrow, wide) in lists.GetValueOrDefault(key) ?? [])
+                    {
+                        (sum, most, met, counted) = (unchecked(sum + wide), System.Math.Max(most, wide - value), true, counted + 1);
+                        if (value > narrow) (least, below) = (System.Math.Min(least, narrow), true);
+                    }
+                }
+
+                var expected = $"{(met ? $"7 {sum}" : "")}|{(below ? $"-3 4000000000 {least}" : "")}|{(met ? $"0 {most}" : "")}|{(counted != 0 ? $"1 {counted}" : "")}";
+                var options = new RunOptions();
+                for (var tries = 0; ; tries++)
+                {
+                    var result = P.Run(input, device, options);
+                    if (result.Status != RunStatus.Done && tries < 9 && result.Next is { } next)
+                    {
+                        options = next;
+                        continue;
+                    }
+
+                    if (result.Status != RunStatus.Done) return (expected, $"{result.Status} {result.Problem}");
+                    var o = result.Output!;
+                    return (expected, $"{string.Join(",", o.All.Select(t => $"{t.Of} {t.Sum}"))}|{string.Join(",", o.Least.Select(t => $"{t.Of} {t.And} {t.Value}"))}|{string.Join(",", o.Most.Select(t => $"{t.Of} {t.Value}"))}|{string.Join(",", o.Counted.Select(t => $"{t.Of} {t.Rows}"))}");
+                }
+            }
+        }
+        """;
+
+    /// <summary>All rows of a join become one, whose key is written in the rule: a processor keeps the total at hand.</summary>
+    [Theory]
+    [InlineData(0, 5, 1), InlineData(5, 0, 1), InlineData(1, 1, 1), InlineData(100, 50, 1), InlineData(3_000, 900, 3), InlineData(50_000, 1_000, 1), InlineData(50_000, 20_000, 1), InlineData(50_000, 20_000, 4)]
+    public void A_join_that_becomes_one_row_is_that_of_plain_loops(int rows, int others, int times)
+    {
+        var host = Build.Load(Totals).GetType("Host")!;
+        foreach (var device in (Device[])[Device.Scalar, .. Devices.Parallel])
+        {
+            var (expected, given) = ((string, string))host.GetMethod("Of")!.Invoke(null, [rows, others, times, device])!;
+            Assert.True(expected == given, $"{device.Name}: {given}, expected {expected}");
+        }
+    }
 }

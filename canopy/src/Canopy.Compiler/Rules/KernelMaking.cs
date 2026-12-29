@@ -36,7 +36,7 @@ static class KernelMaking
     static Facts<BackEnd> BackEnds(Table<Partition> partitions) =>
         from partition in partitions.Rows select new BackEnd(partition, IsProcessor(partition.Target), IsProcessor(partition.Target));
 
-    const int Forms = (int)KernelForm.Classify + 1;
+    const int Forms = (int)KernelForm.Total + 1;
 
     // A card goes about a kernel as its form says. The CPU has no table of chains to make in a kernel of its own, and no stages: what changes
     // columns, or leaves rows out in them, does that where they are.

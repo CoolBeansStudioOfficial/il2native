@@ -408,7 +408,7 @@ public static class Framing
         from one in fillers.Rows
         where one.Role == Role.Body && one.In.Target == Target.Cpu
         from line in one.Lines.Rows
-        where line.Do is Act.NewArray or Act.MeetNew or Act.AddTo
+        where line.Do is Act.NewArray or Act.MeetNew or Act.AddTo or Act.PutTogether
         from kernel in one.Whole
         select new IsPrepared(kernel);
 

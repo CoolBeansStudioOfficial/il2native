@@ -15,7 +15,7 @@ static class CpuCode
 
     static bool IsPiece(Act act) => act is >= Act.Has and <= Act.OverSet;
 
-    static bool IsStored(Act act) => act is >= Act.Store and <= Act.CountMade;
+    static bool IsStored(Act act) => act is >= Act.Store and <= Act.CountMade or Act.PutTogether;
 
     /// <summary>What a place of a kernel says, or a line of the body that belongs there.</summary>
     internal static Write Text(Ref<Filled> place, Ref<Instruction> line) => place.Spot.Filling switch
@@ -28,8 +28,12 @@ static class CpuCode
         Filling.Before => line.Do == Act.NewArray ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new int[") + Number(line.A) + Write.Text("];\n")
             : line.Do == Act.MeetNew ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new global::Canopy.Cpu.Meeting(") + Number(line.A) + Write.Text(");\n")
             : line.Do == Act.AddTo ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new global::Canopy.Cpu.Sums(") + Column(line.A) + Write.Text(", o.IsShared);\n")
+            : line.Do == Act.PutTogether ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + (line.A == 1 ? Write.Text(" = 0L;") : line.A == 2 ? Write.Text(" = long.MaxValue;") : Write.Text(" = long.MinValue;"))
+                + Write.Text("\n") + Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text("_made = 0L;\n")
             : Write.Nothing,
-        Filling.After => line.Do == Act.AddTo ? Texts.Indent(place.Spot.Depth) + Name(line) + Write.Text(".Finish();\n") : Write.Nothing,
+        Filling.After => line.Do == Act.AddTo ? Texts.Indent(place.Spot.Depth) + Name(line) + Write.Text(".Finish();\n")
+            : line.Do == Act.PutTogether ? Texts.Indent(place.Spot.Depth) + Write.Text("if (") + Name(line) + Write.Text("_made != 0) o.AddTotal(") + Name(line) + Write.Text(", ") + Name(line) + Write.Text("_made") + Key(line, 1) + Key(line, 2) + Key(line, 3) + Write.Text(");\n")
+            : Write.Nothing,
         _ => Write.Bytes(place.Spot.Text) + Fill(place),
     };
 
@@ -301,6 +305,9 @@ static class CpuCode
             + Column(line.A) + Write.Text("[") + Name(line) + Write.Text("])\n"),
     };
 
+    /// <summary>A number of the key of the one row that all become, if it has so many.</summary>
+    static Write Key(Ref<Instruction> line, int operand) => line.Operands.At(operand) is null ? Write.Nothing : Write.Text(", (long)") + Of(line, operand);
+
     // What rows store.
 
     /// <summary>A value as the number that stands for it in a column.</summary>
@@ -339,6 +346,9 @@ static class CpuCode
         Act.SpreadRaise => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") o.Spread.Raise(") + Spread(line) + Write.Text(", c") + Of(line, 3) + Write.Text(", ") + Of(line, 2) + Write.Text(");\n"),
         Act.Start => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") o.Spread.Start(") + Of(line, 1) + Write.Text(", ") + Of(line, 2) + Write.Text(", (uint)") + Of(line, 3) + Write.Text(");\n"),
         Act.AddTo => Texts.Indent(depth) + Name(line) + Write.Text(".Add(") + Of(line, 0) + Write.Text(", ") + Of(line, 1) + Write.Text(");\n"),
+        Act.PutTogether => Texts.Indent(depth) + Name(line) + Write.Text(" = ")
+            + (line.A == 1 ? Name(line) + Write.Text(" + ") + AsStored(line, 0, true) : (line.A == 2 ? Write.Text("global::System.Math.Min(") : Write.Text("global::System.Math.Max(")) + Name(line) + Write.Text(", ") + AsStored(line, 0, true) + Write.Text(")"))
+            + Write.Text(";\n") + Texts.Indent(depth) + Name(line) + Write.Text("_made++;\n"),
         Act.CountRow => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") number++;\n"),
         Act.Grow => Texts.Indent(depth) + Write.Text("if (made") + ResultNumber(line) + Write.Text(" == ") + ResultName(line) + Write.Text(".Size) { ") + ResultName(line) + Write.Text(".Grow(); ")
             // Where rows are folded, there are fewer of them afterwards.

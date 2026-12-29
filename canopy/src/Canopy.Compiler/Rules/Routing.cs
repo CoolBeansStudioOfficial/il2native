@@ -83,7 +83,7 @@ public enum Purpose
 [Stage(
     Reads = [
         typeof(Partition), typeof(DividedRule), typeof(OwnerIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn),
-        typeof(TableColumn), typeof(Slot), typeof(RouteOf), typeof(RouteFrom), typeof(Has), typeof(NeededAfter), typeof(LastOver), typeof(LeavesOut), typeof(LeavesOutLast), typeof(Running), typeof(IsPlain), typeof(IsStored), typeof(IsNaming),
+        typeof(KeyVaries), typeof(TableColumn), typeof(Slot), typeof(RouteOf), typeof(RouteFrom), typeof(Has), typeof(NeededAfter), typeof(LastOver), typeof(LeavesOut), typeof(LeavesOutLast), typeof(Running), typeof(IsPlain), typeof(IsStored), typeof(IsNaming),
         typeof(Stores), typeof(Always), typeof(AlwaysGiven), typeof(Computes), typeof(WordsOfOrder), typeof(NeededTotal), typeof(PlacedGroup), typeof(IsComposed), typeof(Ending), typeof(GrownOf), typeof(GrownFact)])]
 public static class Routing
 {
@@ -180,7 +180,7 @@ public static class Routing
         let place = PlaceOf(one.Output, StoredBy, one.Drive)
         let over = OverOf(one.In.Target, one.Relation)
         select new Running(
-            one.In, TimeOf(one, place), one.Drive, kind, FormOf(kind), BodyAt(place), RowsOf(over, first, one.Drive), over, Shaping.RouteOrNone(one.Relation), first, one.Makes, one.Output, 0);
+            one.In, TimeOf(one, place), one.Drive, kind, IsOneTotal(one) ? KernelForm.Total : FormOf(kind), BodyAt(place), RowsOf(over, first, one.Drive), over, Shaping.RouteOrNone(one.Relation), first, one.Makes, one.Output, 0);
 
     // Before rows are put next to each other, those of each are counted.
     [Rule]
@@ -344,6 +344,16 @@ public static class Routing
     /// </summary>
     static bool IsAddedUp(Ref<Ending> one) =>
         one.In.Target == Target.Cpu && one.Makes == Purpose.Fact && one.Loop == 0 && one.Output.Declared is { } fact && FoldOf(fact) != 0 && IsKeyedByValues(fact);
+
+    /// <summary>
+    /// Whether all that a rule makes on a processor becomes one row: its key is written there, and what is said of it is a sum, or the least or the most. Then nothing has to be written for each,
+    /// and no table is asked. A rule without steps that go over other rows goes over several at once, and those that it keeps are put together so.
+    /// </summary>
+    static bool IsOneTotal(Ref<Ending> one) =>
+        one.In.Target == Target.Cpu && one.Makes == Purpose.Fact && one.Loop == 0 && one.Relation.LastOver is not null && !one.Output.KeyVaries
+        && one.Output.Declared is { } fact && FoldOf(fact) is 1 or 2 or 3 && fact.Keys is > 0 and <= 3 && IsShort(fact.Columns.At(0)) && IsShort(fact.Columns.At(fact.Keys / 2)) && IsShort(fact.Columns.At(fact.Keys - 1));
+
+    static bool IsShort(Ref<Field>? column) => column is { } one && one.Type.Form == TypeForm.Primitive && one.Type.Primitive is Primitive.I32 or Primitive.U32;
 
     /// <summary>Whether neither of the first two columns of the key is a row.</summary>
     internal static bool IsKeyedByValues(Ref<Declared> fact) =>

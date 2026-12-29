@@ -231,6 +231,9 @@ public enum Act
 
     /// <summary>What a body gives to whoever wrote it. A is its number.</summary>
     Give,
+
+    /// <summary>Puts the first operand together with all before it, for one row whose key the others are. A is how, as <see cref="Parallel.Produce"/> numbers it.</summary>
+    PutTogether,
 }
 
 /// <summary>One line of a kernel, or a piece of one. All of them are in their order.</summary>

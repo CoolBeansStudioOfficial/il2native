@@ -249,6 +249,9 @@ public enum KernelForm
 
     /// <summary>Rows write which class of them they are, for a table that is for classes.</summary>
     Classify,
+
+    /// <summary>Rows make any number of others that are all put together into one, on a processor: a total of all, or the smallest or largest. It stays at hand until the last.</summary>
+    Total,
 }
 
 /// <summary>One thing that a body does for its row.</summary>

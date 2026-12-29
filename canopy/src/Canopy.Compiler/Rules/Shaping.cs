@@ -20,6 +20,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>The rows that something puts in an order or into groups: a relation, or a rule that writes bytes.</summary>
 [Fact(Combine.Only)] public readonly partial record struct InputRows(Ref<Node> Node, Ref<Node> Input);
 
+/// <summary>That rows of a rule may have different keys, because a column of the key is no number that is written there.</summary>
+[Fact(Combine.Any)] public readonly partial record struct KeyVaries(Ref<Node> Output);
+
 /// <summary>That a route has a step that leaves out rows.</summary>
 [Fact(Combine.Any)] public readonly partial record struct LeavesOut(Ref<Node> Relation);
 
@@ -63,6 +66,10 @@ public static class Shaping
     [Rule]
     static Facts<IsUsedBesides> InKeys(Table<Inside> parts) =>
         from part in parts.Rows where part.Of.Kind == NodeKind.Emit from fact in part.Of.Declared where part.Place < fact.Keys && part.Part.Kind == NodeKind.Local select new IsUsedBesides(part.Part);
+
+    [Rule]
+    static Facts<KeyVaries> Keys(Table<Inside> parts) =>
+        from part in parts.Rows where part.Of.Kind == NodeKind.Emit from fact in part.Of.Declared where part.Place < fact.Keys && part.Part.Kind != NodeKind.Const select new KeyVaries(part.Of);
 
     [Rule]
     static Facts<CutAt> Cuts(Table<Node> nodes, Table<Inside> parts) =>
