@@ -763,6 +763,19 @@ partial class CpuRun
         var shares = workers with { Grain = Math.Max(1, workers.Grain / Math.Max(1, longest)) };
         var parts = new CpuRows[shares.PartsOf(rows)];
         var (kernel, kinds) = (program.Cpu[produce.Kernel], Kinds(produce.Writes));
+        if (parts.Length > 1 && rows >= 8L * workers.Bounds.TurnRows && produce.Folds == 0 && !produce.IsSet)
+        {
+            // Blocks are as large as parts are otherwise: a kernel looks at its first rows to see how to go on, and what so many rows make still stays in the last cache.
+            var size = Math.Max(workers.Bounds.TurnRows, rows / parts.Length + 1);
+            MakeInTurn(kernel, rows, size, [kinds], [0], most: rows, (from, to, mine) => Run(kernel, from, to, mine[0]), (_, count, made) =>
+            {
+                counts[produce.Made] = count;
+                folded[produce.Made] = 0;
+                for (var c = 0; c < made.Length; c++) columns[produce.Writes[c]] = made[c];
+            });
+            return;
+        }
+
         var room = arrays.RoomFor(kernel, 0, rows) / parts.Length;
         var seen = produce.Folds != 0 && workers.Count > 1 && parts.Length > 1 ? new SeenTogether(rows, workers) : null;
         // Rows that are put together say nothing by their order.
@@ -1268,90 +1281,129 @@ partial class CpuRun
     }
 
     /// <summary>
-    /// Makes rows that several cores put where they belong as they come. A core makes those of a block, which stay in its own cache, waits until the block before says where they begin, says the same to
-    /// the next, and moves them there. So what is made goes through the memory once, which is what many rows take longest for, and no pass counts them first. Graphics cards do the same, tile by tile.
+    /// Makes rows that several cores put where they belong as they come. A core makes those of a block, which stay in its own cache. As soon as those of all blocks before are counted it is known where they
+    /// begin, and then they are moved there. So what is made goes through the memory once, which is what many rows take longest for, and no pass counts them first. Graphics cards do the same, tile by
+    /// tile. No core waits for a block that takes long: it goes on with others, and whoever finds that rows have their place moves them.
     /// </summary>
-    void MakeInTurn(Along along, CpuKernel kernel, int rows)
+    /// <param name="size">How many rows a block has.</param>
+    /// <param name="kinds">The columns of each result.</param>
+    /// <param name="which">The numbers by which the kernel's results are known.</param>
+    /// <param name="most">At how many there is room for as many rows of each result, where no run before has said how many they are.</param>
+    /// <param name="run">Makes the rows of a block, from one row to another.</param>
+    /// <param name="give">Takes how many rows of a result there are, and its columns, which may be longer.</param>
+    void MakeInTurn(CpuKernel kernel, int rows, int size, string[] kinds, int[] which, int most, Action<int, int, CpuRows[]> run, Action<int, int, Array[]> give)
     {
-        // Which results, how many rows there are of each so far, and how many there is room for: as many as the last time and a little more, or at most one for each row.
-        int[] which = [.. along.Results.Index().Where(r => r.Item.Every < 0).Select(r => r.Index)];
-        var kinds = which.Select(r => Kinds(along.Results[r].Columns)).ToArray();
-        var room = which.Select(r => arrays.RoomFor(kernel, r, rows) is > 0 and var known ? Math.Min(known, rows) : rows).ToArray();
+        var room = which.Select(r => arrays.RoomFor(kernel, r, rows) is > 0 and var known ? known : most).ToArray();
         var whole = kinds.Select((of, r) => of.Select(kind => kind == 'w' ? (Array)Wide(room[r]) : Narrow(room[r])).ToArray()).ToArray();
-        var made = new long[which.Length];
-        var (size, next, turn, isStopped) = (workers.Bounds.TurnRows, 0, 0, false);
+        var made = new long[kinds.Length];
         var blocks = (int)(((long)rows + size - 1) / size);
-        // The blocks from the first one on that found no room, in their order.
+        var (next, turn, isLate, isStopped) = (0, 0, false, false);
+        // What each block made, until it has its place. From the first one on that finds no room, all keep it to the end.
+        var done = new CpuRows[blocks][];
         var late = new List<(long[] Begins, CpuRows[] Rows)>();
+        var placed = new System.Collections.Concurrent.ConcurrentQueue<(long[] Begins, CpuRows[] Rows)>();
+        var idle = new System.Collections.Concurrent.ConcurrentBag<CpuRows[]>();
         workers.Each(workers.Count, _ =>
         {
-            CpuRows[] New() => [.. kinds.Select(of => new CpuRows(of, arrays, size + Vector<int>.Count))];
-            var (mine, begins) = (New(), new long[which.Length]);
             try
             {
-                while (!Volatile.Read(ref isStopped) && Interlocked.Increment(ref next) - 1 is var block && block < blocks)
-                {
-                    foreach (var one in mine) one.Count = 0;
-                    var results = new CpuRows[along.Results.Length];
-                    for (var r = 0; r < which.Length; r++) results[which[r]] = mine[r];
-                    Run(kernel, block * size, (int)Math.Min((block + 1L) * size, rows), new("") { Carried = [], IsShared = true, Results = results });
-
-                    var spin = new SpinWait();
-                    while (Volatile.Read(ref turn) != block)
-                    {
-                        if (Volatile.Read(ref isStopped)) return;
-                        spin.SpinOnce(sleep1Threshold: -1);
-                    }
-
-                    var isLate = late.Count > 0;
-                    for (var r = 0; r < which.Length; r++)
-                    {
-                        begins[r] = made[r];
-                        made[r] += mine[r].Count;
-                        isLate |= made[r] > room[r];
-                    }
-
-                    if (isLate) late.Add(([.. begins], mine));
-                    Volatile.Write(ref turn, block + 1);
-                    if (isLate) mine = New();
-                    else
-                        for (var r = 0; r < which.Length; r++) Move(mine[r], whole[r], begins[r]);
-                }
+                Work();
             }
             catch
             {
+                // Nobody waits for the block that this one had.
                 Volatile.Write(ref isStopped, true);
                 throw;
             }
-
-            foreach (var one in mine) one.GiveBack();
         });
 
-        for (var r = 0; r < which.Length; r++)
+        void Work()
         {
-            var result = along.Results[which[r]];
+            for (int block; !Volatile.Read(ref isStopped) && (block = Interlocked.Increment(ref next) - 1) < blocks;)
+            {
+                if (!idle.TryTake(out var mine)) mine = [.. kinds.Select(of => new CpuRows(of, arrays, size + Vector<int>.Count) { IsShared = true })];
+                run(block * size, (int)Math.Min((block + 1L) * size, rows), mine);
+                lock (done)
+                {
+                    done[block] = mine;
+                    for (; turn < blocks && done[turn] is { } first; turn++)
+                    {
+                        var begins = (long[])made.Clone();
+                        for (var r = 0; r < made.Length; r++) isLate |= (made[r] += first[r].Count) > room[r];
+                        if (isLate) late.Add((begins, first));
+                        else placed.Enqueue((begins, first));
+                    }
+                }
+
+                MovePlaced();
+            }
+
+            // The last rows have their places when the last block is done, and then all cores move them.
+            for (var spin = new SpinWait(); Volatile.Read(ref turn) < blocks && !Volatile.Read(ref isLate) && !Volatile.Read(ref isStopped);)
+            {
+                spin.SpinOnce(sleep1Threshold: -1);
+                MovePlaced();
+            }
+
+            MovePlaced();
+        }
+
+        foreach (var one in idle)
+            foreach (var part in one) part.GiveBack();
+        for (var r = 0; r < kinds.Length; r++)
+        {
             arrays.Learn(kernel, which[r], rows, made[r]);
-            counts[result.Rows] = Rows(made[r], kinds[r].Sum(k => k == 'w' ? 8 : 4));
+            var count = Rows(made[r], kinds[r].Sum(k => k == 'w' ? 8 : 4));
             if (late.Count > 0)
             {
-                Array[] more = [.. kinds[r].Select(kind => kind == 'w' ? (Array)Wide((int)made[r]) : Narrow((int)made[r]))];
+                Array[] more = [.. kinds[r].Select(kind => kind == 'w' ? (Array)Wide(count) : Narrow(count))];
                 for (var c = 0; c < more.Length; c++)
                 {
                     Array.Copy(whole[r][c], more[c], late[0].Begins[r]);
                     Return(whole[r][c]);
                 }
 
-                foreach (var (begins, blockRows) in late) Move(blockRows[r], more, begins[r]);
+                workers.Each(late.Count, i => Move(late[i].Rows[r], more, late[i].Begins[r]));
                 whole[r] = more;
+                foreach (var (_, rowsOfBlock) in late) rowsOfBlock[r].GiveBack();
             }
 
-            for (var c = 0; c < whole[r].Length; c++) columns[result.Columns[c]] = whole[r][c];
+            give(r, count, whole[r]);
+        }
+
+        void MovePlaced()
+        {
+            while (placed.TryDequeue(out var one))
+            {
+                for (var r = 0; r < kinds.Length; r++)
+                {
+                    Move(one.Rows[r], whole[r], one.Begins[r]);
+                    one.Rows[r].Count = 0;
+                }
+
+                idle.Add(one.Rows);
+            }
         }
 
         static void Move(CpuRows from, Array[] to, long at)
         {
             for (var c = 0; c < to.Length; c++) Array.Copy(from.Columns[c], 0, to[c], at, from.Count);
         }
+    }
+
+    void MakeInTurn(Along along, CpuKernel kernel, int rows)
+    {
+        int[] which = [.. along.Results.Index().Where(r => r.Item.Every < 0).Select(r => r.Index)];
+        MakeInTurn(kernel, rows, workers.Bounds.TurnRows, [.. which.Select(r => Kinds(along.Results[r].Columns))], which, most: rows, (from, to, mine) =>
+        {
+            var results = new CpuRows[along.Results.Length];
+            for (var r = 0; r < which.Length; r++) results[which[r]] = mine[r];
+            Run(kernel, from, to, new("") { Carried = [], IsShared = true, Results = results });
+        }, (r, count, made) =>
+        {
+            counts[along.Results[which[r]].Rows] = count;
+            for (var c = 0; c < made.Length; c++) columns[along.Results[which[r]].Columns[c]] = made[c];
+        });
     }
 
     /// <summary>
