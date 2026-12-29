@@ -521,7 +521,7 @@ public static class Framing
     [Rule]
     static Facts<Repeated> Directly(Table<Filler> fillers) =>
         from body in fillers.Rows
-        where body.AheadEnd is not null && (body.MoreWords ?? 0) < 2
+        where body.AheadEnd is not null && body.MoreWords < 2
         from first in body.FirstDoing
         from members in body.AheadMembers
         from kernel in body.Whole
@@ -563,7 +563,7 @@ public static class Framing
     [Rule]
     static Facts<Repeated> Sampling(Table<Filler> fillers) =>
         from body in fillers.Rows
-        where body.AheadEnd is not null && (body.MoreWords ?? 0) < 2
+        where body.AheadEnd is not null && body.MoreWords < 2
         from first in body.FirstDoing
         from members in body.AheadMembers
         from kernel in body.Whole
@@ -573,7 +573,7 @@ public static class Framing
     [Rule]
     static Facts<IsFinding> Finding(Table<Filler> fillers) =>
         from body in fillers.Rows
-        where body.AheadEnd is not null && body.AheadMembers is not null && (body.MoreWords ?? 0) < 2
+        where body.AheadEnd is not null && body.AheadMembers is not null && body.MoreWords < 2
         from kernel in body.Whole
         where kernel.Role == Role.Stream
         select new IsFinding(kernel);
