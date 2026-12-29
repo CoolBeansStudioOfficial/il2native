@@ -4,6 +4,11 @@ using Canopy.Scalar;
 
 namespace Canopy.Parallel;
 
+/// <summary>The columns of a finished table.</summary>
+/// <param name="Rows">How many rows it has. A column may be longer.</param>
+/// <param name="Columns">Null for one that only says of each row which it is.</param>
+sealed record FinishedColumns(int Rows, Array?[] Columns);
+
 /// <summary>What a parallel back end gives back.</summary>
 sealed record DeviceResult(RunStatus Status, string? Problem, long Memory, IReadOnlyList<RuleCost> Costs)
 {
@@ -14,10 +19,10 @@ sealed record DeviceResult(RunStatus Status, string? Problem, long Memory, IRead
     public RunOptions? Next { get; init; }
 
     /// <summary>The columns of each fact in the schedule, or null for those nobody asked for.</summary>
-    public IReadOnlyList<Array[]?> Facts { get; init; } = [];
+    public IReadOnlyList<FinishedColumns?> Facts { get; init; } = [];
 
     /// <summary>The keys of each fact's unknown sets.</summary>
-    public IReadOnlyList<Array[]?> Unknown { get; init; } = [];
+    public IReadOnlyList<FinishedColumns?> Unknown { get; init; } = [];
 
     /// <summary>The time from the first step to the last.</summary>
     public TimeSpan Computation { get; init; }
@@ -62,7 +67,7 @@ public sealed class FinishedTables
             throw new InvalidOperationException($"{typeof(T).Name} is not an output, and the run finished without capturing its tables.");
         return new FactRows<T>(T.Info, store, Set(columns), result.Unknown[position] is { } keys ? Set(keys) : null);
 
-        ColumnSet Set(Array[] given) => new(T.Info.Columns, given[0].Length, store, given);
+        ColumnSet Set(FinishedColumns given) => new(T.Info.Columns, given.Rows, store, given.Columns);
     }));
 }
 

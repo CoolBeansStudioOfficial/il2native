@@ -189,15 +189,33 @@ partial class CpuRun
         }
     }
 
-    /// <summary>A finished table's columns. A kernel may have made room for more rows than there are.</summary>
-    Array[] Gather(int[] table, int rows) =>
-        [.. table.Select(c => columns[c] switch
+    /// <summary>Makes a column that says of each row which it is, unless nothing reads it.</summary>
+    void MakeNumbers(int column, int rows)
+    {
+        if (schedule.Numbers.TryGetValue(column, out var isRead) && !isRead) return;
+        var numbers = NewNarrow(column, rows);
+        workers.For(rows, (_, from, to) =>
         {
-            int[] narrow when narrow.Length > rows => Cut(c, narrow, rows),
-            long[] wide when wide.Length > rows => Cut(c, wide, rows),
+            var i = from;
+            for (; i <= to - Vector<int>.Count; i += Vector<int>.Count) (new Vector<int>(i) + Vector<int>.Indices).CopyTo(numbers, i);
+            for (; i < to; i++) numbers[i] = i;
+        });
+    }
+
+    /// <summary>
+    /// A finished table's columns. A kernel may have made room for more rows than there are. New memory takes longer to get than to write, so a large column that is little longer is handed out as it
+    /// is, and otherwise its rows are copied and it is used again.
+    /// </summary>
+    FinishedColumns Gather(int[] table, int rows) =>
+        new(rows, [.. table.Select(c => columns[c] switch
+        {
+            null when schedule.Numbers.ContainsKey(c) => null,
+            { } column when column.Length == rows || (rows >= Arrays.Large && column.Length - rows <= rows / 4) => column,
+            int[] narrow => Cut(c, narrow, rows),
+            long[] wide => Cut(c, wide, rows),
             { } whole => whole,
             null => schedule.Columns[c] == 'w' ? (Array)new long[rows] : new int[rows],
-        })];
+        })]);
 
     /// <summary>The first entries of a column, so that its longer array can be used again. Another table may have the same column.</summary>
     T[] Cut<T>(int number, T[] column, int rows)
@@ -377,6 +395,7 @@ partial class CpuRun
             case Parallel.RunningTotal running: Execute(running); break;
             case Take take: Execute(take); break;
             case Concat concat: Execute(concat); break;
+            case Scatter numbers when schedule.Numbers.ContainsKey(numbers.Result): MakeNumbers(numbers.Result, counts[numbers.Rows]); break;
             case Scatter scatter: Execute(scatter); break;
             case Produce produce: Execute(produce); break;
             case Along along: Execute(along); break;
@@ -1145,7 +1164,8 @@ partial class CpuRun
         foreach (var result in along.Results.Where(r => r.Every >= 0))
         {
             counts[result.Rows] = counts[result.Every];
-            foreach (var column in result.Columns) New(column, counts[result.Every]);
+            if (result.IsNumbered) MakeNumbers(result.Columns[0], counts[result.Every]);
+            foreach (var column in result.Columns.AsSpan(result.IsNumbered ? 1 : 0)) New(column, counts[result.Every]);
         }
 
         // Where nothing is carried and every row has every result, there is nothing to put together.

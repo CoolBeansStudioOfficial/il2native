@@ -21,20 +21,22 @@ public sealed class ColumnSet
         small = [.. kinds.Select(kind => kind == 's' ? new byte[rows] : null)];
     }
 
-    /// <summary>Takes columns that are filled already. The last ones may be missing, and then hold nothing with a meaning.</summary>
-    internal ColumnSet(string kinds, int rows, Store store, Array[] columns)
+    /// <summary>
+    /// Takes columns that are filled already, and may be longer than there are rows. The last ones may be missing, and then hold nothing with a meaning. One that is null says of each row which it is.
+    /// </summary>
+    internal ColumnSet(string kinds, int rows, Store store, Array?[] columns)
     {
         (Rows, this.store) = (rows, store);
-        narrow = [.. kinds.Select((kind, i) => kind != 'n' ? null : i < columns.Length ? (int[])columns[i] : new int[rows])];
-        wide = [.. kinds.Select((kind, i) => kind != 'w' ? null : i < columns.Length ? (long[])columns[i] : new long[rows])];
-        small = [.. kinds.Select((kind, i) => kind != 's' ? null : i < columns.Length ? (byte[])columns[i] : new byte[rows])];
+        narrow = [.. kinds.Select((kind, i) => kind != 'n' ? null : i < columns.Length ? (int[]?)columns[i] : new int[rows])];
+        wide = [.. kinds.Select((kind, i) => kind != 'w' ? null : i < columns.Length ? (long[]?)columns[i] : new long[rows])];
+        small = [.. kinds.Select((kind, i) => kind != 's' ? null : i < columns.Length ? (byte[]?)columns[i] : new byte[rows])];
     }
 
     public int Rows { get; }
 
     internal int Count => narrow.Length;
 
-    internal Array this[int column] => (Array?)narrow[column] ?? (Array?)wide[column] ?? small[column]!;
+    internal Array this[int column] => (Array?)narrow[column] ?? (Array?)wide[column] ?? (Array?)small[column] ?? (narrow[column] = [.. Enumerable.Range(0, Rows)]);
 
     internal void Replace(int column, Array values)
     {
@@ -71,17 +73,18 @@ public sealed class ColumnSet
         narrow[column + 1]![row] = value.Count;
     }
 
-    public int Narrow(int column, int row) => narrow[column]![row];
+    /// <summary>A number of 32 bits. A column that is not there says which row it is.</summary>
+    public int Narrow(int column, int row) => narrow[column] is { } numbers ? numbers[row] : row;
 
     public int Small(int column, int row) => small[column]![row];
 
     public long Wide(int column, int row) => wide[column]![row];
 
-    public Ref<T> Ref<T>(int column, int row) where T : struct => new(store, narrow[column]![row]);
+    public Ref<T> Ref<T>(int column, int row) where T : struct => new(store, Narrow(column, row));
 
     public Ref<T>? OptionalRef<T>(int column, int row) where T : struct =>
-        narrow[column]![row] is >= 0 and var index ? new(store, index) : null;
+        Narrow(column, row) is >= 0 and var index ? new(store, index) : null;
 
     public Range<T> Range<T>(int column, int row) where T : struct =>
-        new(store, narrow[column]![row], narrow[column + 1]![row]);
+        new(store, Narrow(column, row), Narrow(column + 1, row));
 }

@@ -629,13 +629,13 @@ sealed unsafe class CudaSession : IDisposable
         if (total > publishedSize)
             return new(RunStatus.NeedsMoreRoom, $"The answer takes {total} bytes, more than was kept ready to read it back.", (long)Math.Max((ulong)most, total), costs) { Computation = computation, Next = next };
         var at = 0UL;
-        var columns = new Dictionary<int, Array>();
+        var columns = new Dictionary<int, Array?>();
         foreach (var o in recording.Outputs)
         {
             var count = (int)final[o.Rows];
             if (o.IsNumbers)
             {
-                columns[o.Column] = WebGpu.GpuSession.Numbered(count);
+                columns[o.Column] = null;
                 continue;
             }
 
@@ -649,9 +649,9 @@ sealed unsafe class CudaSession : IDisposable
         {
             Computation = computation,
             Next = next,
-            Facts = [.. schedule.Facts.Select(f => f.IsOutput || options.Capture ? f.Columns.Select(c => columns[c]).ToArray() : null)],
-            Unknown = [.. schedule.Facts.Select(f => f.UnknownRows != 0 && (f.IsOutput || options.Capture) ? f.Unknown.Select(c => columns[c]).ToArray() : null)],
-            Written = written.Values.ToDictionary(r => r.Name, r => (byte[])columns[r.Bytes]),
+            Facts = [.. schedule.Facts.Select(f => f.IsOutput || options.Capture ? new FinishedColumns((int)final[CudaRecording.Rows(f.Rows)], [.. f.Columns.Select(c => columns[c])]) : null)],
+            Unknown = [.. schedule.Facts.Select(f => f.UnknownRows != 0 && (f.IsOutput || options.Capture) ? new FinishedColumns((int)final[CudaRecording.Rows(f.UnknownRows)], [.. f.Unknown.Select(c => columns[c])]) : null)],
+            Written = written.Values.ToDictionary(r => r.Name, r => (byte[])columns[r.Bytes]!),
         };
     }
 

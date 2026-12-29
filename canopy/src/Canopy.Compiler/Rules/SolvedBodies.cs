@@ -635,11 +635,15 @@ public static class GivingTelling
         select new Reckoning(
             one.In, one.Body, SolvedMarks.Of(one.Result, SolvedMarks.To), Reckoned.Leaf, 0, SolvedMarks.Nowhere(), SolvedMarks.Nowhere(), row, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
 
+    /// <summary>Whether a column that a result has for every row says which row it is. What runs the kernel knows that, and writes it only for commands that read it.</summary>
+    static bool IsRowItself(Ref<ToldResult> one, Ref<Inside> column) => IsCpu(one) && one.Goes == Landing.Every && column.Place == 0;
+
     [Rule]
     static Facts<Reckoning> Values(Table<ToldResult> all, Table<Inside> columns) =>
         from one in all.Rows
         where IsStored(one)
         join column in columns.Rows on one.Result.Second equals (Ref<Node>?)column.Of
+        where !IsRowItself(one, column)
         select new Reckoning(
             one.In, one.Body, SolvedMarks.Of(column.Part, SolvedMarks.ColumnValue), Reckoned.Under, 0, SolvedMarks.Nowhere(), SolvedMarks.Nowhere(), column.Part, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
 
@@ -660,7 +664,7 @@ public static class GivingTelling
         from one in all.Rows
         where IsStored(one)
         join column in columns.Rows on one.Result.Second equals (Ref<Node>?)column.Of
-        where one.Goes != Landing.OwnPlace || column.Place > 0
+        where (one.Goes != Landing.OwnPlace || column.Place > 0) && !IsRowItself(one, column)
         select new Happens(
             one.In, one.Body, At(one, SolvedMarks.Gives + column.Place), SaysNone(one) ? Happening.Put : Happening.PutAll, 0, new Label(one.First.As, one.First.Of, one.First.Part + Labels.PartOf(column.Place, 0)),
             SaysNone(one) ? SolvedMarks.Of(one.Result, SolvedMarks.ReferredColumns + column.Place) : SolvedMarks.Of(column.Part, SolvedMarks.ColumnValue), RowOf(one), Marks.Kernel(), null, null, SolvedMarks.Nowhere());

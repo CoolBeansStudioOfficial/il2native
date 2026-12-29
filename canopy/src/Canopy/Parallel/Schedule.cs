@@ -42,18 +42,20 @@ public sealed class Schedule
     internal Liveness Ends => field ??= new(this, keepsFacts: false, Commands);
 
     /// <summary>
-    /// The columns of facts that only say of each row which it is, and whether any command reads them. A graphics card does not send those to the host, which writes them itself,
-    /// and does not make them if nobody reads them there.
+    /// The columns of facts that only say of each row which it is, and whether any command reads them. They are not made if none does, and a graphics card
+    /// does not send them to the host: whoever looks at a row knows its number.
     /// </summary>
     internal IReadOnlyDictionary<int, bool> Numbers => field ??= FindNumbers();
 
     Dictionary<int, bool> FindNumbers()
     {
         var facts = Facts.SelectMany(f => f.Columns.Select(c => (c, f.Rows))).ToLookup(f => f.c, f => f.Rows);
-        return Commands.OfType<Scatter>()
-            .Where(s => s is { At: RowNumber, Value: RowNumber, Rest: null, IsWhole: true } && s.Rows == s.Places && facts[s.Result].Any() && facts[s.Result].All(rows => rows == s.Rows))
+        var scattered = Commands.OfType<Scatter>().Where(s => s is { At: RowNumber, Value: RowNumber, Rest: null, IsWhole: true } && s.Rows == s.Places).Select(s => (By: (Command)s, s.Result, s.Rows));
+        var along = Commands.OfType<Along>().SelectMany(a => a.Results.Where(r => r.IsNumbered).Select(r => (By: (Command)a, Result: r.Columns[0], r.Rows)));
+        return scattered.Concat(along)
+            .Where(s => facts[s.Result].Any() && facts[s.Result].All(rows => rows == s.Rows))
             .Where(s => Commands.Sum(c => Liveness.WrittenBy(c).Count(w => w == s.Result)) == 1)
-            .ToDictionary(s => s.Result, s => Commands.Any(c => c != s && Liveness.ColumnsOf(c).Contains(s.Result)));
+            .ToDictionary(s => s.Result, s => Commands.Any(c => c != s.By && Liveness.ColumnsOf(c).Contains(s.Result)));
     }
 
     /// <summary>Where <see cref="Texts"/> begin after so many bytes of input.</summary>
@@ -264,7 +266,8 @@ public sealed record Along(int Kernel, int Measure, int Rows, int[] Reads, int[]
 /// <param name="Rows">The row count, or the number of bytes.</param>
 /// <param name="Bytes">The column of the bytes it writes, or -1 if it makes rows.</param>
 /// <param name="Every">If there is one fact for each row of a table, that table's row count. Each fact is put where its row is. Otherwise -1.</param>
-public sealed record AlongResult(int Rows, int[] Columns, int Bytes, int Every, int Folds = 0);
+/// <param name="IsNumbered">Whether the first of the columns only says of each row which it is, so that the kernel leaves it to whoever runs it.</param>
+public sealed record AlongResult(int Rows, int[] Columns, int Bytes, int Every, int Folds = 0, bool IsNumbered = false);
 
 /// <summary>
 /// Solves a tree from its roots down. From each row it climbs to the first one above that is solved, and solves everything

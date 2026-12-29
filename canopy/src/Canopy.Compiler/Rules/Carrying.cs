@@ -257,7 +257,8 @@ public static class Carrying
         2 => new Handed(Giving.List, Labels.One(), Stored.Narrow, 0),
         3 => one.Goes == Landing.Bytes ? Hand.NewColumn(Stored.Text) : Hand.Number(-1),
         // Only where it holds, so that a command without it is as before.
-        5 => one.Folds != 0 ? Hand.Number(one.Folds) : Hand.Nothing(),
+        5 => one.Folds != 0 || one.Goes == Landing.Every ? Hand.Number(one.Folds) : Hand.Nothing(),
+        6 => one.Goes == Landing.Every ? Hand.Flag(true) : Hand.Nothing(),
         _ => one.Goes is Landing.Place or Landing.OwnPlace ? Hand.Count(Labels.One()) : one.Goes == Landing.Every ? Hand.Count(rows) : Hand.Number(-1),
     };
 
@@ -265,7 +266,7 @@ public static class Carrying
     static Facts<Argument> Results(Table<GoingAlong> all, Table<ResultAlong> results) =>
         from one in all.Rows
         join result in results.Rows on new { one.In, one.At } equals new { result.In, result.At }
-        from slot in one.In.Slots.Part(0, 6).Rows
+        from slot in one.In.Slots.Part(0, 7).Rows
         let value = FieldOf(result, RowsThrough(one.Solved), slot.Number)
         where value.Is != Giving.Nothing
         select new Argument(one.In, one.At, Parameter.AlongResults, result.Item, slot.Number, 0, value, null);

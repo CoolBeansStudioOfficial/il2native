@@ -651,6 +651,7 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
         {
             Counts[result.Rows] = Counts[result.Every];
             foreach (var column in result.Columns) New(column, Counts[result.Every]);
+            if (result.IsNumbered) all.Apply(Counts[result.Every], row => Columns.Narrow(result.Columns[0])[row] = row);
         }
 
         var made = Made(along.Kernel, rows, i => new("")

@@ -323,16 +323,28 @@ sealed partial class GpuSession
         }
 
         var done = new DeviceResult(RunStatus.Done, null, most * 4, costs) { Computation = computation, Next = next };
-        return Given(schedule, options, done, Outputs(schedule, recording, final, (nint)outputs));
+        return Given(schedule, options, done, final, Outputs(schedule, recording, final, (nint)outputs));
     }
 
     /// <summary>A finished result with the columns that were asked for.</summary>
-    static DeviceResult Given(Schedule schedule, RunOptions options, DeviceResult done, Dictionary<int, Array> columns) => done with
+    static DeviceResult Given(Schedule schedule, RunOptions options, DeviceResult done, ReadOnlySpan<uint> state, Dictionary<int, Array?> columns)
     {
-        Facts = [.. schedule.Facts.Select(f => f.IsOutput || options.Capture ? f.Columns.Select(c => columns[c]).ToArray() : null)],
-        Unknown = [.. schedule.Facts.Select(f => f.UnknownRows != 0 && (f.IsOutput || options.Capture) ? f.Unknown.Select(c => columns[c]).ToArray() : null)],
-        Written = schedule.Rules.Where(r => r.Bytes >= 0).ToDictionary(r => r.Name, r => (byte[])columns[r.Bytes]),
-    };
+        var (facts, unknown) = (new FinishedColumns?[schedule.Facts.Count], new FinishedColumns?[schedule.Facts.Count]);
+        for (var i = 0; i < facts.Length; i++)
+        {
+            var fact = schedule.Facts[i];
+            if (!fact.IsOutput && !options.Capture) continue;
+            facts[i] = new((int)state[GpuRecording.Rows(fact.Rows)], [.. fact.Columns.Select(c => columns[c])]);
+            if (fact.UnknownRows != 0) unknown[i] = new((int)state[GpuRecording.Rows(fact.UnknownRows)], [.. fact.Unknown.Select(c => columns[c])]);
+        }
+
+        return done with
+        {
+            Facts = facts,
+            Unknown = unknown,
+            Written = schedule.Rules.Where(r => r.Bytes >= 0).ToDictionary(r => r.Name, r => (byte[])columns[r.Bytes]!),
+        };
+    }
 
     /// <summary>
     /// How many rounds to record after a run that took so many. Rounds without work still take a little time each. There are
@@ -381,18 +393,18 @@ sealed partial class GpuSession
         + ((schedule.BytesWithTexts(input.Bytes?.Length ?? 0) + 3L) / 4 + 3 & ~3L);
 
     /// <summary>The columns of the outputs, which follow one another.</summary>
-    static unsafe Dictionary<int, Array> Outputs(Schedule schedule, GpuRecording recording, ReadOnlySpan<uint> state, nint start)
+    static unsafe Dictionary<int, Array?> Outputs(Schedule schedule, GpuRecording recording, ReadOnlySpan<uint> state, nint start)
     {
         var bytes = (byte*)start;
         var sizes = schedule.Rules.Where(r => r.Bytes >= 0).ToDictionary(r => r.Bytes, r => GpuRecording.Rows(r.Rows));
-        var columns = new Dictionary<int, Array>();
+        var columns = new Dictionary<int, Array?>();
         var at = 0L;
         foreach (var output in recording.Outputs)
         {
             var rows = (int)state[output.Rows];
             if (output.IsNumbers)
             {
-                columns[output.Column] = Numbered(rows);
+                columns[output.Column] = null;
                 continue;
             }
 
@@ -423,24 +435,6 @@ sealed partial class GpuSession
             new ReadOnlySpan<T>((T*)from + first, end - first).CopyTo(array.AsSpan(first));
         });
         return array;
-    }
-
-    /// <summary>The numbers of so many rows. Several cores write many.</summary>
-    internal static int[] Numbered(int length)
-    {
-        const int Part = 1 << 18;
-        var array = GC.AllocateUninitializedArray<int>(length);
-        var parts = length / Part;
-        if (parts <= 2 || Environment.ProcessorCount == 1) Write(0, length);
-        else System.Threading.Tasks.Parallel.For(0, parts, part => Write((int)((long)length * part / parts), (int)((long)length * (part + 1) / parts)));
-        return array;
-
-        void Write(int from, int to)
-        {
-            var i = from;
-            for (; i <= to - Vector<int>.Count; i += Vector<int>.Count) (new Vector<int>(i) + Vector<int>.Indices).CopyTo(array, i);
-            for (; i < to; i++) array[i] = i;
-        }
     }
 
     static IReadOnlyList<RuleCost> Costs(Schedule schedule, ReadOnlySpan<uint> state, IReadOnlyList<int> passes, ReadOnlySpan<ulong> times)
