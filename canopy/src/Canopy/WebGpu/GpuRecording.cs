@@ -243,8 +243,9 @@ sealed class GpuRecording
 
     /// <summary>
     /// How many workgroups one of them has: so many that there are 16 for as many rows as have numbers, or, on a chip in the processor, 128, each in a submission of its own. Windows takes a
-    /// card away from a submission that keeps it busy for some two seconds. AMD's chip in a Ryzen 7 7800X3D has needed up to 36 ns for a pair (<see cref="GpuSession.IntegratedRow"/>), so 0.6 s
-    /// for the 17 million of one of these. All pairs of 30,000 rows with each other in one submission had it lost (2026-12-28).
+    /// card away from a submission that keeps it busy for some two seconds. All pairs of 30,000 rows with each other took AMD's chip
+    /// in a Ryzen 7 7800X3D 2.3 s in all, and in one submission it was sometimes lost and sometimes not (2026-12-28). A rule that does more with a pair takes up to 36 ns for each
+    /// (<see cref="GpuSession.IntegratedRow"/>), which is 0.6 s for the 17 million of one of these.
     /// </summary>
     readonly int groupsInBatch;
 
