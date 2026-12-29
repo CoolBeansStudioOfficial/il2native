@@ -1733,10 +1733,10 @@ partial class CpuRun
         var rows = counts[lookup.Rows];
         var left = lookup.Left < 0 ? null : columns.Narrow(lookup.Left);
         int[][] words = [.. lookup.Words.Select(columns.Narrow)];
-        var (index, places, shift) = IndexOf(lookup);
+        var (index, places, ints) = IndexOf(lookup);
         var groups = KeyIndex.GroupsFor(rows);
         // Lists that are met have an order, which a table has not.
-        if (program.KeyTables && lookup.Order is null && words.Length <= 2 && shift > 0 && rows > 0 && rows < 1 << 29 && KeyIndex.NumbersFor(groups, words.Length) <= Array.MaxLength)
+        if (program.KeyTables && lookup.Order is null && words.Length <= 2 && ints > 1 && rows > 0 && rows < 1 << 29 && KeyIndex.NumbersFor(groups, words.Length) <= Array.MaxLength)
         {
             var slots = NewNarrow(lookup.Members, Rows(KeyIndex.NumbersFor(groups, words.Length), 4));
             if (KeyIndex.Table(slots, groups, words, left, rows, lookup.IsAsked == true, workers) is { } table)
@@ -1750,11 +1750,11 @@ partial class CpuRun
         }
 
         var starts = NewNarrow(lookup.Start, places + 1);
-        var mayFilter = words.Length <= 2 && shift > 0 && lookup.Order is null;
+        var mayFilter = words.Length <= 2 && ints > 1 && lookup.Order is null;
         switch (words)
         {
-            case [var word] when shift == 0: Make(new ByNumber(index, left, word)); break;
-            case [var first, var second] when shift == 0: Make(new ByNumbers(index, left, first, second)); break;
+            case [var word] when ints == 1: Make(new ByNumber(index, left, word)); break;
+            case [var first, var second] when ints == 1: Make(new ByNumbers(index, left, first, second)); break;
             case [var word]: Make(new ByWord(index, left, word)); break;
             case [var first, var second]: Make(new ByTwoWords(index, left, first, second)); break;
             default: Make(new ByWords(index, left, words)); break;
@@ -1765,37 +1765,37 @@ partial class CpuRun
         if (lookup.Order is not { } order) return;
         var members = columns.Narrow(lookup.Members);
         var values = NewNarrow(lookup.Values!.Value, starts[places]);
-        Arranging.Arrange(starts, places, members, 1 << shift, shift == 0 ? 0 : words.Length, columns.Narrow(order), values, workers);
+        Arranging.Arrange(starts, places, members, ints, ints == 1 ? 0 : words.Length, columns.Narrow(order), values, workers);
         lengths[lookup.Values!.Value] = starts[places] / Math.Max(places, 1);
 
-        void Make<T>(T listed) where T : struct, IListed => Lists.Make(listed, rows, places, starts, total => NewNarrow(lookup.Members, Rows(mayFilter ? words.Length == 1 ? KeyFiltered<OneWord>.NumbersFor(places) : KeyFiltered<TwoWords>.NumbersFor(places) : (long)total << shift, 4)), workers, arrays);
+        void Make<T>(T listed) where T : struct, IListed => Lists.Make(listed, rows, places, starts, total => NewNarrow(lookup.Members, Rows(mayFilter ? words.Length == 1 ? KeyFiltered<OneWord>.NumbersFor(places) : KeyFiltered<TwoWords>.NumbersFor(places) : (long)total * ints, 4)), workers, arrays);
     }
 
     void Execute(Compose compose)
     {
         // Every key gets a number: its own place, or that of the first row that has it among all rows of the other side.
         var (fromRows, toRows) = (counts[compose.FromRows], counts[compose.ToRows]);
-        var (index, places, shift) = IndexOf(compose.ToWords, toRows, null);
+        var (index, places, ints) = IndexOf(compose.ToWords, toRows, null);
         var (fromKeys, toKeys) = (Narrow(fromRows), Narrow(toRows));
         int[][] fromWords = [.. compose.FromWords.Select(columns.Narrow)], toWords = [.. compose.ToWords.Select(columns.Narrow)];
         var (starts, members) = (Array.Empty<int>(), Array.Empty<int>());
-        if (shift > 0)
+        if (ints > 1)
         {
             starts = Narrow(places + 1);
             var listed = new ByWords(index, null, toWords);
-            members = Lists.Make(listed, toRows, places, starts, total => Narrow(Rows((long)total << shift, 4)), workers, arrays);
+            members = Lists.Make(listed, toRows, places, starts, total => Narrow(Rows((long)total * ints, 4)), workers, arrays);
         }
 
         Number(fromKeys, fromWords, fromRows);
         Number(toKeys, toWords, toRows);
-        if (shift > 0)
+        if (ints > 1)
         {
             Return(starts);
             Return(members);
         }
 
         var (from, to) = (columns.Narrow(compose.From), columns.Narrow(compose.To));
-        var keys = Math.Max(shift > 0 ? toRows : places, 1);
+        var keys = Math.Max(ints > 1 ? toRows : places, 1);
         var (lastStarts, first, last) = (Narrow(keys + 1), Range(from, fromRows, compose.IsFromSigned), Range(to, toRows, compose.IsToSigned));
         var lists = new List<int[]> { fromKeys, toKeys, lastStarts };
         var isSummed = compose.Writes.Length > 2;
@@ -1937,10 +1937,10 @@ partial class CpuRun
             {
                 for (var w = 0; w < words.Length; w++) key[w] = words[w][i];
                 var place = key.Length switch { 1 => index.Place(key[0]), 2 => index.Place(key[0], key[1]), _ => index.Place(key) };
-                numbers[i] = shift == 0 ? place : -1;
-                for (var at = shift == 0 ? 0 : starts[place]; shift > 0 && at < starts[place + 1]; at++)
+                numbers[i] = ints == 1 ? place : -1;
+                for (var at = ints == 1 ? 0 : starts[place]; ints > 1 && at < starts[place + 1]; at++)
                 {
-                    if (!members.AsSpan(at << shift, key.Length).SequenceEqual(key)) continue;
+                    if (!members.AsSpan(at * ints, key.Length).SequenceEqual(key)) continue;
                     numbers[i] = at;
                     break;
                 }
@@ -1949,15 +1949,15 @@ partial class CpuRun
     }
 
     /// <summary>Chooses how rows are found by their keys.</summary>
-    /// <returns>How many places there are to look in, even if one is always empty, and how many numbers there are for each row, as a power of two.</returns>
-    protected (KeyIndex Index, int Places, int Shift) IndexOf(Lookup lookup)
+    /// <returns>How many places there are to look in, even if one is always empty, and how many numbers there are for each row.</returns>
+    protected (KeyIndex Index, int Places, int Ints) IndexOf(Lookup lookup)
     {
         var found = IndexOf(lookup.Words, counts[lookup.Rows], lookup.Left < 0 ? null : columns.Narrow(lookup.Left));
         columns.Indexes[lookup.Start] = found.Index;
         return found;
     }
 
-    (KeyIndex Index, int Places, int Shift) IndexOf(int[] keys, int rows, int[]? left)
+    (KeyIndex Index, int Places, int Ints) IndexOf(int[] keys, int rows, int[]? left)
     {
         const int Apart = 4;
         if (keys.Length > 2) return Hashed();
@@ -1965,12 +1965,12 @@ partial class CpuRun
         var two = keys.Length > 1 ? RangeOf(columns.Narrow(keys[1])) : (0, 0);
         var numbers = one.Most < one.Least ? 0 : (one.Most - one.Least + 1L) * (two.Most - two.Least + 1L);
         if (numbers > Math.Min((long)Apart * rows, Array.MaxLength - 2)) return Hashed();
-        return (new(one.Least, two.Least, two.Most - two.Least + 1, (int)numbers, 0), (int)numbers + 1, 0);
+        return (new(one.Least, two.Least, two.Most - two.Least + 1, (int)numbers, 1), (int)numbers + 1, 1);
 
         (KeyIndex, int, int) Hashed()
         {
-            var (places, shift) = (Math.Max(rows, 1), KeyIndex.ShiftFor(keys.Length));
-            return (new(0, 0, 0, places, shift), places, shift);
+            var (places, ints) = (Math.Max(rows, 1), KeyIndex.IntsFor(keys.Length));
+            return (new(0, 0, 0, places, ints), places, ints);
         }
 
         (uint Least, uint Most) RangeOf(int[] words)

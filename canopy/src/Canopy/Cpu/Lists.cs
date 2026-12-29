@@ -124,9 +124,9 @@ readonly struct ByWord(KeyIndex index, int[]? left, int[] words) : IListed
 /// <summary>The same for two words.</summary>
 readonly struct ByTwoWords(KeyIndex index, int[]? left, int[] first, int[] second) : IListed
 {
-    public int Size => 4;
+    public int Size => 3;
 
-    public int Carried => 4;
+    public int Carried => 3;
 
     public int ListOf(int row) => left is null || left[row] >= 0 ? index.Place(first[row], second[row]) : -1;
 
@@ -134,14 +134,14 @@ readonly struct ByTwoWords(KeyIndex index, int[]? left, int[] first, int[] secon
 
     public void Keep(int row, int[] to, int at)
     {
-        to[at + 3] = row;
+        to[at + 2] = row;
         to[at + 1] = second[row];
         to[at] = first[row];
     }
 
     public void Keep(int[] carried, int from, int[] to, int at)
     {
-        to[at + 3] = carried[from + 3];
+        to[at + 2] = carried[from + 2];
         to[at + 1] = carried[from + 1];
         to[at] = carried[from];
     }
@@ -152,7 +152,7 @@ readonly struct ByTwoWords(KeyIndex index, int[]? left, int[] first, int[] secon
 /// <summary>The same for any number of words.</summary>
 readonly struct ByWords(KeyIndex index, int[]? left, int[][] words) : IListed
 {
-    public int Size { get; } = 1 << KeyIndex.ShiftFor(words.Length);
+    public int Size { get; } = KeyIndex.IntsFor(words.Length);
 
     public int Carried => Size;
 

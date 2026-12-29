@@ -221,7 +221,7 @@ public class MeetingTests
                 lists[side] = (starts, held, values, key, order);
             }
 
-            var index = new KeyIndex(0, 0, 0, 5, 1);
+            var index = new KeyIndex(0, 0, 0, 5, 2);
             var meeting = new Meeting(sides);
             for (var wanted = -1; wanted < keys; wanted++)
             {

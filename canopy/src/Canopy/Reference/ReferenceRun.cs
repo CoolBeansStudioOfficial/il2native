@@ -133,9 +133,8 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 var (rows, left) = (Counts[lookup.Rows], lookup.Left < 0 ? null : Columns.Narrow(lookup.Left));
                 int[][] words = [.. lookup.Words.Select(Columns.Narrow)];
                 // Every key is found by its hash, which kernels take as readily as a table of all keys.
-                var (places, shift) = (Math.Max(rows, 1), KeyIndex.ShiftFor(words.Length));
-                var index = Columns.Indexes[lookup.Start] = new KeyIndex(0, 0, 0, places, shift);
-                var size = 1 << shift;
+                var (places, size) = (Math.Max(rows, 1), KeyIndex.IntsFor(words.Length));
+                var index = Columns.Indexes[lookup.Start] = new KeyIndex(0, 0, 0, places, size);
                 var keys = new int[rows];
                 all.Apply(rows, i => keys[i] = left is not null && left[i] < 0 ? -1 : words.Length switch { 1 => index.Place(words[0][i]), 2 => index.Place(words[0][i], words[1][i]), _ => index.Place([.. words.Select(w => w[i])]) });
                 var (starts, members) = Lists(keys, rows, places);
@@ -165,7 +164,7 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 var (fromRows, toRows) = (Counts[compose.FromRows], Counts[compose.ToRows]);
                 int[][] fromWords = [.. compose.FromWords.Select(Columns.Narrow)], toWords = [.. compose.ToWords.Select(Columns.Narrow)];
                 var places = Math.Max(toRows, 1);
-                var index = new KeyIndex(0, 0, 0, places, KeyIndex.ShiftFor(toWords.Length));
+                var index = new KeyIndex(0, 0, 0, places, KeyIndex.IntsFor(toWords.Length));
                 int PlaceOf(int[][] words, int row) => index.PlaceOf(words.Aggregate(0u, (hash, word) => CpuColumns.Hash(hash, word[row])));
                 var keys = new int[toRows];
                 all.Apply(toRows, i => keys[i] = PlaceOf(toWords, i));
