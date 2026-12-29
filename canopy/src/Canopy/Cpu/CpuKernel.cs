@@ -1147,6 +1147,64 @@ public readonly struct KeyStarts(int[] starts, int[]? slots)
     }
 }
 
+/// <summary>
+/// The one table that keys of one word are in when no two rows share one: groups of 16 slots with a byte for each, as Abseil's and Folly's tables have them. A loop has
+/// it in a local, and so its two addresses in registers. The same loop that read them from arrays, tested each time whether there is a table and went over the rows found as a range
+/// took 67 ms for 10 M rows among 100,000 keys on a Ryzen 7 7800X3D, and 38 so.
+/// </summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public readonly ref struct KeyTable
+{
+    readonly ref long first;
+    readonly ref byte bytes;
+    readonly uint groups;
+
+    internal KeyTable(ref long first, ref byte bytes, uint groups)
+    {
+        this.first = ref first;
+        this.bytes = ref bytes;
+        this.groups = groups;
+    }
+
+    /// <summary>
+    /// Twice the row of a key, or -1. What nearly every look needs is one look at a group, and at the first slot whose byte is the key's. That is short enough to be a part
+    /// of each kernel's loop.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Place(int word)
+    {
+        var place = KeyIndex.GroupOf(word, groups);
+        var at = (nint)(place >> 32) * KeyIndex.GroupSlots;
+        var own = Vector128.LoadUnsafe(ref bytes, (nuint)at);
+        var alike = Vector128.Equals(own, Vector128.Create(KeyIndex.ByteOf(place))).ExtractMostSignificantBits();
+        if (alike != 0)
+        {
+            // A slot holds the key below and the row above. Rows are below 2^29.
+            var entry = Unsafe.Add(ref first, at + BitOperations.TrailingZeroCount(alike));
+            if ((int)entry == word) return (int)(entry >> 32) * 2;
+        }
+        else if (own.ExtractMostSignificantBits() != 0) return -1;
+        return PlaceFurther(ref first, ref bytes, groups, word, place);
+    }
+
+    /// <summary>The same where another key has the same byte, or the group is full. It gets what it needs by value: a table whose address is taken stays in memory in each kernel's loop.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int PlaceFurther(ref long first, ref byte bytes, uint groups, int word, ulong place)
+    {
+        for (var group = (nint)(place >> 32); ; group = group + 1 == (nint)groups ? 0 : group + 1)
+        {
+            var own = Vector128.LoadUnsafe(ref bytes, (nuint)(group * KeyIndex.GroupSlots));
+            for (var alike = Vector128.Equals(own, Vector128.Create(KeyIndex.ByteOf(place))).ExtractMostSignificantBits(); alike != 0; alike &= alike - 1)
+            {
+                var entry = Unsafe.Add(ref first, group * KeyIndex.GroupSlots + BitOperations.TrailingZeroCount(alike));
+                if ((int)entry == word) return (int)(entry >> 32) * 2;
+            }
+
+            if (own.ExtractMostSignificantBits() != 0) return -1;
+        }
+    }
+}
+
 /// <summary>Finds the rows with a key. The rows of each place are next to each other.</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public readonly struct KeyIndex
@@ -1259,48 +1317,17 @@ public readonly struct KeyIndex
 
     /// <summary>The group of a key in the upper half, and in the lower what is left of its hash.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    ulong GroupOf(int word) => (ulong)CpuColumns.Hash(0, word) * (uint)places;
+    ulong GroupOf(int word) => GroupOf(word, (uint)places);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ulong GroupOf(int word, uint groups) => (ulong)CpuColumns.Hash(0, word) * groups;
 
     /// <summary>The bits that come after those which say the group.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static byte ByteOf(ulong place) => (byte)((uint)place >> 25);
+    internal static byte ByteOf(ulong place) => (byte)((uint)place >> 25);
 
-    // What nearly every look needs is one look at a group, and at the first slot whose byte is the key's. That is short enough to be a part of each kernel's loop.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    int Find(int word)
-    {
-        var place = GroupOf(word);
-        var at = (nint)(place >> 32) * GroupSlots;
-        var own = Vector128.LoadUnsafe(ref Bytes, (nuint)at);
-        var alike = Vector128.Equals(own, Vector128.Create(ByteOf(place))).ExtractMostSignificantBits();
-        if (alike != 0)
-        {
-            // A slot holds the key below and the row above. Rows are below 2^29.
-            var entry = Unsafe.Add(ref Unsafe.As<int, long>(ref MemoryMarshal.GetArrayDataReference(slots!)), at + BitOperations.TrailingZeroCount(alike));
-            if ((int)entry == word) return (int)(entry >> 32) * 2;
-        }
-        else if (own.ExtractMostSignificantBits() != 0) return -1;
-        return FindOn(slots!, (uint)places, word, place);
-    }
-
-    /// <summary>The same where another key has the same byte, or the group is full. It gets what it needs by value: an index whose address is taken stays in memory in each kernel's loop.</summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    static int FindOn(int[] slots, uint groups, int word, ulong place)
-    {
-        ref var first = ref Unsafe.As<int, long>(ref MemoryMarshal.GetArrayDataReference(slots));
-        ref var bytes = ref Unsafe.As<long, byte>(ref Unsafe.Add(ref first, (nint)groups * GroupSlots));
-        for (var group = (nint)(place >> 32); ; group = group + 1 == (nint)groups ? 0 : group + 1)
-        {
-            var own = Vector128.LoadUnsafe(ref bytes, (nuint)(group * GroupSlots));
-            for (var alike = Vector128.Equals(own, Vector128.Create(ByteOf(place))).ExtractMostSignificantBits(); alike != 0; alike &= alike - 1)
-            {
-                var entry = Unsafe.Add(ref first, group * GroupSlots + BitOperations.TrailingZeroCount(alike));
-                if ((int)entry == word) return (int)(entry >> 32) * 2;
-            }
-
-            if (own.ExtractMostSignificantBits() != 0) return -1;
-        }
-    }
+    /// <summary>The table by itself, for a loop that has it in registers.</summary>
+    public KeyTable AsTable() => new(ref Unsafe.As<int, long>(ref MemoryMarshal.GetArrayDataReference(slots!)), ref Bytes, (uint)places);
 
     /// <summary>Asks for the slot that a key may be in, whose group's bytes were asked for before.</summary>
     unsafe void AskSlot(int word)
@@ -1320,7 +1347,7 @@ public readonly struct KeyIndex
 
     /// <summary>The place of a key. If each has its own, one that no row has gets the place after all, which has no rows.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Place(int word) => slots is not null ? Find(word) : shift > 0 ? PlaceOf(CpuColumns.Hash(0, word)) : (int)Math.Min((uint)word - least, (uint)places);
+    public int Place(int word) => slots is not null ? AsTable().Place(word) : shift > 0 ? PlaceOf(CpuColumns.Hash(0, word)) : (int)Math.Min((uint)word - least, (uint)places);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Place(int word, int second)

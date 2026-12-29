@@ -49,10 +49,12 @@ static class CpuCode
 
     /// <summary>
     /// A line of a body where the first lookup is in a table: the rows of a place begin at half of it, rounded up, so that none are there or
-    /// one, which has the key and is the row. So neither starts nor rows are read.
+    /// one, which has the key and is the row. So neither starts nor rows are read, and the loop over the rows found takes one or none.
     /// </summary>
     static Write Direct(Ref<Filled> place, Ref<Instruction> line, int depth) =>
         place.Of is not { } body || body.FirstDoing is not { } first ? Code(line, depth)
+        : line == first ? Let(line, depth) + Write.Text("d") + Number(line.A) + Write.Text(".Place(")
+        : line == body.FoundLoop ? Texts.Indent(depth) + Write.Text("for (var ") + Of(line, 0) + Write.Text(" = ") + Name(first) + Write.Text(" >> 1; ") + Of(line, 0) + Write.Text(" >= 0; ") + Of(line, 0) + Write.Text(" = -1)\n")
         : line.Do == Act.Load && line.B == 0 && line.A == first.A ? Let(line, depth) + Write.Text("(") + Of(line, 0) + Write.Text(" + 1) >> 1;\n")
         : line.Do == Act.HasKey && line.A == first.A ? Let(line, depth) + Write.Text("true || x") + Number(line.A) + Write.Text(".Has(") + Column(line.B) + Write.Text(", ") + Of(line, 0)
         : line.Do == Act.RowOf && line.A == first.A ? Let(line, depth) + Of(line, 0) + Write.Text(";\n")

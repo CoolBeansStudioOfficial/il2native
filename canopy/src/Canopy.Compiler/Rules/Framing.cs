@@ -261,6 +261,12 @@ public enum Filling
 /// <summary>The last line of the first lookup of a body, if all that comes before it may be done for rows ahead.</summary>
 [Fact(Combine.Min)] public readonly partial record struct AheadEnd(Ref<Filler> Body, Ref<Instruction> Line);
 
+/// <summary>The first lookup of a body has keys of several words, which are in no table.</summary>
+[Fact(Combine.Any)] public readonly partial record struct HasMoreWords(Ref<Filler> Body);
+
+/// <summary>The loop of a body over the rows that its first lookup finds.</summary>
+[Fact(Combine.Min)] public readonly partial record struct FoundLoop(Ref<Filler> Body, Ref<Instruction> Line);
+
 /// <summary>The column of the rows that the first lookup of a body looks in.</summary>
 [Fact(Combine.Min)] public readonly partial record struct AheadMembers(Ref<Filler> Body, int Column);
 
@@ -461,11 +467,30 @@ public static class Framing
         from kernel in body.Whole
         select new Repeated(kernel, Role.Ahead, 0, body, 0, first.A, members, 0, 0);
 
+    [Rule]
+    static Facts<HasMoreWords> MoreWords(Table<Filler> fillers) =>
+        from body in fillers.Rows
+        from end in body.AheadEnd
+        from line in body.Lines.Rows
+        where line.Do == Act.NextWord && body.Lines.IndexOf(line) < body.Lines.IndexOf(end)
+        select new HasMoreWords(body);
+
+    [Rule]
+    static Facts<FoundLoop> LoopOverFound(Table<Filler> fillers) =>
+        from body in fillers.Rows
+        where body.AheadEnd is not null
+        from first in body.FirstDoing
+        from found in body.Lines.Rows
+        where found.Do is Act.HasKey or Act.RowOf && found.A == first.A
+        from line in body.Lines.Rows
+        where line.Do == Act.OverRows && line.Operands.At(0) is { } row && found.Operands.At(0) is { } other && row.Text == other.Text
+        select new FoundLoop(body, line);
+
     // A key of one word that no two rows share may be in a table, which only a run knows. Then there is nothing to read of starts or rows.
     [Rule]
     static Facts<Repeated> Directly(Table<Filler> fillers) =>
         from body in fillers.Rows
-        where body.AheadEnd is not null
+        where body.AheadEnd is not null && !body.HasMoreWords
         from first in body.FirstDoing
         from members in body.AheadMembers
         from kernel in body.Whole

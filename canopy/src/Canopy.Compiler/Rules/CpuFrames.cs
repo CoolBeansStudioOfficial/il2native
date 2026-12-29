@@ -239,14 +239,16 @@ static class CpuFrames
                         §for write§
                         var o§write§ = o.§stored column§(§write§);
                         §end§
+                        var d§#starts§ = x§#starts§.AsTable();
+                        var isFar = x§#starts§.IsFar(§starts§.Numbers, §members§);
                         var made = o.Count;
                         var i = from;
                         while (i < to)
                         {
                             var block = i;
-                            var stop = global::System.Math.Min(block + 64, to);
+                            var stop = isFar ? global::System.Math.Min(block + 64, to) : to;
                             §for ahead§
-                            if (x§#starts§.IsFar(§starts§.Numbers, §members§))
+                            if (isFar)
                             {
                                 for (i = block; i < stop; i++)
                                 {
