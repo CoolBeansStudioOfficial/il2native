@@ -228,7 +228,7 @@ static class CpuFrames
                     §if prepares§
                     §after body§
                     §end§
-                    §if asks§
+                    §for direct§
 
                     static void Direct(global::Canopy.Cpu.CpuColumns c, int from, int to, global::Canopy.Cpu.CpuRows o)
                     {
@@ -255,12 +255,10 @@ static class CpuFrames
                             }
 
                             §end§
-                            §for direct§
                             for (i = block; i < stop; i++)
                             {
                                 §lines§
                             }
-                            §end§
                         }
 
                         o.Count = made;
