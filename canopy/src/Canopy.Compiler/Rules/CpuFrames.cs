@@ -300,16 +300,18 @@ static class CpuFrames
                     §if prepares§
                     §after body§
                     §end§
-                    §for group§
+                    §if keeps§
 
                     static void Find(global::Canopy.Cpu.CpuColumns c, int from, int to, int[] places)
                     {
                         §names§
+                        §for group§
                         for (var i = from; i < to; i++)
                         {
                             places[i] = 0;
                             §lines§
                         }
+                        §end§
                     }
                     §end§
                     §end§
