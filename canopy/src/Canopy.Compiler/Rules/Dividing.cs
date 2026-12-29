@@ -255,6 +255,9 @@ public enum KernelForm
 
     /// <summary>The same where all that one row makes is put together into one, whose key only the row says.</summary>
     RowTotal,
+
+    /// <summary>Rows store more pieces of what they write, in columns that the kernel with the first of them has made.</summary>
+    MorePieces,
 }
 
 /// <summary>One thing that a body does for its row.</summary>

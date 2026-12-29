@@ -510,17 +510,8 @@ sealed partial class Divider
                     Give(w);
                     w.Write(0, ((WriteBytes)tasks[^1].Node).Pieces);
                 }, [null], []),
-                KernelForm.Pieces => card.Add(w =>
-                {
-                    Give(w);
-                    var pieces = divided.Pieces[tasks[^1].Of];
-                    var written = new Dictionary<Slot, IReadOnlyList<Leaf>>(ReferenceEqualityComparer.Instance);
-                    for (var i = 0; i < pieces.Count; i++)
-                    {
-                        var leaves = LeavesOf(w, pieces[i], written);
-                        for (var j = 0; j < 4; j++) w.Store(writes[j], leaves[j], pieces.Count, i);
-                    }
-                }, writes, rows),
+                KernelForm.Pieces => AddPieces(writes),
+                KernelForm.MorePieces => AddMorePieces(),
                 KernelForm.Stage => card.AddStage(Store, writes, rows),
                 KernelForm.Some => card.AddStage(StoreSome, writes, rows),
                 KernelForm.SomeInPlace => cpu.AddUpdate(StoreSome, writes),
@@ -550,6 +541,27 @@ sealed partial class Divider
             IReadOnlyList<int> Stored() => [.. step.Arguments[command.At].Where(a => a.Value.Is == Giving.NewColumn).OrderBy(a => a.As == Parameter.FoldResults && step.Last.Contains((a.Item, a.Field))).Select(a => named[NameOf(a)])];
 
             IReadOnlyList<int> Changes(Parameter of) => [.. step.Arguments[command.At].Where(a => a.As == of && a.Place > 0).Select(a => NumberOf(partition, a.Value.Label))];
+
+            KernelReads AddPieces(IReadOnlyList<int> into) => card.Add(w =>
+            {
+                Give(w);
+                var (of, number) = (tasks[^1].Of, tasks[^1].Number);
+                var pieces = divided!.Pieces[of];
+                var written = new Dictionary<Slot, IReadOnlyList<Leaf>>(ReferenceEqualityComparer.Instance);
+                var end = number == ByteWriting.MostKernels - 1 ? pieces.Count : Math.Min(pieces.Count, (number + 1) * ByteWriting.PiecesInKernel);
+                for (var i = number * ByteWriting.PiecesInKernel; i < end; i++)
+                {
+                    var leaves = LeavesOf(w, pieces[i], written);
+                    for (var j = 0; j < 4; j++) w.Store(into[j], leaves[j], pieces.Count, i);
+                }
+            }, into, rows);
+
+            KernelReads AddMorePieces()
+            {
+                List<int> into = [.. Enumerable.Range(1, 4).Select(part => named[new(Parameter.ApplyWrites, command.At.At - tasks[^1].Number, part)])];
+                var (read, others) = AddPieces(into);
+                return new(read.With(into), others);
+            }
 
             KernelReads Folding()
             {

@@ -11,10 +11,24 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Place">The place of its first command after its rows are in order. The next one is that after it.</param>
 [Fact(Combine.Any)] public readonly partial record struct WritingBytes(Ref<Partition> In, int Step, int Place, Ref<Node> Output, Ref<Owner> Rule);
 
+/// <summary>That a card stores the pieces of a rule in several kernels, and one of them after the first.</summary>
+[Fact(Combine.Any)] public readonly partial record struct MorePiecesOf(Ref<WritingBytes> Of, int Number);
+
 [Stage(Reads = [typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(PiecesIn), typeof(Slot)])]
 public static class ByteWriting
 {
     internal const int ByRows = 3;
+
+    /// <summary>
+    /// How many pieces one kernel of a card stores. The time to translate a kernel grows faster than the kernel: of the text of all kernels of a program, 415 pieces a row, NVIDIA's driver took 36 s for one
+    /// kernel with all of them and 22 s for one with two thirds of the text (RTX 4070 SUPER, 2026-12-29). Several are also translated at the same time.
+    /// </summary>
+    internal const int PiecesInKernel = 48;
+
+    /// <summary>The most kernels with pieces. The last of them has all that are left.</summary>
+    internal const int MostKernels = 256;
+
+    static int KernelsFor(int pieces) => Math.Min((pieces + PiecesInKernel - 1) / PiecesInKernel, MostKernels);
 
     [Rule]
     static Facts<WritingBytes> Outputs(Table<DividedRule> rules) =>
@@ -30,7 +44,7 @@ public static class ByteWriting
 
     static Time First(Ref<WritingBytes> one) => new(one.Step, one.Place, 0);
 
-    static Time Second(Ref<WritingBytes> one) => new(one.Step, one.Place + 1, 0);
+    static Time Second(Ref<WritingBytes> one) => new(one.Step, one.Place + MostKernels, 0);
 
     [Rule] static Facts<Command> Commands(Table<WritingBytes> all) => from one in all.Rows select new Command(one.In, First(one), IsAlong(one) ? CommandKind.Along : CommandKind.Apply, one.Rule);
 
@@ -39,6 +53,32 @@ public static class ByteWriting
     [Rule] static Facts<Doing> Binds(Table<WritingBytes> all) => from one in all.Rows select new Doing(one.In, BodyOf(one), 0, Task.Bind, one.Output, 0);
 
     [Rule] static Facts<Doing> Gives(Table<WritingBytes> all) => from one in all.Rows select new Doing(one.In, BodyOf(one), 1, Task.GiveBytes, one.Output, 0);
+
+    [Rule]
+    static Facts<MorePiecesOf> More(Table<WritingBytes> all, Table<PiecesIn> pieces) =>
+        from one in all.Rows
+        where !IsAlong(one)
+        join piece in pieces.Rows on one.Output equals piece.Output
+        from slot in one.In.Slots.Part(1, KernelsFor(piece.Number) - 1).Rows
+        select new MorePiecesOf(one, slot.Number);
+
+    static Label BodyOf(Ref<MorePiecesOf> more) => new(Parameter.ApplyKernel, more.Of.Place + more.Number, 0);
+
+    static Time TimeOf(Ref<MorePiecesOf> more) => new(more.Of.Step, more.Of.Place + more.Number, 0);
+
+    [Rule] static Facts<Command> MoreCommands(Table<MorePiecesOf> all) => from more in all.Rows select new Command(more.Of.In, TimeOf(more), CommandKind.Apply, more.Of.Rule);
+
+    [Rule] static Facts<Doing> BindsMore(Table<MorePiecesOf> all) => from more in all.Rows select new Doing(more.Of.In, BodyOf(more), 0, Task.Bind, more.Of.Output, 0);
+
+    [Rule] static Facts<Doing> GivesMore(Table<MorePiecesOf> all) => from more in all.Rows select new Doing(more.Of.In, BodyOf(more), 1, Task.GiveBytes, more.Of.Output, more.Number);
+
+    // What it stores in is among what it reads, so it comes after the kernel that makes that.
+    [Rule]
+    static Facts<Argument> GivenMore(Table<MorePiecesOf> all, Table<PiecesIn> pieces) =>
+        from more in all.Rows
+        join piece in pieces.Rows on more.Of.Output equals piece.Output
+        from slot in more.Of.In.Slots.Part(0, 5).Rows
+        select new Argument(more.Of.In, TimeOf(more), Parameter.ApplyKernel + slot.Number, 0, 0, 0, slot.Number == 0 ? Hand.Kernel(KernelForm.MorePieces, BodyOf(more)) : OfApply(more.Of, piece.Number, slot.Number), null);
 
     static Handed OfAlong(Ref<WritingBytes> one, int number) => number switch
     {
