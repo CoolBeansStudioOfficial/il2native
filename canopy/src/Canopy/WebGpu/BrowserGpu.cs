@@ -61,6 +61,8 @@ sealed partial class BrowserGpu : GpuApi
 
     public override bool HasWideSubgroups => hasWideSubgroups;
 
+    public override bool MayBeSlow => true;
+
     public override ulong MaxBinding => maxBinding;
 
     public override int MaxStorageBuffers => maxStorageBuffers;

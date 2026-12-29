@@ -144,7 +144,7 @@ sealed partial class GpuSession
         // parts of a quarter of one.
         var assumed = Assumed(Math.Pow(2, doublings), api.IsIntegrated);
         var parts = bounds.Parts > 0 ? bounds.Parts : assumed <= 1 ? 1 : (int)Math.Ceiling(assumed / 0.25);
-        GpuRecording Recorded(IReadOnlyList<int>? idle) => new(program.WebGpuSchedule, program.WebGpu, capture, (int)alignment, room, tried.Taken, most, doublings, bounds, !hasSubgroups ? GpuCommands.NarrowDigits : api.SweepsDigits ? api.HasWideSubgroups ? GpuCommands.SweptDigitsWide : GpuCommands.SweptDigits : GpuCommands.WideDigits, parts, idle, api.IsIntegrated);
+        GpuRecording Recorded(IReadOnlyList<int>? idle) => new(program.WebGpuSchedule, program.WebGpu, capture, (int)alignment, room, tried.Taken, most, doublings, bounds, !hasSubgroups ? GpuCommands.NarrowDigits : api.SweepsDigits ? api.HasWideSubgroups ? GpuCommands.SweptDigitsWide : GpuCommands.SweptDigits : GpuCommands.WideDigits, parts, idle, api.MayBeSlow);
 
         // Another amount of memory may call for other dispatches, and then nothing is known of them.
         var recording = Recorded(tried.Idle);
