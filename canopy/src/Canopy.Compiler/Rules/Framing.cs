@@ -146,8 +146,11 @@ public enum Traits
     /// <summary>For a kernel of the CPU: it asks the cache for what rows ahead of it look up.</summary>
     Asks = 4096,
 
-    /// <summary>For a kernel of the CPU: what a row looks up first has keys of one word, so that a loop of its own is there for each way in which those are found.</summary>
+    /// <summary>For a kernel of the CPU: what a row looks up first has keys of one word or two, so that a loop of its own is there for each way in which those are found.</summary>
     Finds = 8192,
+
+    /// <summary>For a kernel that finds rows so: its keys have two words.</summary>
+    Pairs = 65536,
 
     /// <summary>For a kernel of the CPU: it keeps a list while a loop goes on, so that rows with the same list one after another keep it on.</summary>
     Keeps = 16384,
@@ -276,8 +279,8 @@ public enum Filling
 /// <summary>The last line of the first lookup of a body, if all that comes before it may be done for rows ahead.</summary>
 [Fact(Combine.Min)] public readonly partial record struct AheadEnd(Ref<Filler> Body, Ref<Instruction> Line);
 
-/// <summary>The first lookup of a body has keys of several words, which are in no table.</summary>
-[Fact(Combine.Any)] public readonly partial record struct HasMoreWords(Ref<Filler> Body);
+/// <summary>How many words a key of the first lookup of a body has besides the first.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct MoreWords(Ref<Filler> Body, long Number);
 
 /// <summary>The loop of a body over the rows that its first lookup finds.</summary>
 [Fact(Combine.Min)] public readonly partial record struct FoundLoop(Ref<Filler> Body, Ref<Instruction> Line);
@@ -297,6 +300,8 @@ public enum Filling
 
 /// <summary>For whoever writes frames: a kernel whose first lookup has keys of one word.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsFinding(Ref<Filler> Kernel);
+
+[Fact(Combine.Any)] public readonly partial record struct FindsPairs(Ref<Filler> Kernel);
 
 /// <summary>How many columns have names.</summary>
 [Fact(Combine.Sum)] public readonly partial record struct NameCount(Ref<Filler> In, int Count);
@@ -493,12 +498,12 @@ public static class Framing
         select new Repeated(kernel, Role.Ahead, 0, body, 0, first.A, members, 0, 0);
 
     [Rule]
-    static Facts<HasMoreWords> MoreWords(Table<Filler> fillers) =>
+    static Facts<MoreWords> Words(Table<Filler> fillers) =>
         from body in fillers.Rows
         from end in body.AheadEnd
         from line in body.Lines.Rows
         where line.Do == Act.NextWord && body.Lines.IndexOf(line) < body.Lines.IndexOf(end)
-        select new HasMoreWords(body);
+        select new MoreWords(body, 1L);
 
     [Rule]
     static Facts<FoundLoop> LoopOverFound(Table<Filler> fillers) =>
@@ -511,12 +516,12 @@ public static class Framing
         where line.Do == Act.OverRows && line.Operands.At(0) is { } row && found.Operands.At(0) is { } other && row.Text == other.Text
         select new FoundLoop(body, line);
 
-    // Only a run knows how keys of one word are found: in a table if no two rows share one, by their hash, or by their own number. So the loop is written once, and
+    // Only a run knows how keys of one word or two are found: in a table if no two rows share one, by their hash, or by their own number. So the loop is written once, and
     // the runtime compiles it for each.
     [Rule]
     static Facts<Repeated> Directly(Table<Filler> fillers) =>
         from body in fillers.Rows
-        where body.AheadEnd is not null && !body.HasMoreWords
+        where body.AheadEnd is not null && (body.MoreWords ?? 0) < 2
         from first in body.FirstDoing
         from members in body.AheadMembers
         from kernel in body.Whole
@@ -552,9 +557,13 @@ public static class Framing
     [Rule] static Facts<IsKeeping> Keeping(Table<Filler> fillers) => from body in fillers.Rows where body.KeptLookup is not null from kernel in body.Whole select new IsKeeping(kernel);
 
     [Rule]
+    static Facts<FindsPairs> FindingPairs(Table<Filler> fillers) =>
+        from body in fillers.Rows where body.AheadEnd is not null && body.AheadMembers is not null && body.MoreWords == 1L from kernel in body.Whole where kernel.Role == Role.Stream select new FindsPairs(kernel);
+
+    [Rule]
     static Facts<Repeated> Sampling(Table<Filler> fillers) =>
         from body in fillers.Rows
-        where body.AheadEnd is not null && !body.HasMoreWords
+        where body.AheadEnd is not null && (body.MoreWords ?? 0) < 2
         from first in body.FirstDoing
         from members in body.AheadMembers
         from kernel in body.Whole
@@ -564,7 +573,7 @@ public static class Framing
     [Rule]
     static Facts<IsFinding> Finding(Table<Filler> fillers) =>
         from body in fillers.Rows
-        where body.AheadEnd is not null && body.AheadMembers is not null && !body.HasMoreWords
+        where body.AheadEnd is not null && body.AheadMembers is not null && (body.MoreWords ?? 0) < 2
         from kernel in body.Whole
         where kernel.Role == Role.Stream
         select new IsFinding(kernel);
@@ -661,7 +670,7 @@ public static class Framing
 
     static int ValueIn(Repeated item, int field) => field switch { 0 => item.A, 1 => item.B, 2 => item.C, 3 => item.D, _ => ValueOf(item.Filler, field, item.Place) };
 
-    static long TraitsOf(Ref<Filler>? filler) => filler is { } one ? (long)(AllTraits(one) | If(one.IsPrepared, Traits.Prepares) | If(one.IsAsking, Traits.Asks) | If(one.IsFinding, Traits.Finds) | If(one.IsKeeping, Traits.Keeps)) : 0;
+    static long TraitsOf(Ref<Filler>? filler) => filler is { } one ? (long)(AllTraits(one) | If(one.IsPrepared, Traits.Prepares) | If(one.IsAsking, Traits.Asks) | If(one.IsFinding, Traits.Finds) | If(one.FindsPairs, Traits.Pairs) | If(one.IsKeeping, Traits.Keeps)) : 0;
 
     static bool IsThere(Ref<Spot> spot, long traits) => (traits & spot.Mask) == spot.Value;
 

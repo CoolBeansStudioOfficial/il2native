@@ -12,7 +12,7 @@ static class Roles
     static (string Numbers, string Texts, string Traits) Of(Role role) => role switch
     {
         Role.Apply => ("rows rows", "", "stops, prepares, asks"),
-        Role.Stream => ("", "", "prepares, asks, finds, keeps, totals"),
+        Role.Stream => ("", "", "prepares, asks, finds, pairs, keeps, totals"),
         Role.Along => ("", "", "prepares"),
         Role.Ahead => ("column starts, column members", "", ""),
         Role.Direct or Role.Sample => ("column starts, column members", "", ""),

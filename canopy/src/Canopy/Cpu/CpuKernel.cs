@@ -1183,12 +1183,80 @@ public readonly struct KeyStarts(int[] starts, int[]? slots)
     }
 }
 
-/// <summary>One way in which the rows with a key of one word are found. A loop over rows that look for keys is compiled for each way.</summary>
+/// <summary>A key of one word or of two, and how a slot of a table or a row of a list has it: its words come first, and the row is the last number.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public interface IWords<T> where T : struct, IWords<T>
+{
+    /// <summary>How many numbers there are for each row, as a power of two.</summary>
+    static abstract int Shift { get; }
+
+    /// <summary>A key of two words, of which one that has only the first leaves out the other.</summary>
+    static abstract T From(int word, int second);
+
+    static abstract T Read(ref int first);
+
+    uint Hash { get; }
+
+    bool IsAt(ref int first);
+
+    void Write(ref int first);
+}
+
+[EditorBrowsable(EditorBrowsableState.Never)]
+public readonly struct OneWord(int word) : IWords<OneWord>
+{
+    public static int Shift => 1;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static OneWord From(int word, int second) => new(word);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static OneWord Read(ref int first) => new(first);
+
+    public uint Hash
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => CpuColumns.Hash(0, word);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsAt(ref int first) => first == word;
+
+    public void Write(ref int first) => first = word;
+}
+
+[EditorBrowsable(EditorBrowsableState.Never)]
+public readonly struct TwoWords(int word, int second) : IWords<TwoWords>
+{
+    public static int Shift => 2;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static TwoWords From(int word, int second) => new(word, second);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static TwoWords Read(ref int first) => new(first, Unsafe.Add(ref first, 1));
+
+    public uint Hash
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => CpuColumns.Hash(CpuColumns.Hash(0, word), second);
+    }
+
+    /// <summary>Both words are compared at once.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsAt(ref int first) => KeyIndex.Pair(ref first) == KeyIndex.Pair(word, second);
+
+    public void Write(ref int first) => (first, Unsafe.Add(ref first, 1)) = (word, second);
+}
+
+/// <summary>One way in which the rows with a key of one word or of two are found. A loop over rows that look for keys is compiled for each way.</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface IKeys
 {
     /// <summary>The place of a key. The rows with it are among those that begin there and end where those of the next place begin.</summary>
     int Place(int word);
+
+    int Place(int word, int second);
 
     int Start(int place);
 
@@ -1203,12 +1271,14 @@ public interface IKeys
     /// <summary>Whether the one there has the key, and which row that is.</summary>
     bool Has(int at, int word);
 
+    bool Has(int at, int word, int second);
+
     int Row(int at);
 }
 
 /// <summary>Keys that are found by their hash: where the rows of each place begin, and then key and row of each.</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public readonly ref struct KeyLists : IKeys
+public readonly ref struct KeyLists<T> : IKeys where T : struct, IWords<T>
 {
     readonly ref int starts;
     readonly ref int members;
@@ -1222,7 +1292,10 @@ public readonly ref struct KeyLists : IKeys
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Place(int word) => (int)((ulong)CpuColumns.Hash(0, word) * places >> 32);
+    public int Place(int word) => Place(word, 0);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Place(int word, int second) => (int)(KeyIndex.GroupOf(T.From(word, second), places) >> 32);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Start(int place) => Unsafe.Add(ref starts, (nint)(uint)place);
@@ -1237,10 +1310,13 @@ public readonly ref struct KeyLists : IKeys
     public int After(int at) => at + 1;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool Has(int at, int word) => Unsafe.Add(ref members, 2 * (nint)(uint)at) == word;
+    public bool Has(int at, int word) => Has(at, word, 0);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Row(int at) => Unsafe.Add(ref members, 2 * (nint)(uint)at + 1);
+    public bool Has(int at, int word, int second) => T.From(word, second).IsAt(ref Unsafe.Add(ref members, (nint)(uint)at << T.Shift));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Row(int at) => Unsafe.Add(ref members, ((nint)(uint)at << T.Shift) + (1 << T.Shift) - 1);
 }
 
 /// <summary>
@@ -1248,7 +1324,7 @@ public readonly ref struct KeyLists : IKeys
 /// little memory and no wrong guess. The bits say so apart from where rows begin, unlike those of Birler, Schmidt, Fent and Neumann (DaMoN 2024), so that lists without a filter stay as they are.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public readonly ref struct KeyFiltered : IKeys
+public readonly ref struct KeyFiltered<T> : IKeys where T : struct, IWords<T>
 {
     readonly ref int starts;
     readonly ref int members;
@@ -1262,7 +1338,7 @@ public readonly ref struct KeyFiltered : IKeys
     }
 
     /// <summary>How many numbers the lists of so many places have with the filter, which is behind key and row of each.</summary>
-    internal static long NumbersFor(int places) => 2L * places + 2 * ((places >> 3) + 1L);
+    internal static long NumbersFor(int places) => ((long)places << T.Shift) + 2 * ((places >> 3) + 1L);
 
     /// <summary>The two bits of a key, by what is left of its hash.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1271,22 +1347,25 @@ public readonly ref struct KeyFiltered : IKeys
     /// <summary>Writes the filter for the first so many rows of the lists.</summary>
     internal static void Make(int[] members, uint places, int rows)
     {
-        var bits = MemoryMarshal.Cast<int, ulong>(members.AsSpan(2 * (int)places, 2 * (((int)places >> 3) + 1)));
+        var bits = MemoryMarshal.Cast<int, ulong>(members.AsSpan((int)places << T.Shift, 2 * (((int)places >> 3) + 1)));
         bits.Clear();
         for (var i = 0; i < rows; i++)
         {
-            var place = KeyIndex.GroupOf(members[2 * i], places);
+            var place = KeyIndex.GroupOf(T.Read(ref members[i << T.Shift]), places);
             bits[(int)(place >> 35)] |= BitsOf(place);
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Place(int word) => Place(word, 0);
+
     /// <summary>The place of a key, or -1 if it is surely not there.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Place(int word)
+    public int Place(int word, int second)
     {
-        var place = KeyIndex.GroupOf(word, places);
+        var place = KeyIndex.GroupOf(T.From(word, second), places);
         var bits = BitsOf(place);
-        var own = Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<int, byte>(ref Unsafe.Add(ref members, 2 * ((nint)places + (nint)(place >> 35)))));
+        var own = Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<int, byte>(ref Unsafe.Add(ref members, ((nint)places << T.Shift) + 2 * (nint)(place >> 35))));
         return (own & bits) == bits ? (int)(place >> 32) : -1;
     }
 
@@ -1304,10 +1383,13 @@ public readonly ref struct KeyFiltered : IKeys
     public int After(int at) => at + 1;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool Has(int at, int word) => Unsafe.Add(ref members, 2 * (nint)(uint)at) == word;
+    public bool Has(int at, int word) => Has(at, word, 0);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Row(int at) => Unsafe.Add(ref members, 2 * (nint)(uint)at + 1);
+    public bool Has(int at, int word, int second) => T.From(word, second).IsAt(ref Unsafe.Add(ref members, (nint)(uint)at << T.Shift));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Row(int at) => Unsafe.Add(ref members, ((nint)(uint)at << T.Shift) + (1 << T.Shift) - 1);
 }
 
 /// <summary>What a run asks a kernel that keeps a list for each row.</summary>
@@ -1322,7 +1404,7 @@ public sealed class KeptPlaces
 }
 
 /// <summary>The filter of one lookup, which the first core makes that wants it. The others go on without it until it is there.</summary>
-sealed class KeyFilter(int[] members, int places, int rows)
+sealed class KeyFilter(int[] members, int places, int rows, bool isOfTwo)
 {
     int state;
 
@@ -1332,30 +1414,42 @@ sealed class KeyFilter(int[] members, int places, int rows)
     {
         if (Volatile.Read(ref state) == 2) return true;
         if (Interlocked.CompareExchange(ref state, 1, 0) != 0) return false;
-        KeyFiltered.Make(members, (uint)places, rows);
+        if (isOfTwo) KeyFiltered<TwoWords>.Make(members, (uint)places, rows);
+        else KeyFiltered<OneWord>.Make(members, (uint)places, rows);
         Volatile.Write(ref state, 2);
         return true;
     }
 }
 
-/// <summary>Keys that each have a place of their own, by their number.</summary>
+/// <summary>Keys that each have a place of their own, by their number, or by their two numbers.</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public readonly ref struct KeyNumbers : IKeys
+public readonly ref struct KeyNumbers<T> : IKeys where T : struct, IWords<T>
 {
     readonly ref int starts;
     readonly ref int members;
-    readonly uint least, places;
 
-    internal KeyNumbers(int[] starts, int[] members, uint least, uint places)
+    // The smallest first word and how many places there are, and the smallest second word and how many numbers there are from that on.
+    readonly ulong first, second;
+
+    internal KeyNumbers(int[] starts, int[] members, ulong first, ulong second)
     {
         this.starts = ref MemoryMarshal.GetArrayDataReference(starts);
         this.members = ref MemoryMarshal.GetArrayDataReference(members);
-        (this.least, this.places) = (least, places);
+        (this.first, this.second) = (first, second);
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Place(int word) => Place(word, 0);
 
     /// <summary>One that no row has gets the place after all, which has no rows.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Place(int word) => (int)Math.Min((uint)word - least, places);
+    public int Place(int word, int second)
+    {
+        var (least, places) = ((uint)first, (uint)(first >> 32));
+        if (T.Shift == 1) return (int)Math.Min((uint)word - least, places);
+        var (last, seconds) = ((uint)second - (uint)this.second, (uint)(this.second >> 32));
+        return last < seconds ? (int)Math.Min((ulong)((uint)word - least) * seconds + last, places) : (int)places;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Start(int place) => Unsafe.Add(ref starts, (nint)(uint)place);
@@ -1373,25 +1467,28 @@ public readonly ref struct KeyNumbers : IKeys
     public bool Has(int at, int word) => true;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Has(int at, int word, int second) => true;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Row(int at) => Unsafe.Add(ref members, (nint)(uint)at);
 }
 
 /// <summary>
-/// The one table that keys of one word are in when no two rows share one: groups of 16 slots with a byte for each, as Abseil's and Folly's tables have them. A loop has
-/// it in a local, and so its two addresses in registers. The same loop that read them from arrays, tested each time whether there is a table and went over the rows found as a range
+/// The one table that keys are in when no two rows share one: groups of 16 slots with a byte for each, as Abseil's and Folly's tables have them. A loop has it in a local, and so
+/// its two addresses in registers. The same loop that read them from arrays, tested each time whether there is a table and went over the rows found as a range
 /// took 67 ms for 10 M rows among 100,000 keys on one core of a Ryzen 7 7800X3D, and 38 so, each written by hand.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public readonly ref struct KeyTable : IKeys
+public readonly ref struct KeyTable<T> : IKeys where T : struct, IWords<T>
 {
-    readonly ref long first;
+    readonly ref int first;
     readonly ref byte bytes;
     readonly uint groups;
 
-    internal KeyTable(ref long first, ref byte bytes, uint groups)
+    internal KeyTable(int[] slots, uint groups)
     {
-        this.first = ref first;
-        this.bytes = ref bytes;
+        first = ref MemoryMarshal.GetArrayDataReference(slots);
+        bytes = ref Unsafe.As<int, byte>(ref Unsafe.Add(ref first, (nint)groups * KeyIndex.GroupSlots << T.Shift));
         this.groups = groups;
     }
 
@@ -1412,44 +1509,126 @@ public readonly ref struct KeyTable : IKeys
     public bool Has(int at, int word) => true;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Has(int at, int word, int second) => true;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Row(int at) => at;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Place(int word) => Place(word, 0);
 
     /// <summary>
     /// Twice the row of a key, or -1. What nearly every look needs is one look at a group, and at the first slot whose byte is the key's. That is short enough to be a part
     /// of each kernel's loop.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Place(int word)
+    public int Place(int word, int second)
     {
-        var place = KeyIndex.GroupOf(word, groups);
+        var key = T.From(word, second);
+        var place = KeyIndex.GroupOf(key, groups);
         var at = (nint)(place >> 32) * KeyIndex.GroupSlots;
         var own = Vector128.LoadUnsafe(ref bytes, (nuint)at);
         var alike = Vector128.Equals(own, Vector128.Create(KeyIndex.ByteOf(place))).ExtractMostSignificantBits();
         if (alike != 0)
         {
-            // A slot holds the key below and the row above. Rows are below 2^29.
-            var entry = Unsafe.Add(ref first, at + BitOperations.TrailingZeroCount(alike));
-            if ((int)entry == word) return (int)(entry >> 32) * 2;
+            ref var slot = ref Unsafe.Add(ref first, at + BitOperations.TrailingZeroCount(alike) << T.Shift);
+            if (key.IsAt(ref slot)) return Unsafe.Add(ref slot, (1 << T.Shift) - 1) * 2;
         }
         else if (own.ExtractMostSignificantBits() != 0) return -1;
-        return PlaceFurther(ref first, ref bytes, groups, word, place);
+        return PlaceFurther(ref first, ref bytes, groups, word, second, place);
     }
 
     /// <summary>The same where another key has the same byte, or the group is full. It gets what it needs by value: a table whose address is taken stays in memory in each kernel's loop.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    static int PlaceFurther(ref long first, ref byte bytes, uint groups, int word, ulong place)
+    static int PlaceFurther(ref int first, ref byte bytes, uint groups, int word, int second, ulong place)
     {
+        var key = T.From(word, second);
         for (var group = (nint)(place >> 32); ; group = group + 1 == (nint)groups ? 0 : group + 1)
         {
             var own = Vector128.LoadUnsafe(ref bytes, (nuint)(group * KeyIndex.GroupSlots));
             for (var alike = Vector128.Equals(own, Vector128.Create(KeyIndex.ByteOf(place))).ExtractMostSignificantBits(); alike != 0; alike &= alike - 1)
             {
-                var entry = Unsafe.Add(ref first, group * KeyIndex.GroupSlots + BitOperations.TrailingZeroCount(alike));
-                if ((int)entry == word) return (int)(entry >> 32) * 2;
+                ref var slot = ref Unsafe.Add(ref first, group * KeyIndex.GroupSlots + BitOperations.TrailingZeroCount(alike) << T.Shift);
+                if (key.IsAt(ref slot)) return Unsafe.Add(ref slot, (1 << T.Shift) - 1) * 2;
             }
 
             if (own.ExtractMostSignificantBits() != 0) return -1;
         }
+    }
+
+    /// <summary>Asks the cache for the slot that a key may be in, whose group's bytes were asked for before.</summary>
+    internal unsafe void Ask(T key)
+    {
+        var place = KeyIndex.GroupOf(key, groups);
+        var at = (nint)(place >> 32) * KeyIndex.GroupSlots;
+        var alike = Vector128.Equals(Vector128.LoadUnsafe(ref bytes, (nuint)at), Vector128.Create(KeyIndex.ByteOf(place))).ExtractMostSignificantBits();
+        if (alike != 0 && Sse.IsSupported) Sse.Prefetch0(Unsafe.AsPointer(ref Unsafe.Add(ref first, at + BitOperations.TrailingZeroCount(alike) << T.Shift)));
+    }
+
+    /// <summary>And before that for the bytes of its group.</summary>
+    internal unsafe void AskGroup(T key)
+    {
+        if (Sse.IsSupported) Sse.Prefetch0(Unsafe.AsPointer(ref Unsafe.Add(ref bytes, (nint)(KeyIndex.GroupOf(key, groups) >> 32) * KeyIndex.GroupSlots)));
+    }
+
+    /// <summary>How many numbers a table of so many groups has: those of each slot, and then a byte for each.</summary>
+    internal static long NumbersFor(int groups) => (((long)KeyIndex.GroupSlots << T.Shift) + KeyIndex.GroupSlots / 4) * groups;
+
+    /// <summary>Puts rows into a table, or says that two of them share a key.</summary>
+    /// <param name="slots">Room for so many groups.</param>
+    /// <param name="left">Below zero for each row that is left out.</param>
+    internal static bool Fill(int[] slots, int groups, int[] word, int[]? second, int[]? left, int rows, Workers workers)
+    {
+        const int GroupSlots = KeyIndex.GroupSlots;
+        var (isShared, isAlone, ints) = (false, workers.PartsOf(rows) == 1, GroupSlots << T.Shift);
+        workers.For(groups, (_, from, to) =>
+        {
+            // Several cores must see whether a slot is written yet. One alone knows it from the bytes.
+            if (!isAlone) slots.AsSpan(ints * from, ints * (to - from)).Fill(-1);
+            slots.AsSpan(ints * groups + GroupSlots / 4 * from, GroupSlots / 4 * (to - from)).Fill(unchecked((int)0x80808080));
+        });
+        workers.For(rows, (_, from, to) =>
+        {
+            var table = new KeyTable<T>(slots, (uint)groups);
+            for (var i = from; i < to && !Volatile.Read(ref isShared); i++)
+            {
+                if (left is not null && left[i] < 0) continue;
+                var key = T.From(word[i], second is null ? 0 : second[i]);
+                var place = KeyIndex.GroupOf(key, (uint)groups);
+                var (own, group) = (KeyIndex.ByteOf(place), (nint)(place >> 32));
+                while (true)
+                {
+                    // Each row takes the first slot of a group that nobody has, and only after it has looked at all before that. So of two rows with the same key the second
+                    // always finds the first, whichever cores they are on: a byte that another core took meanwhile is looked at anew.
+                    var there = Vector128.LoadUnsafe(ref table.bytes, (nuint)(group * GroupSlots));
+                    for (var alike = Vector128.Equals(there, Vector128.Create(own)).ExtractMostSignificantBits(); alike != 0; alike &= alike - 1)
+                    {
+                        // The row is written last, so where it is there the key is too.
+                        ref var other = ref Unsafe.Add(ref table.first, group * GroupSlots + BitOperations.TrailingZeroCount(alike) << T.Shift);
+                        if (!isAlone)
+                            while (Volatile.Read(ref Unsafe.Add(ref other, (1 << T.Shift) - 1)) == -1) Thread.SpinWait(1);
+                        if (key.IsAt(ref other)) Volatile.Write(ref isShared, true);
+                    }
+
+                    var free = there.ExtractMostSignificantBits();
+                    if (free == 0)
+                    {
+                        group = group + 1 == groups ? 0 : group + 1;
+                        continue;
+                    }
+
+                    var at = group * GroupSlots + BitOperations.TrailingZeroCount(free);
+                    ref var taken = ref Unsafe.Add(ref table.bytes, at);
+                    if (isAlone) taken = own;
+                    else if (Interlocked.CompareExchange(ref taken, own, (byte)0x80) != 0x80) continue;
+                    ref var slot = ref Unsafe.Add(ref table.first, at << T.Shift);
+                    key.Write(ref slot);
+                    Volatile.Write(ref Unsafe.Add(ref slot, (1 << T.Shift) - 1), i);
+                    break;
+                }
+            }
+        });
+        return !isShared;
     }
 }
 
@@ -1484,7 +1663,7 @@ public readonly struct KeyIndex
 
     int shift => (int)(shape >> 32);
 
-    // Keys of one word of which no two rows have the same are found in one table of keys and rows. It has groups of 16 slots, half of them empty, and a byte for each slot
+    // Keys of one word or two of which no two rows have the same are found in one table of keys and rows. It has groups of 16 slots, half of them empty, and a byte for each slot
     // with seven more bits of the hash, or 128 where it is empty. A look compares the 16 bytes of a group at once (Abseil's Swiss tables), so it mostly knows from one place of
     // memory that a key is not there, and otherwise where it is, and a processor that guesses ahead is rarely wrong: with keys as if by chance, slots that are looked at one after
     // another took up to three times as long. A key is in the first slot of its group that had none when it came, and in the next group if there was no such. The rows of a table are
@@ -1493,82 +1672,26 @@ public readonly struct KeyIndex
 
     internal int[]? Slots => slots;
 
-    KeyIndex(int[] slots, int groups) : this(0, 0, 0, groups, 1) => this.slots = slots;
+    KeyIndex(int[] slots, int groups, int shift) : this(0, 0, 0, groups, shift) => this.slots = slots;
 
     /// <summary>How many slots there are for each group, and for how many rows there is one.</summary>
     internal const int GroupSlots = 16, GroupRows = 8;
 
-    /// <summary>How many groups a table of so many rows has, and how many numbers: two for each slot, and then a byte for each.</summary>
+    /// <summary>How many groups a table of so many rows has, and how many numbers.</summary>
     internal static int GroupsFor(int rows) => rows / GroupRows + 1;
 
-    internal static long NumbersFor(int groups) => (2L * GroupSlots + GroupSlots / 4) * groups;
+    internal static long NumbersFor(int groups, int words) => words == 1 ? KeyTable<OneWord>.NumbersFor(groups) : KeyTable<TwoWords>.NumbersFor(groups);
 
-    /// <summary>One table for keys of one word that no two rows share, in the members of a lookup, or null if two rows do.</summary>
+    /// <summary>One table for keys of one word or two that no two rows share, in the members of a lookup, or null if two rows do.</summary>
     /// <param name="slots">Room for so many groups.</param>
-    internal static KeyIndex? Table(int[] slots, int groups, int[] word, int[]? left, int rows, Workers workers)
-    {
-        var index = new KeyIndex(slots, groups);
-        var (isShared, isAlone) = (false, workers.PartsOf(rows) == 1);
-        workers.For(groups, (_, from, to) =>
-        {
-            // Several cores must see whether a slot is written yet. One alone knows it from the bytes.
-            if (!isAlone) slots.AsSpan(2 * GroupSlots * from, 2 * GroupSlots * (to - from)).Fill(-1);
-            slots.AsSpan(2 * GroupSlots * groups + GroupSlots / 4 * from, GroupSlots / 4 * (to - from)).Fill(unchecked((int)0x80808080));
-        });
-        workers.For(rows, (_, from, to) =>
-        {
-            ref var first = ref Unsafe.As<int, long>(ref MemoryMarshal.GetArrayDataReference(slots));
-            ref var bytes = ref index.Bytes;
-            for (var i = from; i < to && !Volatile.Read(ref isShared); i++)
-            {
-                if (left is not null && left[i] < 0) continue;
-                var (key, place) = (word[i], index.GroupOf(word[i]));
-                var (own, group) = (ByteOf(place), (nint)(place >> 32));
-                while (true)
-                {
-                    // Each row takes the first slot of a group that nobody has, and only after it has looked at all before that. So of two rows with the same key the second
-                    // always finds the first, whichever cores they are on: a byte that another core took meanwhile is looked at anew.
-                    var there = Vector128.LoadUnsafe(ref bytes, (nuint)(group * GroupSlots));
-                    for (var alike = Vector128.Equals(there, Vector128.Create(own)).ExtractMostSignificantBits(); alike != 0; alike &= alike - 1)
-                    {
-                        ref var other = ref Unsafe.Add(ref first, group * GroupSlots + BitOperations.TrailingZeroCount(alike));
-                        if (!isAlone)
-                            while (Volatile.Read(ref other) == -1L) Thread.SpinWait(1);
-                        if ((int)other == key) Volatile.Write(ref isShared, true);
-                    }
-
-                    var free = there.ExtractMostSignificantBits();
-                    if (free == 0)
-                    {
-                        group = group + 1 == groups ? 0 : group + 1;
-                        continue;
-                    }
-
-                    var at = group * GroupSlots + BitOperations.TrailingZeroCount(free);
-                    ref var taken = ref Unsafe.Add(ref bytes, at);
-                    if (isAlone) taken = own;
-                    else if (Interlocked.CompareExchange(ref taken, own, (byte)0x80) != 0x80) continue;
-                    Volatile.Write(ref Unsafe.Add(ref first, at), (uint)key | (long)i << 32);
-                    break;
-                }
-            }
-        });
-        return isShared ? null : index;
-    }
-
-    /// <summary>The bytes of all slots, after the slots.</summary>
-    ref byte Bytes
-    {
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => ref Unsafe.As<int, byte>(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots!), (nint)(uint)places * 2 * GroupSlots));
-    }
+    internal static KeyIndex? Table(int[] slots, int groups, int[][] words, int[]? left, int rows, Workers workers) =>
+        words is [var word, var second]
+            ? KeyTable<TwoWords>.Fill(slots, groups, word, second, left, rows, workers) ? new KeyIndex(slots, groups, TwoWords.Shift) : null
+            : KeyTable<OneWord>.Fill(slots, groups, words[0], null, left, rows, workers) ? new KeyIndex(slots, groups, OneWord.Shift) : null;
 
     /// <summary>The group of a key in the upper half, and in the lower what is left of its hash.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    ulong GroupOf(int word) => GroupOf(word, (uint)places);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static ulong GroupOf(int word, uint groups) => (ulong)CpuColumns.Hash(0, word) * groups;
+    internal static ulong GroupOf<T>(T key, uint groups) where T : struct, IWords<T> => (ulong)key.Hash * groups;
 
     /// <summary>The bits that come after those which say the group.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1577,32 +1700,28 @@ public readonly struct KeyIndex
     /// <summary>Whether keys are found by their hash in lists.</summary>
     public bool IsHashed => slots is null && shift > 0;
 
-    /// <summary>What finds keys of one word that have no table.</summary>
-    public KeyLists AsLists(int[] starts, int[] members) => new(starts, members, (uint)places);
+    /// <summary>What finds keys that have no table.</summary>
+    public KeyLists<T> AsLists<T>(int[] starts, int[] members) where T : struct, IWords<T> => new(starts, members, (uint)places);
 
-    public KeyFiltered AsFiltered(int[] starts, int[] members) => new(starts, members, (uint)places);
+    public KeyFiltered<T> AsFiltered<T>(int[] starts, int[] members) where T : struct, IWords<T> => new(starts, members, (uint)places);
 
-    /// <summary>Whether any row has a key of one word that is found by its hash in lists.</summary>
-    public bool IsThere(int[] starts, int[] members, int word)
-    {
-        var place = PlaceOf(CpuColumns.Hash(0, word));
-        for (var at = starts[place]; at < starts[place + 1]; at++)
-            if (members[2 * at] == word) return true;
-        return false;
-    }
-
-    public KeyNumbers AsNumbers(int[] starts, int[] members) => new(starts, members, least, (uint)places);
+    public KeyNumbers<T> AsNumbers<T>(int[] starts, int[] members) where T : struct, IWords<T> => new(starts, members, least | (ulong)(uint)places << 32, second);
 
     /// <summary>The table by itself, for a loop that has it in registers.</summary>
-    public KeyTable AsTable() => new(ref Unsafe.As<int, long>(ref MemoryMarshal.GetArrayDataReference(slots!)), ref Bytes, (uint)places);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public KeyTable<T> AsTable<T>() where T : struct, IWords<T> => new(slots!, (uint)places);
 
-    /// <summary>Asks for the slot that a key may be in, whose group's bytes were asked for before.</summary>
-    unsafe void AskSlot(int word)
+    /// <summary>Whether any row has a key that is found by its hash in lists.</summary>
+    public bool IsThere(int[] starts, int[] members, int word) => IsThere(starts, members, new OneWord(word));
+
+    public bool IsThere(int[] starts, int[] members, int word, int second) => IsThere(starts, members, new TwoWords(word, second));
+
+    bool IsThere<T>(int[] starts, int[] members, T key) where T : struct, IWords<T>
     {
-        var place = GroupOf(word);
-        var at = (nint)(place >> 32) * GroupSlots;
-        var alike = Vector128.Equals(Vector128.LoadUnsafe(ref Bytes, (nuint)at), Vector128.Create(ByteOf(place))).ExtractMostSignificantBits();
-        if (alike != 0 && Sse.IsSupported) Sse.Prefetch0(Unsafe.AsPointer(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots!), 2 * (at + BitOperations.TrailingZeroCount(alike)))));
+        var place = PlaceOf(key.Hash);
+        for (var at = starts[place]; at < starts[place + 1]; at++)
+            if (key.IsAt(ref members[at << T.Shift])) return true;
+        return false;
     }
 
     /// <summary>The shift for keys of so many words that are found by their hash.</summary>
@@ -1614,11 +1733,12 @@ public readonly struct KeyIndex
 
     /// <summary>The place of a key. If each has its own, one that no row has gets the place after all, which has no rows.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Place(int word) => slots is not null ? AsTable().Place(word) : shift > 0 ? PlaceOf(CpuColumns.Hash(0, word)) : (int)Math.Min((uint)word - least, (uint)places);
+    public int Place(int word) => slots is not null ? AsTable<OneWord>().Place(word) : shift > 0 ? PlaceOf(CpuColumns.Hash(0, word)) : (int)Math.Min((uint)word - least, (uint)places);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Place(int word, int second)
     {
+        if (slots is not null) return AsTable<TwoWords>().Place(word, second);
         if (shift > 0) return PlaceOf(CpuColumns.Hash(CpuColumns.Hash(0, word), second));
         var last = (uint)second - leastSecond;
         return last < seconds ? (int)Math.Min((ulong)((uint)word - least) * seconds + last, (ulong)places) : places;
@@ -1642,12 +1762,16 @@ public readonly struct KeyIndex
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Ask(int[] starts, int word)
     {
-        if (slots is not null) Fetch(slots, 2 * GroupSlots * places + GroupSlots / 4 * (int)(GroupOf(word) >> 32));
+        if (slots is not null) AsTable<OneWord>().AskGroup(new(word));
         else Fetch(starts, Place(word));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void Ask(int[] starts, int word, int second) => Fetch(starts, Place(word, second));
+    public void Ask(int[] starts, int word, int second)
+    {
+        if (slots is not null) AsTable<TwoWords>().AskGroup(new(word, second));
+        else Fetch(starts, Place(word, second));
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Ask(int[] starts, int word, int second, int third) => Fetch(starts, Place(word, second, third));
@@ -1659,11 +1783,15 @@ public readonly struct KeyIndex
     public void AskMembers(int[] starts, int[] members, int word)
     {
         if (slots is null) FetchMembers(members, starts[Place(word)]);
-        else AskSlot(word);
+        else AsTable<OneWord>().Ask(new(word));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void AskMembers(int[] starts, int[] members, int word, int second) => FetchMembers(members, starts[Place(word, second)]);
+    public void AskMembers(int[] starts, int[] members, int word, int second)
+    {
+        if (slots is null) FetchMembers(members, starts[Place(word, second)]);
+        else AsTable<TwoWords>().Ask(new(word, second));
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AskMembers(int[] starts, int[] members, int word, int second, int third) => FetchMembers(members, starts[Place(word, second, third)]);
@@ -1694,17 +1822,17 @@ public readonly struct KeyIndex
 
     /// <summary>Two numbers that are next to each other, read at once.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static ulong Pair(ref int first) => Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<int, byte>(ref first));
+    internal static ulong Pair(ref int first) => Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<int, byte>(ref first));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static ulong Pair(int first, int second) => BitConverter.IsLittleEndian ? (uint)first | (ulong)(uint)second << 32 : (uint)second | (ulong)(uint)first << 32;
+    internal static ulong Pair(int first, int second) => BitConverter.IsLittleEndian ? (uint)first | (ulong)(uint)second << 32 : (uint)second | (ulong)(uint)first << 32;
 
     /// <summary>Whether the row there has a key, if it is at the place of that key.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Has(int[] members, int at, int word) => shift == 0 || slots is not null || At(members, at) == word;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool Has(int[] members, int at, int word, int second) => shift == 0 || Pair(ref At(members, at)) == Pair(word, second);
+    public bool Has(int[] members, int at, int word, int second) => shift == 0 || slots is not null || Pair(ref At(members, at)) == Pair(word, second);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Has(int[] members, int at, int word, int second, int third) => Pair(ref At(members, at)) == Pair(word, second) && Unsafe.Add(ref At(members, at), 2) == third;

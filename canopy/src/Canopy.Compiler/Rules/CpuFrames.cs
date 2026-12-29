@@ -205,10 +205,10 @@ static class CpuFrames
 
                         §end§
                         §for direct§
-                        if (x§#starts§.IsTable) Each(x§#starts§.AsTable(), c, block, stop, o);
-                        else if (isSeldom) Each(x§#starts§.AsFiltered(§starts§.Numbers, §members§), c, block, stop, o);
-                        else if (x§#starts§.IsHashed) Each(x§#starts§.AsLists(§starts§.Numbers, §members§), c, block, stop, o);
-                        else Each(x§#starts§.AsNumbers(§starts§.Numbers, §members§), c, block, stop, o);
+                        if (x§#starts§.IsTable) Each(x§#starts§.AsTable<global::Canopy.Cpu.§if pairs§TwoWords§else§OneWord§end§>(), c, block, stop, o);
+                        else if (isSeldom) Each(x§#starts§.AsFiltered<global::Canopy.Cpu.§if pairs§TwoWords§else§OneWord§end§>(§starts§.Numbers, §members§), c, block, stop, o);
+                        else if (x§#starts§.IsHashed) Each(x§#starts§.AsLists<global::Canopy.Cpu.§if pairs§TwoWords§else§OneWord§end§>(§starts§.Numbers, §members§), c, block, stop, o);
+                        else Each(x§#starts§.AsNumbers<global::Canopy.Cpu.§if pairs§TwoWords§else§OneWord§end§>(§starts§.Numbers, §members§), c, block, stop, o);
                         §end§
                     }
 

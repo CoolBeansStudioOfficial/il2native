@@ -1595,10 +1595,10 @@ partial class CpuRun
         var (index, places, shift) = IndexOf(lookup);
         var groups = KeyIndex.GroupsFor(rows);
         // Lists that are met have an order, which a table has not.
-        if (program.KeyTables && lookup.Order is null && words is [var key] && shift > 0 && rows > 0 && rows < 1 << 29 && KeyIndex.NumbersFor(groups) <= Array.MaxLength)
+        if (program.KeyTables && lookup.Order is null && words.Length <= 2 && shift > 0 && rows > 0 && rows < 1 << 29 && KeyIndex.NumbersFor(groups, words.Length) <= Array.MaxLength)
         {
-            var slots = NewNarrow(lookup.Members, Rows(KeyIndex.NumbersFor(groups), 4));
-            if (KeyIndex.Table(slots, groups, key, left, rows, workers) is { } table)
+            var slots = NewNarrow(lookup.Members, Rows(KeyIndex.NumbersFor(groups, words.Length), 4));
+            if (KeyIndex.Table(slots, groups, words, left, rows, workers) is { } table)
             {
                 columns.Indexes[lookup.Start] = table;
                 NewNarrow(lookup.Start, 1);
@@ -1609,7 +1609,7 @@ partial class CpuRun
         }
 
         var starts = NewNarrow(lookup.Start, places + 1);
-        var mayFilter = words.Length == 1 && shift == 1 && lookup.Order is null;
+        var mayFilter = words.Length <= 2 && shift > 0 && lookup.Order is null;
         switch (words)
         {
             case [var word] when shift == 0: Make(new ByNumber(index, left, word)); break;
@@ -1619,7 +1619,7 @@ partial class CpuRun
             default: Make(new ByWords(index, left, words)); break;
         }
 
-        if (mayFilter) columns.Filters[lookup.Start] = new(columns.Narrow(lookup.Members), places, starts[places]);
+        if (mayFilter) columns.Filters[lookup.Start] = new(columns.Narrow(lookup.Members), places, starts[places], words.Length == 2);
         else columns.Filters.Remove(lookup.Start);
         if (lookup.Order is not { } order) return;
         var members = columns.Narrow(lookup.Members);
@@ -1627,7 +1627,7 @@ partial class CpuRun
         Arranging.Arrange(starts, places, members, 1 << shift, shift == 0 ? 0 : words.Length, columns.Narrow(order), values, workers);
         lengths[lookup.Values!.Value] = starts[places] / Math.Max(places, 1);
 
-        void Make<T>(T listed) where T : struct, IListed => Lists.Make(listed, rows, places, starts, total => NewNarrow(lookup.Members, Rows(mayFilter ? KeyFiltered.NumbersFor(places) : (long)total << shift, 4)), workers, arrays);
+        void Make<T>(T listed) where T : struct, IListed => Lists.Make(listed, rows, places, starts, total => NewNarrow(lookup.Members, Rows(mayFilter ? words.Length == 1 ? KeyFiltered<OneWord>.NumbersFor(places) : KeyFiltered<TwoWords>.NumbersFor(places) : (long)total << shift, 4)), workers, arrays);
     }
 
     void Execute(Compose compose)
