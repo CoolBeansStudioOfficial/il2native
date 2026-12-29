@@ -78,8 +78,8 @@ sealed partial class Divider
         new Divider(plan, target, bodies, divided, isMerged, !isWanted, depth).Divide();
 
     /// <summary>
-    /// Tells the rules which commands put rows where their keys find them, and which columns stay as they are, so that they can say what is kept beside the keys. So far those are the columns of the
-    /// input.
+    /// Tells the rules which commands put rows where their keys find them, and which columns stay as they are, so that they can say what is kept beside the keys. Those are the columns of the input, and
+    /// those that one command makes outside of a loop and none changes.
     /// </summary>
     void FindLookups()
     {
@@ -99,6 +99,47 @@ sealed partial class Divider
 
         foreach (var table in plan.Contents.Tables.OfType<InputTable>())
             foreach (var column in layouts.Tables[table.Name].Columns.SelectMany(c => c)) bodies.AddSteady(column, -1);
+        foreach (var (column, at) in MadeOnce()) bodies.AddSteady(column, at);
+    }
+
+    /// <summary>The columns that one command makes outside of a loop, and that command. What is not known to be otherwise counts as changing every column whose number it is told.</summary>
+    Dictionary<int, int> MadeOnce()
+    {
+        var (made, changed) = (new Dictionary<int, int>(), new HashSet<int>());
+        foreach (var (at, command) in commands.Index())
+        {
+            if (command.Body is { } body)
+            {
+                foreach (var one in body) changed.UnionWith(one.Arguments.SelectMany(NumbersIn));
+                continue;
+            }
+
+            // What each of these makes, and what of its arguments is only read or counted.
+            Parameter? makes = command.Do switch
+            {
+                CommandKind.Apply => Parameter.ApplyWrites, CommandKind.Take => Parameter.TakeTo, CommandKind.Concat => Parameter.ConcatTo, CommandKind.Settle => Parameter.SettleTo,
+                CommandKind.Produce => Parameter.ProduceWrites, CommandKind.GroupTotal => Parameter.GroupTotalTotal, CommandKind.Along => Parameter.AlongResults, _ => null,
+            };
+            if (makes is { } parameter)
+                foreach (var column in NumbersIn(command.Arguments[(int)parameter % 32]))
+                    if (!made.TryAdd(column, at) && made[column] != at) changed.Add(column);
+            if (command.Do is CommandKind.Produce) changed.UnionWith(NumbersIn(command.Arguments[(int)Parameter.ProduceChanges % 32]));
+            else if (command.Do is CommandKind.Along) changed.UnionWith(NumbersIn(command.Arguments[(int)Parameter.AlongChanges % 32]));
+            else if (makes is null && command.Do is not (CommandKind.Lookup or CommandKind.Sort or CommandKind.Divide or CommandKind.Pick or CommandKind.Keep or CommandKind.PickBest or CommandKind.RunningTotal))
+                changed.UnionWith(command.Arguments.SelectMany(NumbersIn));
+        }
+
+        return made.Where(m => !changed.Contains(m.Key)).ToDictionary();
+
+        // What kernels read is not known yet, and nothing of it is changed.
+        static IEnumerable<int> NumbersIn(object? argument) => argument switch
+        {
+            int number => [number],
+            IEnumerable<int> numbers => numbers,
+            IEnumerable<IReadOnlyList<int>> lists => lists.SelectMany(l => l),
+            IEnumerable<object[]> records => records.SelectMany(r => r).SelectMany(NumbersIn),
+            _ => [],
+        };
     }
 
     /// <summary>The tables that the host supplies.</summary>

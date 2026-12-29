@@ -717,6 +717,12 @@ public class GroupingTests
             [Rule] static Facts<Both> AddOther(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on x.Key equals y.Key select new Both(2, y.Other);
         }
 
+        /// <summary>What is looked in is a fact that a rule makes before.</summary>
+        [Fact(Combine.Only)] public readonly partial record struct Made(int Key, int Value);
+        [Stage(Reads = [typeof(B)])] public static class Making { [Rule] static Facts<Made> Make(Table<B> ys) => from y in ys.Rows where y.Other % 2 == 0 && y.Part >= 0 select new Made(y.Key, y.Key ^ -1); }
+        [Stage(Reads = [typeof(A), typeof(Made)])] public static class Fourth { [Rule] static Facts<Both> Add(Table<A> xs, Table<Made> ys) => from x in xs.Rows join y in ys on x.Key equals y.Key select new Both(x.Part, y.Value); }
+
+        [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(Making), typeof(Fourth)], Outputs = [typeof(Both)])] public static partial class M;
         [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(First)], Outputs = [typeof(ByOne)])] public static partial class P;
         [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(Second)], Outputs = [typeof(ByPair)])] public static partial class Q;
         [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(Third)], Outputs = [typeof(ByOne), typeof(Both)])] public static partial class R;
@@ -725,23 +731,24 @@ public class GroupingTests
         {
             public static (string, string) Of(int rows, int others, int times, Device device)
             {
-                var (random, p, q, r) = (new System.Random(rows + others + times), new P.Input(), new Q.Input(), new R.Input());
+                var (random, p, q, r, m) = (new System.Random(rows + others + times), new P.Input(), new Q.Input(), new R.Input(), new M.Input());
                 var (xs, ys) = (new List<A>(), new List<B>());
 
                 // Values are the numbers that something else could be said by: -1, zero, the least and the largest.
                 for (var i = 0; i < others; i++) ys.Add(new(i / times * 7919, i / times % 3, random.Next(5) switch { 0 => -1, 1 => int.MinValue, 2 => int.MaxValue, 3 => 0, _ => random.Next(-100, 100) }, random.Next()));
                 for (var i = 0; i < rows; i++) { var key = random.Next(2 * (others / times) + 1); xs.Add(new(key * 7919, key % 3)); }
-                p.A.AddRange(xs); q.A.AddRange(xs); r.A.AddRange(xs);
-                foreach (var y in ys.OrderBy(_ => random.Next())) { p.B.Add(y); q.B.Add(y); r.B.Add(y); }
+                p.A.AddRange(xs); q.A.AddRange(xs); r.A.AddRange(xs); m.A.AddRange(xs);
+                foreach (var y in ys.OrderBy(_ => random.Next())) { p.B.Add(y); q.B.Add(y); r.B.Add(y); m.B.Add(y); }
                 var found = ys.ToLookup(y => y.Key);
                 static string Say(IEnumerable<string> all) => string.Join(",", all) + "|";
                 var expected = Say(xs.SelectMany(x => found[x.Key].Select(y => (x.Part, y.Value))).GroupBy(m => m.Part).OrderBy(g => g.Key).Select(g => $"{g.Key} {g.Sum(m => (long)m.Value)}"))
                     + Say(xs.SelectMany((x, i) => found[x.Key].Select(y => (i, y.Value))).Distinct().OrderBy(m => m).Select(m => $"{m.i} {m.Value}"))
-                    + (xs.Any(x => found[x.Key].Any()) ? $"{xs.Sum(x => found[x.Key].Sum(y => (long)y.Value))} {xs.Sum(x => found[x.Key].Sum(y => (long)y.Other))}" : " ");
-                var (one, two, three) = (P.Run(p, device), Q.Run(q, device), R.Run(r, device));
-                if (one.Status != RunStatus.Done || two.Status != RunStatus.Done || three.Status != RunStatus.Done) return (expected, $"{one.Problem} {two.Problem} {three.Problem}");
+                    + (xs.Any(x => found[x.Key].Any()) ? $"{xs.Sum(x => found[x.Key].Sum(y => (long)y.Value))} {xs.Sum(x => found[x.Key].Sum(y => (long)y.Other))}" : " ")
+                    + "|" + string.Join(",", xs.Where(x => found[x.Key].Any(y => y.Other % 2 == 0)).GroupBy(x => x.Part).OrderBy(g => g.Key).Select(g => $"{g.Key} {g.Sum(x => (long)(x.Key ^ -1))}"));
+                var (one, two, three, four) = (P.Run(p, device), Q.Run(q, device), R.Run(r, device), M.Run(m, device));
+                if (one.Status != RunStatus.Done || two.Status != RunStatus.Done || three.Status != RunStatus.Done || four.Status != RunStatus.Done) return (expected, $"{one.Problem} {two.Problem} {three.Problem} {four.Problem}");
                 return (expected, Say(one.Output!.ByOne.OrderBy(f => f.Of).Select(f => $"{f.Of} {f.Sum}")) + Say(two.Output!.ByPair.OrderBy(f => (f.Row.GetHashCode(), f.Value)).Select(f => $"{f.Row.GetHashCode()} {f.Value}"))
-                    + $"{(three.Output!.ByOne.Count > 0 ? three.Output.ByOne[0].Sum : "")} {(three.Output.Both.Count > 0 ? three.Output.Both[0].Sum : "")}");
+                    + $"{(three.Output!.ByOne.Count > 0 ? three.Output.ByOne[0].Sum : "")} {(three.Output.Both.Count > 0 ? three.Output.Both[0].Sum : "")}|" + string.Join(",", four.Output!.Both.OrderBy(f => f.Of).Select(f => $"{f.Of} {f.Sum}")));
             }
         }
         """;
@@ -771,6 +778,7 @@ public class GroupingTests
         string Of(string pipeline) => trees.Single(t => System.IO.Path.GetFileName(t.FilePath) == $"{pipeline}.Pipeline.g.cs").ToString();
         Assert.Contains("Beside: ", Of("P"));
         Assert.Contains("Beside: ", Of("Q"));
+        Assert.Contains("Beside: ", Of("M"));
         Assert.DoesNotContain("Beside: ", Of("R"));
     }
 
