@@ -348,6 +348,8 @@ public class GroupingTests
 
         public static class Host
         {
+            static int First(int key) => key;
+
             /// <summary>What two plain loops find, and what the program does. Every key of B is there so many times.</summary>
             public static (string, string) Of(int rows, int others, int times, Device device)
             {
@@ -356,7 +358,7 @@ public class GroupingTests
                 for (var i = 0; i < others; i++)
                 {
                     var (key, narrow, wide) = (i / times * 7919, random.Next(int.MinValue, int.MaxValue), random.NextInt64(long.MinValue / 2, long.MaxValue / 2));
-                    input.B.Add(new(key, narrow, wide));
+                    input.B.Add(new(First(key), narrow, wide));
                     if (!lists.TryGetValue(key, out var list)) lists.Add(key, list = []);
                     list.Add((narrow, wide));
                 }
@@ -366,14 +368,14 @@ public class GroupingTests
                 for (var i = 0; i < rows; i++)
                 {
                     var (key, value) = (random.Next(others + 1) * 7919, random.Next(int.MinValue, int.MaxValue));
-                    input.A.Add(new(key, value));
+                    input.A.Add(new(First(key), value));
                     if (value < 0) counted += 1000;
                     foreach (var (narrow, wide) in lists.GetValueOrDefault(key) ?? [])
                     {
                         (sum, most, met, counted) = (unchecked(sum + wide), System.Math.Max(most, wide - value), true, counted + 1);
-                        own[key] = unchecked(own.GetValueOrDefault(key) + wide);
+                        own[First(key)] = unchecked(own.GetValueOrDefault(First(key)) + wide);
                         if (value > narrow) (least, below) = (System.Math.Min(least, narrow), true);
-                        if (value > narrow) ownLeast[(key, (uint)value & 3u)] = System.Math.Min(ownLeast.GetValueOrDefault((key, (uint)value & 3u), int.MaxValue), narrow);
+                        if (value > narrow) ownLeast[(First(key), (uint)value & 3u)] = System.Math.Min(ownLeast.GetValueOrDefault((First(key), (uint)value & 3u), int.MaxValue), narrow);
                     }
                 }
 
@@ -396,12 +398,19 @@ public class GroupingTests
         }
         """;
 
+    /// <summary>The same with keys of two columns, where two keys each have the same number in the first.</summary>
+    static readonly string TotalsOfPairs = Totals
+        .Replace("struct A(int Key, ", "struct A(int Key, int Part, ").Replace("struct B(int Key, ", "struct B(int Key, int Part, ")
+        .Replace("on x.Key equals y.Key", "on new { x.Key, x.Part } equals new { y.Key, y.Part }")
+        .Replace("static int First(int key) => key;", "static int First(int key) => key / 7919 / 2 * 7919;")
+        .Replace("Add(new(First(key), ", "Add(new(First(key), key / 7919 % 2, ");
+
     /// <summary>All rows of a join become one, whose key is written in the rule: a processor keeps the total at hand.</summary>
     [Theory]
-    [InlineData(0, 5, 1), InlineData(5, 0, 1), InlineData(1, 1, 1), InlineData(100, 50, 1), InlineData(3_000, 900, 3), InlineData(50_000, 1_000, 1), InlineData(50_000, 20_000, 1), InlineData(50_000, 20_000, 4)]
-    public void A_join_that_becomes_one_row_is_that_of_plain_loops(int rows, int others, int times)
+    [InlineData(0, 5, 1, false), InlineData(0, 5, 1, true), InlineData(5, 0, 1, false), InlineData(5, 0, 1, true), InlineData(1, 1, 1, false), InlineData(1, 1, 1, true), InlineData(100, 50, 1, false), InlineData(100, 50, 1, true), InlineData(3_000, 900, 3, false), InlineData(3_000, 900, 3, true), InlineData(50_000, 1_000, 1, false), InlineData(50_000, 1_000, 1, true), InlineData(50_000, 20_000, 1, false), InlineData(50_000, 20_000, 1, true), InlineData(50_000, 20_000, 4, false), InlineData(50_000, 20_000, 4, true)]
+    public void A_join_that_becomes_one_row_is_that_of_plain_loops(int rows, int others, int times, bool isPair)
     {
-        var host = Build.Load(Totals).GetType("Host")!;
+        var host = Build.Load(isPair ? TotalsOfPairs : Totals).GetType("Host")!;
         // What is looked in is asked for ahead where the last cache does not hold it, and here always.
         var far = Canopy.Cpu.CpuBounds.Usual with { NearBytes = 0 };
         // And here a filter says which keys are not there, however many are.
