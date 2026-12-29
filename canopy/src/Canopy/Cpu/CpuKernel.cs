@@ -1254,19 +1254,34 @@ public readonly struct KeyIndex
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static byte ByteOf(ulong place) => (byte)((uint)place >> 25);
 
+    // What nearly every look needs is one look at a group, and at the first slot whose byte is the key's. That is short enough to be a part of each kernel's loop.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     int Find(int word)
     {
-        ref var first = ref Unsafe.As<int, long>(ref MemoryMarshal.GetArrayDataReference(slots!));
-        ref var bytes = ref Bytes;
         var place = GroupOf(word);
-        var wanted = Vector128.Create(ByteOf(place));
+        var at = (nint)(place >> 32) * GroupSlots;
+        var own = Vector128.LoadUnsafe(ref Bytes, (nuint)at);
+        var alike = Vector128.Equals(own, Vector128.Create(ByteOf(place))).ExtractMostSignificantBits();
+        if (alike != 0)
+        {
+            // A slot holds the key below and the row above. Rows are below 2^29.
+            var entry = Unsafe.Add(ref Unsafe.As<int, long>(ref MemoryMarshal.GetArrayDataReference(slots!)), at + BitOperations.TrailingZeroCount(alike));
+            if ((int)entry == word) return (int)(entry >> 32) * 2;
+        }
+        else if (own.ExtractMostSignificantBits() != 0) return -1;
+        return FindOn(word, place);
+    }
+
+    /// <summary>The same where another key has the same byte, or the group is full.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    int FindOn(int word, ulong place)
+    {
+        ref var first = ref Unsafe.As<int, long>(ref MemoryMarshal.GetArrayDataReference(slots!));
         for (var group = (nint)(place >> 32); ; group = group + 1 == (nint)(uint)places ? 0 : group + 1)
         {
-            var own = Vector128.LoadUnsafe(ref bytes, (nuint)(group * GroupSlots));
-            for (var alike = Vector128.Equals(own, wanted).ExtractMostSignificantBits(); alike != 0; alike &= alike - 1)
+            var own = Vector128.LoadUnsafe(ref Bytes, (nuint)(group * GroupSlots));
+            for (var alike = Vector128.Equals(own, Vector128.Create(ByteOf(place))).ExtractMostSignificantBits(); alike != 0; alike &= alike - 1)
             {
-                // A slot holds the key below and the row above. Rows are below 2^29.
                 var entry = Unsafe.Add(ref first, group * GroupSlots + BitOperations.TrailingZeroCount(alike));
                 if ((int)entry == word) return (int)(entry >> 32) * 2;
             }
