@@ -33,6 +33,74 @@ public class MeetingTests
         Assert.Equal(0, Met(forCards!));
     }
 
+    /// <summary>No two rows share a key, and the keys are far apart. Other lookups have such rows in one table, which has no order, and lists that are met need theirs.</summary>
+    [Theory, InlineData(1), InlineData(40), InlineData(5_000)]
+    public void A_circle_meets_lists_of_one_row(int rows)
+    {
+        var host = Build.Load("""
+            using System.Collections.Generic;
+            using System.Linq;
+
+            [Table] public readonly partial record struct Ab(int A, int B);
+            [Table] public readonly partial record struct Bc(int B, int C);
+            [Table] public readonly partial record struct Cd(int C, int D);
+            [Table] public readonly partial record struct Ad(int A, int D);
+            [Fact(Combine.Sum)] public readonly partial record struct Per(int A, long N);
+            [Stage(Reads = [typeof(Ab), typeof(Bc), typeof(Cd), typeof(Ad)])]
+            public static class S
+            {
+                [Rule]
+                static Facts<Per> Found(Table<Ab> ab, Table<Bc> bc, Table<Cd> cd, Table<Ad> ad) =>
+                    from x in ab
+                    join y in bc on x.B equals y.B
+                    join z in cd on y.C equals z.C
+                    join w in ad on new { x.A, z.D } equals new { w.A, w.D }
+                    select new Per(x.A, 1);
+            }
+            [Pipeline(Inputs = [typeof(Ab), typeof(Bc), typeof(Cd), typeof(Ad)], Stages = [typeof(S)], Outputs = [typeof(Per)])] public static partial class Circle;
+
+            public static class Host
+            {
+                public static (string, string) Of(int rows, Device device)
+                {
+                    static int Key(int i) => i * 78_121 - 1_000_000;
+                    var (random, input) = (new System.Random(rows), new Circle.Input());
+                    int[] b = [.. Enumerable.Range(0, rows)], c = [.. b], d = [.. b], order = [.. b];
+                    random.Shuffle(b);
+                    random.Shuffle(c);
+                    random.Shuffle(d);
+                    random.Shuffle(order);
+                    var expected = new List<int>();
+                    foreach (var i in order)
+                    {
+                        // Two of three circles close.
+                        var end = d[c[b[i]]];
+                        var last = i % 3 < 2 ? end : (end + 1) % rows;
+                        if (last == end) expected.Add(Key(i));
+                        input.Ab.Add(new(Key(i), Key(b[i])));
+                        input.Bc.Add(new(Key(i), Key(c[i])));
+                        input.Cd.Add(new(Key(i), Key(d[i])));
+                        input.Ad.Add(new(Key(i), Key(last)));
+                    }
+
+                    var options = new RunOptions();
+                    while (true)
+                    {
+                        var result = Circle.Run(input, device, options);
+                        if (result.Status == RunStatus.Done) return (string.Join(",", expected.Order().Select(a => $"{a} 1")), string.Join(",", result.Output!.Per.OrderBy(p => p.A).Select(p => $"{p.A} {p.N}")));
+                        if (result.Next is null) return ("", $"{result.Status} {result.Problem}");
+                        options = result.Next;
+                    }
+                }
+            }
+            """).GetType("Host")!;
+        foreach (var device in (Device[])[Device.Scalar, .. Devices.Parallel])
+        {
+            var (expected, given) = ((string, string))host.GetMethod("Of")!.Invoke(null, [rows, device])!;
+            Assert.True(expected == given, $"{device.Name}: {given[..Math.Min(300, given.Length)]}, expected {expected[..Math.Min(300, expected.Length)]}");
+        }
+    }
+
     [Fact]
     public void Lists_that_stay_while_one_changes_are_counted_right()
     {

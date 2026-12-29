@@ -1594,7 +1594,8 @@ partial class CpuRun
         int[][] words = [.. lookup.Words.Select(columns.Narrow)];
         var (index, places, shift) = IndexOf(lookup);
         var groups = KeyIndex.GroupsFor(rows);
-        if (program.KeyTables && words is [var key] && shift > 0 && rows > 0 && rows < 1 << 29 && KeyIndex.NumbersFor(groups) <= Array.MaxLength)
+        // Lists that are met have an order, which a table has not.
+        if (program.KeyTables && lookup.Order is null && words is [var key] && shift > 0 && rows > 0 && rows < 1 << 29 && KeyIndex.NumbersFor(groups) <= Array.MaxLength)
         {
             var slots = NewNarrow(lookup.Members, Rows(KeyIndex.NumbersFor(groups), 4));
             if (KeyIndex.Table(slots, groups, key, left, rows, workers) is { } table)
