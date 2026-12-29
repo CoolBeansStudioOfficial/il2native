@@ -210,7 +210,7 @@ public sealed class CpuRows
         else Choose<TWork, int, uint>(work, (int[])Columns[^1]);
     }
 
-    /// <typeparam name="TUnsigned">The same number without a sign.</typeparam>
+    // The last type is the same number without a sign.
     void Choose<TWork, T, TUnsigned>(TWork work, T[] column) where TWork : struct, IOverColumns where T : struct, INumber<T> where TUnsigned : struct, INumber<TUnsigned>
     {
         var keys = Columns.Length - 1;
