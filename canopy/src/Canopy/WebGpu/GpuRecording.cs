@@ -243,7 +243,7 @@ sealed class GpuRecording
 
     /// <summary>
     /// How many workgroups one of them has: so many that there are 16 for as many rows as have numbers, or, on a chip in the processor, 128. Windows takes a card away from whoever keeps
-    /// it busy for some two seconds, and AMD's chip in a Ryzen 7 7800X3D looks at about 45 million pairs in one.
+    /// it busy for some two seconds, and the 134 million pairs of the larger ones have taken AMD's chip in a Ryzen 7 7800X3D longer than that.
     /// </summary>
     readonly int groupsInBatch;
 
