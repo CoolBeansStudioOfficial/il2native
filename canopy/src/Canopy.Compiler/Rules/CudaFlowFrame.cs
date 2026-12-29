@@ -606,7 +606,9 @@ static class CudaFlowFrame
 
                         // Some find out for all. The others look less often, because so many at once would hold up who has something to do.
                         if (block < 4u) {
-                            if (is_all_done()) { if (tid == 0u) { write({{Counter(CudaFlowing.Stop)}}, 2u); } }
+                            // Whoever stops for a full table or for time lists rows again without counting them, so then as much can be done as there is though they are left.
+                            // That it goes on was said before, and has to stay.
+                            if (is_all_done()) { if (tid == 0u) { atomicCas({{Counter(CudaFlowing.Stop)}}, 0u, 2u); } }
                         } else {
                             pause(64u + 16u * block);
                         }
