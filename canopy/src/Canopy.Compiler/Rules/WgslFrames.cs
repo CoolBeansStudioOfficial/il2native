@@ -172,23 +172,33 @@ static class WgslFrames
             }
             let tile = workgroupUniformLoad(&tile_);
             if (tile == 0xffffffffu) { return; }
-            // The lanes of a subgroup take rows next to each other at the same time, because a card reads and writes what is together at once. Which of them kept a row says
-            // where each goes, so that what rows make stays in their order.
-            let mine = tile * 4096u + subgroup * 16u * lanes + lane;
-            let word_ = lane >> 5u;
-            var lower = vec4<u32>(select(0u, 0xffffffffu, word_ > 0u), select(0u, 0xffffffffu, word_ > 1u), select(0u, 0xffffffffu, word_ > 2u), 0u);
-            lower[word_] = (1u << (lane & 31u)) - 1u;
             var places: array<u32, 16>;
             var held = 0u;
-            for (var k = 0u; k < 16u; k++) {
-                // What each row makes is kept after what the rows before it made.
-                let was = made;
-                let row_ = mine + k * lanes;
-                if (row_ < rows) { each(bitcast<i32>(row_)); }
-                let keeping = subgroupBallot(made != was);
-                if (made != was) { places[was] = held + number(keeping & lower); }
-                held += number(keeping);
+            if (lanes >= 32u) {
+                // The lanes of a subgroup take rows next to each other at the same time, because a card reads and writes what is together at once. Which of them kept a row says where
+                // each goes, so that what rows make stays in their order.
+                let mine = tile * 4096u + subgroup * 16u * lanes + lane;
+                let word_ = lane >> 5u;
+                var lower = vec4<u32>(select(0u, 0xffffffffu, word_ > 0u), select(0u, 0xffffffffu, word_ > 1u), select(0u, 0xffffffffu, word_ > 2u), 0u);
+                lower[word_] = (1u << (lane & 31u)) - 1u;
+                for (var k = 0u; k < 16u; k++) {
+                    // What each row makes is kept after what the rows before it made.
+                    let was = made;
+                    let row_ = mine + k * lanes;
+                    if (row_ < rows) { each(bitcast<i32>(row_)); }
+                    let keeping = subgroupBallot(made != was);
+                    if (made != was) { places[was] = held + number(keeping & lower); }
+                    held += number(keeping);
+                }
+            } else {
+                // Few lanes gain less from that than it takes them to ask each other after every row, so each has rows that follow each other: on an Intel Arc 140T a filter took 5 % less so.
+                let mine = tile * 4096u + (subgroup * lanes + lane) * 16u;
+                for (var k = 0u; k < 16u; k++) { if (mine + k < rows) { each(bitcast<i32>(mine + k)); } }
+                let ahead_in_group = subgroupExclusiveAdd(made);
+                for (var j = 0u; j < made; j++) { places[j] = ahead_in_group + j; }
+                held = subgroupAdd(made);
             }
+
             let own = made;
             if (lane == 0u) { parts[subgroup] = held; }
             workgroupBarrier();
