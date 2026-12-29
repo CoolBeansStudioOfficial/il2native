@@ -515,7 +515,7 @@ sealed class GpuRecording
             var all = NewCount();
             Add(Step.Scale, all, one, 4 * values);
             Run(GpuCommands.ClearSaid, all, [all]);
-            Run(GpuCommands.SweepCount, rows, [rows, isColumn ? words[0] : keys, differs, isColumn ? 1 : 0, ranges, isColumn ? turns[0] : 0], group: digits.Rows);
+            Run(digits.CountsAll, rows, [rows, isColumn ? words[0] : keys, differs, isColumn ? 1 : 0, ranges, isColumn ? turns[0] : 0], group: digits.Counted);
             Run(GpuCommands.SweepStarts, one, [one, counts_, difference, isColumn ? 1 : 0, rows], group: values);
         }
 
@@ -567,7 +567,7 @@ sealed class GpuRecording
 
         // The pass is told of a digit above its own that differs too, so that it keeps the places for whoever writes there.
         var above = Scaled(Scaled(one, 1 << 12), 1 << 12);
-        Run(GpuCommands.SweepCount, far, [far, at, above, 1, ranges, 0], group: digits.Rows);
+        Run(digits.CountsAll, far, [far, at, above, 1, ranges, 0], group: digits.Counted);
         Run(GpuCommands.SweepStarts, one, [one, counts_, difference, 1, far], group: values);
         yield return default;
 

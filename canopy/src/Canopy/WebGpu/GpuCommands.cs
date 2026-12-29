@@ -957,12 +957,23 @@ static class GpuCommands
     // Counts of each digit of all four passes, added to what workgroups say, which is zero at first. The heap is bound plain: reading
     // a heap that is bound atomic is an interlocked operation through D3D12, 4.4 ms for 16 million keys on an RTX 4070 SUPER
     // against 0.19 ms through Vulkan.
-    public static readonly string SweepCount = Common + """
+    public static readonly string SweepCount = Counting(CountedRows);
+
+    /// <summary>
+    /// The same for chips with subgroups of up to 64 threads. AMD's chip in a processor takes 1.75 ms so for 10 million rows and 2.04 with groups of a quarter as many, each of which adds all its counts to
+    /// those of all. NVIDIA's cards take longer with larger groups where there are few rows, because few groups are there then.
+    /// </summary>
+    public static readonly string SweepCountWide = Counting(CountedRowsWide);
+
+    const int CountedRows = 4096, CountedRowsWide = 16384;
+
+    /// <param name="rows">How many rows each group counts.</param>
+    static string Counting(int rows) => Common + """
         @group(1) @binding(0) var<storage, read_write> spine: array<atomic<u32>>;
         var<workgroup> four: array<atomic<u32>, 1024>;
         @compute @workgroup_size(256)
         fn main(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_index) member: u32) {
-            let first = (id.y * 32768u + id.x) * 4096u;
+            let first = (id.y * 32768u + id.x) * COUNTED;
             var rows = at(0u);
             var low = 0u;
             var wanted = 0u;
@@ -978,7 +989,7 @@ static class GpuCommands
                 if (heap[at(4u) + 2u] != 0u) { rows = 0u; }
             }
             let keys = at(1u);
-            for (var row = first + member; row < min(first + 4096u, rows); row += 256u) {
+            for (var row = first + member; row < min(first + COUNTED, rows); row += 256u) {
                 let key = (heap[keys + row] ^ script[5]) - low;
                 for (var p = 0u; p < 4u; p++) {
                     if (((wanted >> p) & 1u) != 0u) { atomicAdd(&four[256u * p + ((key >> (8u * p)) & 255u)], 1u); }
@@ -990,7 +1001,7 @@ static class GpuCommands
                 if (count != 0u) { atomicAdd(&spine[i], count); }
             }
         }
-        """;
+        """.Replace("COUNTED", $"{rows}u");
 
     // One, counts, a number whose set bits say which bits of the keys differ, whether to find that here, rows. Where each digit of
     // each pass begins, from the counts that workgroups said. A digit differs if rows were counted and they do not all have the same.
@@ -1321,11 +1332,17 @@ static class GpuCommands
     /// <param name="Bits">How many bits it has.</param>
     /// <param name="Rows">How many rows one workgroup has.</param>
     /// <param name="IsSwept">Whether a digit is sorted by in one pass, which then needs neither <paramref name="Count"/> nor totals.</param>
-    public sealed record Digits(int Bits, int Rows, string Count, string Scatter, bool IsSwept = false);
+    public sealed record Digits(int Bits, int Rows, string Count, string Scatter, bool IsSwept = false)
+    {
+        /// <summary>What counts the digits of all passes at once, and how many rows one of its groups has.</summary>
+        public string CountsAll { get; init; } = SweepCount;
+
+        public int Counted { get; init; } = CountedRows;
+    }
 
     /// <summary>What every device can do, and what those with subgroups can. Half as many passes then cost less than larger digits do.</summary>
     public static readonly Digits NarrowDigits = new(4, 1024, SortCount, SortScatter), WideDigits = new(8, 4096, SortCountWide, SortScatterWide),
-        SweptDigits = new(8, 4096, SortCountWide, SweepScatter, IsSwept: true), SweptDigitsWide = SweptDigits with { Scatter = SweepScatterWide };
+        SweptDigits = new(8, 4096, SortCountWide, SweepScatter, IsSwept: true), SweptDigitsWide = SweptDigits with { Scatter = SweepScatterWide, CountsAll = SweepCountWide, Counted = CountedRowsWide };
 
     // Rows, result.
     public static readonly string Number = ForEach("heap[at(1u) + row] = row;");
@@ -2264,10 +2281,10 @@ static class GpuCommands
 
     /// <summary>What there is besides on a device with subgroups.</summary>
     /// <summary>The kernels whose second group is where workgroups say what they have found.</summary>
-    public static bool IsSaying(string? command) => command is not null && (command == ClearSaid || command == SweepCount || command == SweepStarts || command == SweepScatter || command == SweepScatterWide || command == KeepAtOnce || command == GroupsAtOnce
+    public static bool IsSaying(string? command) => command is not null && (command == ClearSaid || command == SweepCount || command == SweepCountWide || command == SweepStarts || command == SweepScatter || command == SweepScatterWide || command == KeepAtOnce || command == GroupsAtOnce
         || command == TotalsAtOnce || command == RunningAtOnce || command == BitTotalsAtOnce);
 
-    public static readonly IReadOnlyList<string> WithSubgroups = [WideDigits.Count, WideDigits.Scatter, SweepScatter, SweepScatterWide, KeepAtOnce, GroupsAtOnce, TotalsAtOnce, RunningAtOnce, BitTotalsAtOnce];
+    public static readonly IReadOnlyList<string> WithSubgroups = [WideDigits.Count, WideDigits.Scatter, SweepScatter, SweepScatterWide, SweepCountWide, KeepAtOnce, GroupsAtOnce, TotalsAtOnce, RunningAtOnce, BitTotalsAtOnce];
 
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static readonly IReadOnlyList<string> All =

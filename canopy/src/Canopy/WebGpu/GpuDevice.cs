@@ -315,7 +315,7 @@ sealed partial class GpuSession : IDisposable
         if (views.TryGetValue(windows, out var known)) return known;
         var first = api.Layout([(GpuBinding.Storage, false), (GpuBinding.Storage, false), (GpuBinding.ReadOnlyStorage, true), .. Enumerable.Repeat((GpuBinding.Storage, false), windows - 1)]);
         var result = new Views(first, api.PipelineLayout(first, secondLayout), []);
-        IReadOnlyList<string> commands = hasSubgroups ? [.. GpuCommands.All, .. GpuCommands.WithSubgroups.Where(c => c == GpuCommands.SweepScatter ? api.SweepsDigits && !api.HasWideSubgroups : c != GpuCommands.SweepScatterWide || (api.SweepsDigits && api.HasWideSubgroups))] : GpuCommands.All;
+        IReadOnlyList<string> commands = hasSubgroups ? [.. GpuCommands.All, .. GpuCommands.WithSubgroups.Where(c => c == GpuCommands.SweepScatter ? api.SweepsDigits && !api.HasWideSubgroups : (c != GpuCommands.SweepScatterWide && c != GpuCommands.SweepCountWide) || (api.SweepsDigits && api.HasWideSubgroups))] : GpuCommands.All;
         var made = await Pipelines(commands, windows, result.PipelineLayout);
         for (var i = 0; i < made.Count; i++) result.Commands.Add(commands[i], made[i]);
         return views[windows] = result;
