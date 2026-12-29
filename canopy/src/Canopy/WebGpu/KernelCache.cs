@@ -20,6 +20,11 @@ sealed unsafe class KernelCache : IDisposable
     /// </summary>
     readonly ConcurrentDictionary<(string Name, int Thread), byte[]> found = new();
 
+    long largest;
+
+    /// <summary>The most bytes that the library has had kept at once since this was last asked.</summary>
+    public long TakeLargest() => Interlocked.Exchange(ref largest, 0);
+
     public KernelCache(string folder)
     {
         this.folder = folder;
@@ -66,6 +71,8 @@ sealed unsafe class KernelCache : IDisposable
         try
         {
             var cache = (KernelCache)GCHandle.FromIntPtr((nint)own).Target!;
+            for (var known = Volatile.Read(ref cache.largest); known < (long)size; known = Volatile.Read(ref cache.largest))
+                if (Interlocked.CompareExchange(ref cache.largest, (long)size, known) == known) break;
             KernelFiles.Write(Path.Combine(cache.folder, KernelFiles.NameOf(new(key, (int)keySize))), new(value, (int)size));
         }
         catch (Exception problem) when (problem is IOException or UnauthorizedAccessException)

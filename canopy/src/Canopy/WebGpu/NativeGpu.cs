@@ -35,7 +35,36 @@ sealed unsafe class NativeGpu : GpuApi
     /// <summary>Whether a kernel of this device has been translated, see <see cref="Pipelines"/>.</summary>
     bool translated;
 
-    public NativeGpu(WebGpuLibrary library, Native native, WebGpuLibrary.AdapterChoice choice)
+    /// <summary>Under which name the folder of kernels says how those of this device are kept: 1 if each by itself, or 0.</summary>
+    readonly string wayKept;
+
+    /// <summary>
+    /// Opens a device. If kernels are kept, each may be by itself, with what the driver made of it, or the driver has one place for all of them, which the library never hands out. Some drivers keep what they
+    /// made themselves, and what they hand out for a kernel is mostly not about it: NVIDIA's 1.6 MB for any, so that the folder of a program with 1,900 grew to 3 GB. Others keep nothing: on an AMD chip the same
+    /// program took 29 s at every start with one place for all, and 0.6 s with one for each (2026-12-29). So one that does nothing is translated first, and how much is handed out for it decides.
+    /// </summary>
+    public static NativeGpu Open(WebGpuLibrary library, Native native, WebGpuLibrary.AdapterChoice choice)
+    {
+        const int MostForNothing = 1 << 17;
+        var opened = new NativeGpu(library, native, choice);
+        if (library.Cache is not { } cache || cache.Recall(opened.wayKept) is not null) return opened;
+        cache.TakeLargest();
+        var (first, second) = (opened.Layout([]), opened.Layout([]));
+        var layout = opened.PipelineLayout(first, second);
+        var nothing = opened.Now(GpuCommands.Unused, layout);
+        if (nothing != 0) opened.ReleasePipeline(nothing);
+        opened.ReleasePipelineLayout(layout);
+        opened.ReleaseLayout(first);
+        opened.ReleaseLayout(second);
+        opened.translated = nothing != 0;
+        var isSmall = cache.TakeLargest() <= MostForNothing;
+        cache.Remember(opened.wayKept, [isSmall ? (byte)1 : (byte)0]);
+        if (isSmall) return opened;
+        opened.Dispose();
+        return new(library, native, choice);
+    }
+
+    NativeGpu(WebGpuLibrary library, Native native, WebGpuLibrary.AdapterChoice choice)
     {
         (this.library, this.native) = (library, native);
         signalsHandle = GCHandle.Alloc(signals);
@@ -56,6 +85,8 @@ sealed unsafe class NativeGpu : GpuApi
         isIntegrated = info.AdapterType == Integrated;
         identity = $"{info.VendorId}/{info.DeviceId}/{info.Device}/{info.Description}/{info.BackendType}";
         native.AdapterInfoFreeMembers(info);
+        wayKept = KernelFiles.NameOf(Encoding.UTF8.GetBytes($"way {identity}"));
+        var keepsEach = library.Cache is { } folder && folder.Recall(wayKept) is not [0];
         hasTimes = library.Features.Timestamps && native.AdapterHasFeature(adapter, Times) != 0;
         takesThreads = library.Features.Threads && native.AdapterHasFeature(adapter, ManyThreads) != 0;
         var features = stackalloc int[3];
@@ -86,13 +117,12 @@ sealed unsafe class NativeGpu : GpuApi
         {
             // A library that is not Dawn may refuse a switch that it does not know, and then gets none.
             // Dawn rounds times to a tenth of a millisecond unless it is told not to. A run, and more so a rule of it, can take less.
-            // Through Vulkan it also keeps what the driver made of each pipeline, unless told to have one such cache for the device:
-            // 1.6 MB a pipeline on NVIDIA, and preparing the kernels of a large rule set took three times as long.
+            // Through Vulkan it also keeps what the driver made of each pipeline, unless told to have one such cache for the device: see Open.
             // Memory of a workgroup begins as zero. AMD's driver, asked to see to that, takes longer for it than a tile of a sort takes for all else
             // (262,144 rows by one digit: 1.10 ms, and 0.70 where Dawn has the threads of the group do it). On NVIDIA it is the same.
             var on = stackalloc byte*[] { oneCache, unchecked_ };
             var off = stackalloc byte*[] { rounded, zeroed };
-            var switches = new Native.Switches { Chain = new() { Type = Native.Switches.Type }, OnCount = library.IsChecked ? 1u : 2u, On = on, OffCount = 2, Off = off };
+            var switches = new Native.Switches { Chain = new() { Type = Native.Switches.Type }, OnCount = (library.IsChecked ? 1u : 2u) - (keepsEach ? 1u : 0u), On = keepsEach ? on + 1 : on, OffCount = 2, Off = off };
             var cache = library.Cache?.Descriptor ?? default;
             void* kept = library.Cache is null ? null : &cache;
             switches.Chain.Next = kept;

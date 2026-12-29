@@ -117,6 +117,9 @@ public class WebGpuTests
             var first = Directory.GetFiles(folder).ToDictionary(f => f, File.ReadAllBytes);
             Assert.NotEmpty(first);
 
+            // Whatever a driver makes of a kernel, a kernel that does little takes little room.
+            Assert.InRange(first.Values.Max(f => f.Length), 1, 1 << 20);
+
             // Nothing is made that is there already.
             var times = first.Keys.ToDictionary(f => f, File.GetLastWriteTimeUtc);
             Run();
