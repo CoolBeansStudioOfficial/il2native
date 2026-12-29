@@ -174,6 +174,7 @@ static class WgslFrames
             if (tile == 0xffffffffu) { return; }
             var places: array<u32, 16>;
             var held = 0u;
+            var ahead_in_group = 0u;
             if (lanes >= 32u) {
                 // The lanes of a subgroup take rows next to each other at the same time, because a card reads and writes what is together at once. Which of them kept a row says where
                 // each goes, so that what rows make stays in their order.
@@ -194,8 +195,7 @@ static class WgslFrames
                 // Few lanes gain less from that than it takes them to ask each other after every row, so each has rows that follow each other: on an Intel Arc 140T a filter took 5 % less so.
                 let mine = tile * 4096u + (subgroup * lanes + lane) * 16u;
                 for (var k = 0u; k < 16u; k++) { if (mine + k < rows) { each(bitcast<i32>(mine + k)); } }
-                let ahead_in_group = subgroupExclusiveAdd(made);
-                for (var j = 0u; j < made; j++) { places[j] = ahead_in_group + j; }
+                ahead_in_group = subgroupExclusiveAdd(made);
                 held = subgroupAdd(made);
             }
 
@@ -264,7 +264,8 @@ static class WgslFrames
             let most§delayed§ = §size column§;
             §end§
             for (var j = 0u; j < own; j++) {
-                let to_ = first + places[j];
+                var to_ = first + ahead_in_group + j;
+                if (lanes >= 32u) { to_ = first + places[j]; }
                 var from_ = j * {{words}}u;
                 §for delayed§
                 §if wide§
