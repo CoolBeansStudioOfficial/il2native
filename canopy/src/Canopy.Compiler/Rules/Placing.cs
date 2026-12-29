@@ -330,15 +330,17 @@ public static class Placing
             : step.Is.Do == Act.Convert && FitsVector(step.Is.From) && step.Is.From is not (Primitive.U32 or Primitive.Bool));
 
     public static bool HasVector(BinaryKind kind) =>
-        kind is not (BinaryKind.Divide or BinaryKind.Remainder or BinaryKind.ShiftLeft or BinaryKind.ShiftRight or BinaryKind.ShiftRightUnsigned
-            or BinaryKind.RotateLeft or BinaryKind.RotateRight or BinaryKind.AddSaturating or BinaryKind.SubtractSaturating);
+        kind is not (BinaryKind.Divide or BinaryKind.Remainder or BinaryKind.RotateLeft or BinaryKind.RotateRight or BinaryKind.AddSaturating or BinaryKind.SubtractSaturating);
+
+    /// <summary>What several rows at a time can do only if it is as far for all of them.</summary>
+    public static bool IsShift(BinaryKind kind) => kind is BinaryKind.ShiftLeft or BinaryKind.ShiftRight or BinaryKind.ShiftRightUnsigned;
 
     static bool HasVector(Op op) => FitsVector(op.Kind) && op.Do switch
     {
         Act.Literal or Act.Row or Act.RowCount or Act.Choose => true,
         Act.Load => op.B == 0 && op.From != Primitive.I64,
         Act.Unary => FitsVector(op.From) && (UnaryKind)op.A is UnaryKind.Not or UnaryKind.Negate or UnaryKind.Complement,
-        Act.Binary => FitsVector(op.From) && HasVector((BinaryKind)op.A),
+        Act.Binary => FitsVector(op.From) && HasVector((BinaryKind)op.A) && (!IsShift((BinaryKind)op.A) || op.Kind is Primitive.I32 or Primitive.U32),
         Act.Convert or Act.Word => FitsVector(op.From),
         _ => false,
     };
@@ -354,6 +356,12 @@ public static class Placing
     };
 
     [Rule] static Facts<IsSingle> BySteps(Table<Due> dues) => from due in dues.Rows where due.Zone.Body.MayBeVectors && !HasVector(due.Step.Is) && !IsNarrowInside(due.Step) select new IsSingle(due.Zone.Body);
+
+    [Rule]
+    static Facts<IsSingle> ByShifts(Table<Takes> operands) =>
+        from operand in operands
+        where operand.Of.Of.Body.MayBeVectors && operand.Place == 1 && operand.Of.Is.Do == Act.Binary && IsShift((BinaryKind)operand.Of.Is.A) && operand.Is.Is.Do != Act.Literal
+        select new IsSingle(operand.Of.Of.Body);
 
     [Rule]
     static Facts<IsSingle> ByColumns(Table<Takes> operands) =>

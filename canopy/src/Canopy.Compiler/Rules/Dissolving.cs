@@ -32,7 +32,7 @@ public static class Dissolving
     static bool HasForm(Ref<Node> node) => node.Kind switch
     {
         NodeKind.Unary => (UnaryKind)node.Operator is UnaryKind.Not or UnaryKind.Negate or UnaryKind.Complement,
-        NodeKind.Binary => Placing.HasVector((BinaryKind)node.Operator),
+        NodeKind.Binary => Placing.HasVector((BinaryKind)node.Operator) && (!Placing.IsShift((BinaryKind)node.Operator) || (node.Second is { } far && far.Kind == NodeKind.Const)),
         NodeKind.Const or NodeKind.Local or NodeKind.Convert or NodeKind.Choose or NodeKind.Call or NodeKind.None or NodeKind.Some or NodeKind.HasValue or NodeKind.ValueOf
             or NodeKind.Assign or NodeKind.If or NodeKind.Return or NodeKind.Function => true,
         _ => false,

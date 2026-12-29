@@ -525,6 +525,9 @@ static class CpuCode
         BinaryKind.Equal => Write.Text("global::System.Numerics.Vector.Equals(") + Of(line, 0) + Write.Text(", ") + Of(line, 1) + Write.Text(")"),
         BinaryKind.NotEqual => Write.Text("~global::System.Numerics.Vector.Equals(") + Of(line, 0) + Write.Text(", ") + Of(line, 1) + Write.Text(")"),
         BinaryKind.And or BinaryKind.Or or BinaryKind.Xor => Of(line, 0) + Between(kind, line.Kind) + Of(line, 1),
+        BinaryKind.ShiftLeft or BinaryKind.ShiftRight or BinaryKind.ShiftRightUnsigned =>
+            Write.Text("global::System.Numerics.Vector.") + (kind == BinaryKind.ShiftLeft ? Write.Text("ShiftLeft(") : kind == BinaryKind.ShiftRight && line.Kind == Primitive.I32 ? Write.Text("ShiftRightArithmetic(") : Write.Text("ShiftRightLogical("))
+                + Of(line, 0) + Write.Text(", (int)") + (line.Operands.At(1) is { } far ? Constants.Of(far, Target.Cpu, false) : Write.Nothing) + Write.Text(" & 31)"),
         BinaryKind.Add or BinaryKind.Subtract or BinaryKind.Multiply => BeforeFitted(line.Kind) + Of(line, 0) + Between(kind, line.Kind) + Of(line, 1) + AfterFitted(line.Kind),
         _ => line.From == Primitive.U32
             ? Write.Text("global::System.Numerics.Vector.AsVectorInt32(global::System.Numerics.Vector.") + Comparing(kind) + Write.Text("(global::System.Numerics.Vector.AsVectorUInt32(") + Of(line, 0)
