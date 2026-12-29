@@ -231,4 +231,85 @@ public class GroupingTests
 
     static Dictionary<string, long> Rows(object result) =>
         ((IEnumerable<RuleCost>)result.GetType().GetProperty("Costs")!.GetValue(result)!).GroupBy(c => c.Rule).ToDictionary(g => g.Key, g => g.Sum(c => c.Rows));
+
+    const string Runs = """
+        using System.Linq;
+        using System.Collections.Generic;
+
+        [Table] public readonly partial record struct V(int Run, int Narrow, long Wide);
+
+        [Fact(Combine.Sum)] public readonly partial record struct Total(int Key, long Sum);
+        [Fact(Combine.Min)] public readonly partial record struct Least(int Key, long Value);
+        [Fact(Combine.Max)] public readonly partial record struct Most(int Key, int Value);
+        [Fact(Combine.Sum)] public readonly partial record struct ByRun(int Key, long Sum);
+        [Fact(Combine.Min)] public readonly partial record struct LeastOfRun(int Key, int Other, int Value);
+        [Fact(Combine.Max)] public readonly partial record struct MostOfRun(int Key, long Value);
+
+        [Stage(Reads = [typeof(V)])]
+        public static class Rules
+        {
+            [Rule] static Facts<Total> Sums(Table<V> vs) => from v in vs.Rows select new Total(0, v.Wide);
+            [Rule] static Facts<Least> Smallest(Table<V> vs) => from v in vs.Rows select new Least(3, v.Wide);
+            [Rule] static Facts<Most> Largest(Table<V> vs) => from v in vs.Rows select new Most(-1, v.Narrow);
+            [Rule] static Facts<ByRun> Run(Table<V> vs) => from v in vs.Rows select new ByRun(v.Run, v.Wide);
+            [Rule] static Facts<LeastOfRun> RunLeast(Table<V> vs) => from v in vs.Rows select new LeastOfRun(v.Run, v.Run / 2, v.Narrow);
+            [Rule] static Facts<MostOfRun> RunMost(Table<V> vs) => from v in vs.Rows select new MostOfRun(v.Run, v.Wide);
+        }
+
+        [Pipeline(Inputs = [typeof(V)], Stages = [typeof(Rules)], Outputs = [typeof(Total), typeof(Least), typeof(Most), typeof(ByRun), typeof(LeastOfRun), typeof(MostOfRun)])]
+        public static partial class P;
+
+        public static class Host
+        {
+            /// <summary>What a plain loop finds, and what the program does, as text.</summary>
+            public static (string, string) Of(int rows, int run, Device device)
+            {
+                var (random, input) = (new System.Random(rows + run), new P.Input());
+                var (sums, least, most) = (new System.Collections.Generic.SortedDictionary<int, long>(), new System.Collections.Generic.SortedDictionary<int, int>(), new System.Collections.Generic.SortedDictionary<int, long>());
+                var (sum, smallest, largest) = (0L, long.MaxValue, int.MinValue);
+                for (var i = 0; i < rows; i++)
+                {
+                    // Sums wrap, and all kinds of numbers are below zero as well.
+                    var (key, narrow, wide) = (i / run, random.Next(int.MinValue, int.MaxValue), random.NextInt64(long.MinValue, long.MaxValue));
+                    input.V.Add(new(key, narrow, wide));
+                    (sum, smallest, largest) = (unchecked(sum + wide), System.Math.Min(smallest, wide), System.Math.Max(largest, narrow));
+                    sums[key] = unchecked(sums.GetValueOrDefault(key) + wide);
+                    least[key] = System.Math.Min(least.GetValueOrDefault(key, int.MaxValue), narrow);
+                    most[key] = System.Math.Max(most.GetValueOrDefault(key, long.MinValue), wide);
+                }
+
+                var expected = rows == 0 ? "|||" : $"{sum}|{smallest}|{largest}|";
+                expected += $"{string.Join(",", sums)}|{string.Join(",", least)}|{string.Join(",", most)}";
+                var options = new RunOptions();
+                for (var tries = 0; ; tries++)
+                {
+                    var result = P.Run(input, device, options);
+                    if (result.Status != RunStatus.Done && tries < 9 && result.Next is { } next)
+                    {
+                        options = next;
+                        continue;
+                    }
+
+                    if (result.Status != RunStatus.Done) return (expected, $"{result.Status} {result.Problem}");
+                    var o = result.Output!;
+                    var given = $"{string.Join(",", o.Total.Select(t => t.Sum))}|{string.Join(",", o.Least.Select(t => t.Value))}|{string.Join(",", o.Most.Select(t => t.Value))}|";
+                    given += $"{string.Join(",", o.ByRun.OrderBy(t => t.Key).Select(t => $"[{t.Key}, {t.Sum}]"))}|{string.Join(",", o.LeastOfRun.OrderBy(t => t.Key).Select(t => $"[{t.Key}, {t.Value}]"))}|";
+                    return (expected, given + string.Join(",", o.MostOfRun.OrderBy(t => t.Key).Select(t => $"[{t.Key}, {t.Value}]")));
+                }
+            }
+        }
+        """;
+
+    /// <summary>One total of all rows, and one for each of many rows that follow each other: a processor puts such rows together without a table.</summary>
+    [Theory]
+    [InlineData(0, 1), InlineData(1, 1), InlineData(2, 7), InlineData(17, 5), InlineData(4_096, 5_000), InlineData(4_097, 4_096), InlineData(30_000, 5_000), InlineData(30_000, 3), InlineData(200_003, 9_000), InlineData(200_003, 200_003)]
+    public void Rows_with_the_same_key_after_each_other_are_put_together(int rows, int run)
+    {
+        var host = Build.Load(Runs).GetType("Host")!;
+        foreach (var device in (Device[])[Device.Scalar, .. Devices.Parallel])
+        {
+            var (expected, given) = ((string, string))host.GetMethod("Of")!.Invoke(null, [rows, run, device])!;
+            Assert.True(expected == given, $"{device.Name}: {given[..Math.Min(300, given.Length)]}, expected {expected[..Math.Min(300, expected.Length)]}");
+        }
+    }
 }
