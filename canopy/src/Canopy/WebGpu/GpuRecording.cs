@@ -72,7 +72,7 @@ sealed class GpuRecording
         (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits, this.parts) = (schedule, alignment, room, rounds, mostRounds, doublings, bounds.DigitsFrom, digits, parts);
         if (!digits.IsSwept && digitsFrom > 0) digitsFrom = Math.Max(digitsFrom, DigitsFromInSeveralPasses);
         this.idle = idle is null ? null : [.. idle];
-        groupsInBatch = isSlow ? 4096 : 32768;
+        (this.isSlow, groupsInBatch) = (isSlow, isSlow ? 4096 : 32768);
         this.atOnceFrom = bounds.AtOnceFrom;
         this.sortsBucketsFrom = bounds.SortsBucketsFrom;
         this.kernels = kernels;
@@ -237,15 +237,18 @@ sealed class GpuRecording
         {
             if (!isInLoop) steady.Add(Works);
             Add(Step.Batch, Works, rows, GpuCommands.RowsAtOnce, i * groupsInBatch, i + 1 < batches ? groupsInBatch : 0);
-            waiting.Add(new(kernel, null, start, Works++, rule, IsSaying: true));
+            waiting.Add(new(kernel, null, start, Works++, rule, IsPart: isSlow && !isInLoop, IsSaying: true));
         }
     }
 
     /// <summary>
-    /// How many workgroups one of them has: so many that there are 16 for as many rows as have numbers, or, on a chip in the processor, 128. Windows takes a card away from whoever keeps
-    /// it busy for some two seconds, and the 134 million pairs of the larger ones have taken AMD's chip in a Ryzen 7 7800X3D longer than that.
+    /// How many workgroups one of them has: so many that there are 16 for as many rows as have numbers, or, on a chip in the processor, 128, each in a submission of its own. Windows takes a
+    /// card away from a submission that keeps it busy for some two seconds. AMD's chip in a Ryzen 7 7800X3D has needed up to 36 ns for a pair (<see cref="GpuSession.IntegratedRow"/>), so 0.6 s
+    /// for the 17 million of one of these. All pairs of 30,000 rows with each other in one submission had it lost (2026-12-28).
     /// </summary>
     readonly int groupsInBatch;
+
+    readonly bool isSlow;
 
     readonly KernelArguments arguments = new();
 
