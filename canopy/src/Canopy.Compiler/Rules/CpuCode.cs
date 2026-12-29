@@ -333,34 +333,42 @@ static class CpuCode
 
     static Write Counts(Ref<Instruction> line) => Of(line, line.Operands.Count - 1);
 
+    /// <summary>Whether every row adds the same, as where they are counted. Then only that is done.</summary>
+    static bool OnlyCounts(Ref<Instruction> line) => line.A == 1 && line.Operands.At(0) is { } value && value.By is OperandForm.Number or OperandForm.Written;
+
     static Write Begun(Ref<Instruction> line, int depth) =>
         Texts.Indent(depth) + Write.Text("var ") + Sum(line) + (line.A == 1 ? Write.Text(" = 0L;\n") : line.A == 2 ? Write.Text(" = long.MaxValue;\n") : Write.Text(" = long.MinValue;\n"))
         + Texts.Indent(depth) + Write.Text("var ") + Sum(line) + Write.Text("_made = 0L;\n")
         + Texts.Indent(depth) + Write.Text("var ") + Sum(line) + Write.Text("_counts = global::System.Numerics.Vector<int>.Zero;\n")
-        + Texts.Indent(depth) + Write.Text("var ") + Sum(line)
-        + (line.A == 1 ? Write.Text("_all = global::System.Numerics.Vector<long>.Zero;\n")
-            : line.A == 2 ? Write.Text("_all = new global::System.Numerics.Vector<int>(int.MaxValue);\n") : Write.Text("_all = new global::System.Numerics.Vector<int>(int.MinValue);\n"));
+        + (OnlyCounts(line) ? Write.Nothing : Texts.Indent(depth) + Write.Text("var ") + Sum(line)
+            + (line.A == 1 ? Write.Text("_all = global::System.Numerics.Vector<long>.Zero;\n")
+                : line.A == 2 ? Write.Text("_all = new global::System.Numerics.Vector<int>(int.MaxValue);\n") : Write.Text("_all = new global::System.Numerics.Vector<int>(int.MinValue);\n")));
 
     static Write Ended(Ref<Instruction> line, int depth) =>
-        Texts.Indent(depth) + Write.Text("global::Canopy.Cpu.Compacting.") + (line.A == 1 ? Write.Text("Add(ref ") : line.A == 2 ? Write.Text("Lower(ref ") : Write.Text("Raise(ref ")) + Sum(line) + Write.Text(", ref ") + Sum(line)
-        + Write.Text("_made, ") + Sum(line) + Write.Text("_all, ") + Sum(line) + Write.Text("_counts);\n")
+        (OnlyCounts(line)
+            ? Texts.Indent(depth) + Write.Text("global::Canopy.Cpu.Compacting.Count(ref ") + Sum(line) + Write.Text("_made, ") + Sum(line) + Write.Text("_counts);\n")
+                + Texts.Indent(depth) + Sum(line) + Write.Text(" = ") + AsStored(line, 0, true) + Write.Text(" * ") + Sum(line) + Write.Text("_made;\n")
+            : Texts.Indent(depth) + Write.Text("global::Canopy.Cpu.Compacting.") + (line.A == 1 ? Write.Text("Add(ref ") : line.A == 2 ? Write.Text("Lower(ref ") : Write.Text("Raise(ref ")) + Sum(line)
+                + Write.Text(", ref ") + Sum(line) + Write.Text("_made, ") + Sum(line) + Write.Text("_all, ") + Sum(line) + Write.Text("_counts);\n"))
         + Texts.Indent(depth) + Write.Text("if (") + Sum(line) + Write.Text("_made != 0) r") + Number(line.B - 2) + Write.Text(".AddTotal(") + Sum(line) + Write.Text(", ") + Sum(line) + Write.Text("_made")
         + KeyOf(line, 1) + KeyOf(line, 2) + KeyOf(line, 3) + Write.Text(");\n");
 
     /// <summary>One row. A mask leaves out what does not count: of a choice the runtime makes a branch, and a wrong guess for every fourth row took ten times as long as all else.</summary>
     static Write Masked(Ref<Instruction> line, int depth) =>
         Texts.Indent(depth) + Write.Text("var ") + Sum(line) + Write.Text("_is = -(") + Counts(line) + Write.Text(" ? 1L : 0L);\n")
-        + Texts.Indent(depth) + Sum(line)
+        + (OnlyCounts(line) ? Write.Nothing : Texts.Indent(depth) + Sum(line)
         + (line.A == 1 ? Write.Text(" += ") + AsStored(line, 0, true) + Write.Text(" & ") + Sum(line) + Write.Text("_is;\n")
             : (line.A == 2 ? Write.Text(" = global::System.Math.Min(") : Write.Text(" = global::System.Math.Max(")) + Sum(line) + Write.Text(", (") + AsStored(line, 0, true) + Write.Text(" & ") + Sum(line)
-                + (line.A == 2 ? Write.Text("_is) | (long.MaxValue & ~") : Write.Text("_is) | (long.MinValue & ~")) + Sum(line) + Write.Text("_is));\n"))
+                + (line.A == 2 ? Write.Text("_is) | (long.MaxValue & ~") : Write.Text("_is) | (long.MinValue & ~")) + Sum(line) + Write.Text("_is));\n")))
         + Texts.Indent(depth) + Sum(line) + Write.Text("_made -= ") + Sum(line) + Write.Text("_is;\n");
 
     /// <summary>Several rows at once.</summary>
     static Write Several(Ref<Instruction> line) =>
-        Sum(line) + (line.A == 1 ? Write.Text("_all += global::Canopy.Cpu.Compacting.Widened(") : line.A == 2 ? Write.Text("_all = global::Canopy.Cpu.Compacting.Lower(") + Sum(line) + Write.Text("_all, ")
-            : Write.Text("_all = global::Canopy.Cpu.Compacting.Raise(") + Sum(line) + Write.Text("_all, "))
-        + Of(line, 0) + Write.Text(", ") + Counts(line) + Write.Text("); ") + Sum(line) + Write.Text("_counts -= ") + Counts(line) + Write.Text(";\n");
+        (OnlyCounts(line) ? Write.Nothing
+            : Sum(line) + (line.A == 1 ? Write.Text("_all += global::Canopy.Cpu.Compacting.Widened(") : line.A == 2 ? Write.Text("_all = global::Canopy.Cpu.Compacting.Lower(") + Sum(line) + Write.Text("_all, ")
+                : Write.Text("_all = global::Canopy.Cpu.Compacting.Raise(") + Sum(line) + Write.Text("_all, "))
+            + Of(line, 0) + Write.Text(", ") + Counts(line) + Write.Text("); "))
+        + Sum(line) + Write.Text("_counts -= ") + Counts(line) + Write.Text(";\n");
 
     /// <summary>The same where the last operand is no number of the key but whether a row counts.</summary>
     static Write KeyOf(Ref<Instruction> line, int operand) => line.B >= 2 && operand == line.Operands.Count - 1 ? Write.Nothing : Key(line, operand);

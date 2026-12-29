@@ -77,6 +77,8 @@ public static class Compacting
         made += Vector.Sum(Vector.WidenLower(counts) + Vector.WidenUpper(counts));
     }
 
+    public static void Count(ref long made, Vector<int> counts) => made += Vector.Sum(Vector.WidenLower(counts) + Vector.WidenUpper(counts));
+
     public static void Lower(ref long least, ref long made, Vector<int> all, Vector<int> counts)
     {
         var more = Vector.Sum(Vector.WidenLower(counts) + Vector.WidenUpper(counts));
