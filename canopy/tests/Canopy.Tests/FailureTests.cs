@@ -37,6 +37,27 @@ public class FailureTests
         return input;
     }
 
+    /// <summary>What a run says that it needs depends on its input, and not on what the device has run before.</summary>
+    [Fact]
+    public void What_a_run_needs_does_not_depend_on_runs_before()
+    {
+        foreach (var cores in (int[])[1, 5])
+        {
+            var device = new Canopy.Cpu.CpuDevice(new(cores, 16));
+            var (small, large) = (Input(60), Input(3_000));
+            var first = Flat.Run(small, device).MemoryNeeded;
+            var least = Flat.Run(large, device).MemoryNeeded;
+            for (var i = 0; i < 3; i++)
+            {
+                Assert.Equal(first, Flat.Run(small, device).MemoryNeeded);
+                Assert.Equal(least, Flat.Run(large, device).MemoryNeeded);
+            }
+
+            Assert.Equal(RunStatus.Done, Flat.Run(small, device, new() { Memory = first }).Status);
+            Assert.Equal(RunStatus.NeedsMoreRoom, Flat.Run(small, device, new() { Memory = first - 1 }).Status);
+        }
+    }
+
     [Fact]
     public void Too_little_memory()
     {

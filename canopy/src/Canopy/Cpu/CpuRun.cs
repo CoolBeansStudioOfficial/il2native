@@ -220,6 +220,22 @@ partial class CpuRun
 
     protected static long SizeOf(Array column) => (long)column.Length * (column switch { int[] => 4, long[] => 8, _ => 1 });
 
+    /// <summary>
+    /// How many bytes were asked for of each array that may be longer. An array that is used again, or whose room was guessed from runs before, has as many entries as it happens to have. Only what was
+    /// asked for counts, so that what a run says that it needs, and whether it has enough, depends on its input and its options alone.
+    /// </summary>
+    readonly Dictionary<Array, long> asked = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>Counts an array for as many bytes as were asked for.</summary>
+    void Hold(Array array, long bytes)
+    {
+        asked[array] = bytes;
+        Charge(bytes);
+    }
+
+    /// <summary>Counts it no longer.</summary>
+    void LetGo(Array array) => used -= asked.Remove(array, out var bytes) ? bytes : SizeOf(array);
+
     protected void Charge(long bytes)
     {
         used += bytes;
@@ -232,7 +248,7 @@ partial class CpuRun
     {
         if (columns[column] is not { } array) return;
         if (sorted?.Order == column || sameWords == column) Forget();
-        used -= SizeOf(array);
+        LetGo(array);
         columns[column] = null;
         if (!given.Contains(array)) arrays.Return(array);
     }
@@ -251,9 +267,10 @@ partial class CpuRun
 
     int[] Narrow(int rows)
     {
+        // Whether there is enough is asked before it is taken.
         Charge(4L * rows);
         var array = arrays.Rent<int>(rows);
-        Charge(4L * (array.Length - rows));
+        asked[array] = 4L * rows;
         return array;
     }
 
@@ -274,7 +291,7 @@ partial class CpuRun
     {
         Charge(8L * rows);
         var array = arrays.Rent<long>(rows);
-        Charge(8L * (array.Length - rows));
+        asked[array] = 8L * rows;
         return array;
     }
 
@@ -302,13 +319,13 @@ partial class CpuRun
     /// </summary>
     Array Replace(int column, int rows)
     {
-        if (columns[column] is { } held) used -= SizeOf(held);
+        if (columns[column] is { } held) LetGo(held);
         return schedule.Columns[column] == 'w' ? Wide(rows) : Narrow(rows);
     }
 
     void Return(Array temporary)
     {
-        used -= SizeOf(temporary);
+        LetGo(temporary);
         arrays.Return(temporary);
     }
 
@@ -853,7 +870,7 @@ partial class CpuRun
         if (parts.Length == 1)
         {
             counts[count] = parts[0].Count;
-            for (var i = 0; i < writes.Length; i++) Charge(SizeOf(columns[writes[i]] = parts[0].Columns[i]));
+            for (var i = 0; i < writes.Length; i++) Hold(columns[writes[i]] = parts[0].Columns[i], (long)parts[0].Count * (schedule.Columns[writes[i]] == 'w' ? 8 : 4));
             return;
         }
 
@@ -1270,7 +1287,8 @@ partial class CpuRun
     void MakeInTurn(CpuKernel kernel, int rows, int size, string[] kinds, int[] which, int most, Action<int, int, CpuRows[]> run, Action<int, int, Array[]> give)
     {
         var room = which.Select(r => arrays.RoomFor(kernel, r, rows) is > 0 and var known ? known : most).ToArray();
-        var whole = kinds.Select((of, r) => of.Select(kind => kind == 'w' ? (Array)Wide(room[r]) : Narrow(room[r])).ToArray()).ToArray();
+        // How much of this is used is known, and counted, once all rows are there.
+        var whole = kinds.Select((of, r) => of.Select(kind => kind == 'w' ? (Array)arrays.Rent<long>(room[r]) : arrays.Rent<int>(room[r])).ToArray()).ToArray();
         var made = new long[kinds.Length];
         var blocks = (int)(((long)rows + size - 1) / size);
         var (next, turn, isLate, isStopped) = (0, 0, false, false);
@@ -1336,12 +1354,16 @@ partial class CpuRun
                 for (var c = 0; c < more.Length; c++)
                 {
                     Array.Copy(whole[r][c], more[c], late[0].Begins[r]);
-                    Return(whole[r][c]);
+                    arrays.Return(whole[r][c]);
                 }
 
                 workers.Each(late.Count, i => Move(late[i].Rows[r], more, late[i].Begins[r]));
                 whole[r] = more;
                 foreach (var (_, rowsOfBlock) in late) rowsOfBlock[r].GiveBack();
+            }
+            else
+            {
+                for (var c = 0; c < whole[r].Length; c++) Hold(whole[r][c], (long)count * (kinds[r][c] == 'w' ? 8 : 4));
             }
 
             give(r, count, whole[r]);
@@ -1565,7 +1587,7 @@ partial class CpuRun
             if (column < 0) return null;
             Charge(rows);
             var made = arrays.Rent<byte>(rows);
-            Charge(made.Length - rows);
+            asked[made] = rows;
             columns[column] = made;
             return made;
         }
