@@ -395,7 +395,9 @@ public class GroupingTests
         var host = Build.Load(Totals).GetType("Host")!;
         // What is looked in is asked for ahead where the last cache does not hold it, and here always.
         var far = Canopy.Cpu.CpuBounds.Usual with { NearBytes = 0 };
-        foreach (var device in (Device[])[Device.Scalar, .. Devices.Parallel, new Canopy.Cpu.CpuDevice(new(1, int.MaxValue) { Bounds = far }), new Canopy.Cpu.CpuDevice(new(5, 64) { Bounds = far })])
+        // And here a filter says which keys are not there, however many are.
+        var seldom = Canopy.Cpu.CpuBounds.Usual with { SampledRows = 1, SeldomFound = 257 };
+        foreach (var device in (Device[])[Device.Scalar, .. Devices.Parallel, new Canopy.Cpu.CpuDevice(new(1, int.MaxValue) { Bounds = far }), new Canopy.Cpu.CpuDevice(new(5, 64) { Bounds = far }), new Canopy.Cpu.CpuDevice(new(1, int.MaxValue) { Bounds = seldom }), new Canopy.Cpu.CpuDevice(new(5, 64) { Bounds = seldom })])
         {
             var (expected, given) = ((string, string))host.GetMethod("Of")!.Invoke(null, [rows, others, times, device])!;
             Assert.True(expected == given, $"{device.Name}: {given}, expected {expected}");
