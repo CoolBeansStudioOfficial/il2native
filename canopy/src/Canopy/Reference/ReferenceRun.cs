@@ -154,7 +154,7 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 }
 
                 var kept = NewNarrow(lookup.Members, size * members.Length);
-                all.Apply(size * members.Length, i => kept[i] = i % size == size - 1 ? members[i / size] : i % size < words.Length ? words[i % size][members[i / size]] : 0);
+                all.Apply(size * members.Length, i => kept[i] = i % size == size - 1 ? lookup.Beside < 0 ? members[i / size] : Columns.Narrow(lookup.Beside)[members[i / size]] : i % size < words.Length ? words[i % size][members[i / size]] : 0);
                 break;
             }
 

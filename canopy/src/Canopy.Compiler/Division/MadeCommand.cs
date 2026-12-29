@@ -29,6 +29,9 @@ sealed class Reads(IReadOnlyList<KernelWriter> bodies, Func<KernelWriter, IEnume
     public Reads Without(IEnumerable<int> made) => new(bodies, of, others, own.Concat(made));
 }
 
+/// <summary>A number that is known only once the rules have seen what all kernels do.</summary>
+sealed record FoundLater(Func<int> Number);
+
 /// <summary>A command that the divider makes.</summary>
 /// <param name="Rule">The number of the rule that it is for, or -1.</param>
 /// <param name="Step">When it comes, as <see cref="Time.Step"/>.</param>
@@ -148,6 +151,7 @@ sealed class CommandTables
         switch (value)
         {
             case Reads reads: Numbers(reads.All); break;
+            case FoundLater found: One(found.Number()); break;
             case IEnumerable<int> list:
                 if (to is Parameter.ApplyScales or Parameter.SortTurns or Parameter.SortHalves) Say(ArgumentKind.LastList);
                 Numbers(list);

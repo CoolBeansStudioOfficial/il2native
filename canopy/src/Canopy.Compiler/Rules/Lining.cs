@@ -79,7 +79,7 @@ public enum LineRank { Value, Effect, Choice, Result }
         typeof(Slot), typeof(Digits), typeof(SaidBody), typeof(SaidBlock), typeof(SaidEffect), typeof(Body), typeof(Block), typeof(Effect), typeof(Holds), typeof(Listing), typeof(HasTurns), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
         typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(SaidSetting), typeof(Setting),
         typeof(Deed), typeof(Takes), typeof(Given), typeof(Effort), typeof(Zone), typeof(ZoneOf), typeof(AllOf), typeof(FirstOf), typeof(SecondOf), typeof(Home), typeof(Outer), typeof(Above), typeof(IsWanted),
-        typeof(Due), typeof(Site), typeof(IsCovered), typeof(IsSiteCovered), typeof(IsShared), typeof(Seen), typeof(SeenSite), typeof(IsRemembered), typeof(Memory), typeof(IsBranching), typeof(IsSingle)],
+        typeof(Due), typeof(Site), typeof(IsCovered), typeof(IsSiteCovered), typeof(IsShared), typeof(Seen), typeof(SeenSite), typeof(IsRemembered), typeof(Memory), typeof(IsBranching), typeof(IsSingle), typeof(IsBeside)],
     Rules = [typeof(Nesting), typeof(AreasIn)])]
 public static class Lining
 {
@@ -116,7 +116,7 @@ public static class Lining
     static bool HasLine(Ref<Due> due) => !due.IsCovered && due.Step.Is.Do is not (Act.Result or Act.Item) && (!Placing.HasOwnZones(due.Step.Of) || due.Zone.Of == due.Step.Of);
 
     /// <summary>What the line of a step does. The value of a choice whose sides have something to do is set there.</summary>
-    static Act ActOf(Ref<Deed> step) => step.Of.Form == QuantityKind.Choose && step.Of.IsBranching ? Act.Declare : step.Is.Do;
+    static Act ActOf(Ref<Deed> step) => step.IsBeside ? Act.Copy : step.Of.Form == QuantityKind.Choose && step.Of.IsBranching ? Act.Declare : step.Is.Do;
 
     // Steps.
 
@@ -574,8 +574,8 @@ static class AreasIn
 [Pipeline(
     Inputs = [
         typeof(Slot), typeof(Digits), typeof(SaidBody), typeof(SaidBlock), typeof(SaidEffect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(byte),
-        typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name),
+        typeof(SaidLookup), typeof(SteadyColumn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name),
         typeof(SaidSetting), typeof(SaidStanding), typeof(SaidDefinition), typeof(SaidRow), typeof(Placement), typeof(PlacedColumn), typeof(SaidPlacement), typeof(SaidCallee), typeof(SaidGrowing), typeof(TypeShape), typeof(FieldPlace)],
-    Stages = [typeof(Questions), typeof(Quantities), typeof(Operating), typeof(Placing), typeof(Lining), typeof(ReadingBodies)],
-    Outputs = [typeof(Quantity), typeof(Effect), typeof(Deed), typeof(KernelLine), typeof(LineOperand), typeof(LineCode), typeof(BodyLine), typeof(BodyReads), typeof(BodyCounts)])]
+    Stages = [typeof(Questions), typeof(Quantities), typeof(Operating), typeof(Placing), typeof(KeepingBeside), typeof(Lining), typeof(ReadingBodies)],
+    Outputs = [typeof(Quantity), typeof(Effect), typeof(Deed), typeof(KernelLine), typeof(LineOperand), typeof(LineCode), typeof(BodyLine), typeof(BodyReads), typeof(BodyCounts), typeof(KeepsBeside)])]
 public static partial class BodyLowering;

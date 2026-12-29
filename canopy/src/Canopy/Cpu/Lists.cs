@@ -52,7 +52,7 @@ readonly struct ByColumn(int[] lists, int[]? values) : IListed
 
 /// <summary>Rows that are found by one number, where each number has a list of its own.</summary>
 /// <param name="left">Below zero for each row that is left out, or null if none is.</param>
-readonly struct ByNumber(KeyIndex index, int[]? left, int[] words) : IListed
+readonly struct ByNumber(KeyIndex index, int[]? left, int[] words, int[]? values = null) : IListed
 {
     public int Size => 1;
 
@@ -62,19 +62,19 @@ readonly struct ByNumber(KeyIndex index, int[]? left, int[] words) : IListed
 
     public int ListOf(int[] carried, int at) => carried[at + 1];
 
-    public void Keep(int row, int[] to, int at) => to[at] = row;
+    public void Keep(int row, int[] to, int at) => to[at] = values is null ? row : values[row];
 
     public void Keep(int[] carried, int from, int[] to, int at) => to[at] = carried[from];
 
     public void Carry(int row, int[] to, int at)
     {
         to[at + 1] = index.Place(words[row]);
-        to[at] = row;
+        to[at] = values is null ? row : values[row];
     }
 }
 
 /// <summary>The same for two numbers.</summary>
-readonly struct ByNumbers(KeyIndex index, int[]? left, int[] first, int[] second) : IListed
+readonly struct ByNumbers(KeyIndex index, int[]? left, int[] first, int[] second, int[]? values = null) : IListed
 {
     public int Size => 1;
 
@@ -84,19 +84,19 @@ readonly struct ByNumbers(KeyIndex index, int[]? left, int[] first, int[] second
 
     public int ListOf(int[] carried, int at) => carried[at + 1];
 
-    public void Keep(int row, int[] to, int at) => to[at] = row;
+    public void Keep(int row, int[] to, int at) => to[at] = values is null ? row : values[row];
 
     public void Keep(int[] carried, int from, int[] to, int at) => to[at] = carried[from];
 
     public void Carry(int row, int[] to, int at)
     {
         to[at + 1] = index.Place(first[row], second[row]);
-        to[at] = row;
+        to[at] = values is null ? row : values[row];
     }
 }
 
 /// <summary>Rows that are found by the hash of one word, which is kept before the row.</summary>
-readonly struct ByWord(KeyIndex index, int[]? left, int[] words) : IListed
+readonly struct ByWord(KeyIndex index, int[]? left, int[] words, int[]? values = null) : IListed
 {
     public int Size => 2;
 
@@ -108,7 +108,7 @@ readonly struct ByWord(KeyIndex index, int[]? left, int[] words) : IListed
 
     public void Keep(int row, int[] to, int at)
     {
-        to[at + 1] = row;
+        to[at + 1] = values is null ? row : values[row];
         to[at] = words[row];
     }
 
@@ -122,7 +122,7 @@ readonly struct ByWord(KeyIndex index, int[]? left, int[] words) : IListed
 }
 
 /// <summary>The same for two words.</summary>
-readonly struct ByTwoWords(KeyIndex index, int[]? left, int[] first, int[] second) : IListed
+readonly struct ByTwoWords(KeyIndex index, int[]? left, int[] first, int[] second, int[]? values = null) : IListed
 {
     public int Size => 3;
 
@@ -134,7 +134,7 @@ readonly struct ByTwoWords(KeyIndex index, int[]? left, int[] first, int[] secon
 
     public void Keep(int row, int[] to, int at)
     {
-        to[at + 2] = row;
+        to[at + 2] = values is null ? row : values[row];
         to[at + 1] = second[row];
         to[at] = first[row];
     }
@@ -150,7 +150,7 @@ readonly struct ByTwoWords(KeyIndex index, int[]? left, int[] first, int[] secon
 }
 
 /// <summary>The same for any number of words.</summary>
-readonly struct ByWords(KeyIndex index, int[]? left, int[][] words) : IListed
+readonly struct ByWords(KeyIndex index, int[]? left, int[][] words, int[]? values = null) : IListed
 {
     public int Size { get; } = KeyIndex.IntsFor(words.Length);
 
@@ -169,7 +169,7 @@ readonly struct ByWords(KeyIndex index, int[]? left, int[][] words) : IListed
     public void Keep(int row, int[] to, int at)
     {
         for (var i = 0; i < words.Length; i++) to[at + i] = words[i][row];
-        to[at + Size - 1] = row;
+        to[at + Size - 1] = values is null ? row : values[row];
     }
 
     public void Keep(int[] carried, int from, int[] to, int at) => carried.AsSpan(from, Size).CopyTo(to.AsSpan(at));

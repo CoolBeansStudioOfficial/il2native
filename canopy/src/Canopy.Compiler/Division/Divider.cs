@@ -77,6 +77,30 @@ sealed partial class Divider
     public static Func<DividedPipeline> Divide(Pipeline plan, Target target, Bodies bodies, PlanDivision divided, bool isMerged, bool isWanted = true, int depth = 0) =>
         new Divider(plan, target, bodies, divided, isMerged, !isWanted, depth).Divide();
 
+    /// <summary>
+    /// Tells the rules which commands put rows where their keys find them, and which columns stay as they are, so that they can say what is kept beside the keys. So far those are the columns of the
+    /// input.
+    /// </summary>
+    void FindLookups()
+    {
+        const int Start = (int)Parameter.LookupStart % 32, Order = (int)Parameter.LookupOrder % 32, Beside = (int)Parameter.LookupBeside % 32;
+        for (var at = 0; at < commands.Count; at++)
+        {
+            var place = at;
+            commands[at] = Told(commands[at]) with { Body = commands[at].Body?.Select(Told).ToList() };
+
+            MadeCommand Told(MadeCommand one)
+            {
+                if (one.Do != CommandKind.Lookup) return one;
+                object? column = one.Arguments[Order] is null ? bodies.AddLookup((int)one.Arguments[Start]!, place) : -1;
+                return one with { Arguments = [.. one.Arguments.Select((argument, i) => i == Beside ? column : argument)] };
+            }
+        }
+
+        foreach (var table in plan.Contents.Tables.OfType<InputTable>())
+            foreach (var column in layouts.Tables[table.Name].Columns.SelectMany(c => c)) bodies.AddSteady(column, -1);
+    }
+
     /// <summary>The tables that the host supplies.</summary>
     readonly List<string> inputs;
 
@@ -138,6 +162,7 @@ sealed partial class Divider
 
         recorder.Counts = counts;
         EndSeveral();
+        if (target == Target.Cpu) FindLookups();
 
         // What rules said of the plan holds every table of the runs that said it, and writing the kernels needs none of it.
         divided = null!;

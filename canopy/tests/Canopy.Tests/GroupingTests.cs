@@ -692,6 +692,88 @@ public class GroupingTests
             }
     }
 
+    const string Besides = """
+        using System.Linq;
+        using System.Collections.Generic;
+
+        [Table] public readonly partial record struct A(int Key, int Part);
+        [Table] public readonly partial record struct B(int Key, int Part, int Value, int Other);
+        [Fact(Combine.Sum)] public readonly partial record struct ByOne(int Of, long Sum);
+        [Fact(Combine.Only)] public readonly partial record struct ByRow(Ref<A> Row, int Value);
+        [Fact(Combine.Any)] public readonly partial record struct ByPair(Ref<A> Row, int Value);
+        [Fact(Combine.Sum)] public readonly partial record struct Both(int Of, long Sum);
+
+        [Stage(Reads = [typeof(A), typeof(B)])]
+        public static class First { [Rule] static Facts<ByOne> Add(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on x.Key equals y.Key select new ByOne(x.Part, y.Value); }
+
+        [Stage(Reads = [typeof(A), typeof(B)])]
+        public static class Second { [Rule] static Facts<ByPair> Make(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on new { x.Key, x.Part } equals new { y.Key, y.Part } select new ByPair(x, y.Value); }
+
+        /// <summary>Two columns are asked for, so the row stays.</summary>
+        [Stage(Reads = [typeof(A), typeof(B)])]
+        public static class Third
+        {
+            [Rule] static Facts<ByOne> Add(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on x.Key equals y.Key select new ByOne(1, y.Value);
+            [Rule] static Facts<Both> AddOther(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on x.Key equals y.Key select new Both(2, y.Other);
+        }
+
+        [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(First)], Outputs = [typeof(ByOne)])] public static partial class P;
+        [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(Second)], Outputs = [typeof(ByPair)])] public static partial class Q;
+        [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(Third)], Outputs = [typeof(ByOne), typeof(Both)])] public static partial class R;
+
+        public static class Host
+        {
+            public static (string, string) Of(int rows, int others, int times, Device device)
+            {
+                var (random, p, q, r) = (new System.Random(rows + others + times), new P.Input(), new Q.Input(), new R.Input());
+                var (xs, ys) = (new List<A>(), new List<B>());
+
+                // Values are the numbers that something else could be said by: -1, zero, the least and the largest.
+                for (var i = 0; i < others; i++) ys.Add(new(i / times * 7919, i / times % 3, random.Next(5) switch { 0 => -1, 1 => int.MinValue, 2 => int.MaxValue, 3 => 0, _ => random.Next(-100, 100) }, random.Next()));
+                for (var i = 0; i < rows; i++) { var key = random.Next(2 * (others / times) + 1); xs.Add(new(key * 7919, key % 3)); }
+                p.A.AddRange(xs); q.A.AddRange(xs); r.A.AddRange(xs);
+                foreach (var y in ys.OrderBy(_ => random.Next())) { p.B.Add(y); q.B.Add(y); r.B.Add(y); }
+                var found = ys.ToLookup(y => y.Key);
+                static string Say(IEnumerable<string> all) => string.Join(",", all) + "|";
+                var expected = Say(xs.SelectMany(x => found[x.Key].Select(y => (x.Part, y.Value))).GroupBy(m => m.Part).OrderBy(g => g.Key).Select(g => $"{g.Key} {g.Sum(m => (long)m.Value)}"))
+                    + Say(xs.SelectMany((x, i) => found[x.Key].Select(y => (i, y.Value))).Distinct().OrderBy(m => m).Select(m => $"{m.i} {m.Value}"))
+                    + (xs.Any(x => found[x.Key].Any()) ? $"{xs.Sum(x => found[x.Key].Sum(y => (long)y.Value))} {xs.Sum(x => found[x.Key].Sum(y => (long)y.Other))}" : " ");
+                var (one, two, three) = (P.Run(p, device), Q.Run(q, device), R.Run(r, device));
+                if (one.Status != RunStatus.Done || two.Status != RunStatus.Done || three.Status != RunStatus.Done) return (expected, $"{one.Problem} {two.Problem} {three.Problem}");
+                return (expected, Say(one.Output!.ByOne.OrderBy(f => f.Of).Select(f => $"{f.Of} {f.Sum}")) + Say(two.Output!.ByPair.OrderBy(f => (f.Row.GetHashCode(), f.Value)).Select(f => $"{f.Row.GetHashCode()} {f.Value}"))
+                    + $"{(three.Output!.ByOne.Count > 0 ? three.Output.ByOne[0].Sum : "")} {(three.Output.Both.Count > 0 ? three.Output.Both[0].Sum : "")}");
+            }
+        }
+        """;
+
+    /// <summary>
+    /// Joins that need one column of what they find, whose values are beside the keys then, and one that needs two. One row has a key, or several do, and a processor finds them in each of its ways.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 5, 1), InlineData(5, 0, 1), InlineData(100, 50, 1), InlineData(3_000, 900, 3), InlineData(50_000, 1_000, 1), InlineData(50_000, 20_000, 1), InlineData(50_000, 20_000, 4)]
+    public void What_a_join_needs_is_beside_the_key(int rows, int others, int times)
+    {
+        var host = Build.Load(Besides).GetType("Host")!;
+        var far = Canopy.Cpu.CpuBounds.Usual with { NearBytes = 0, TurnRows = 64 };
+        var seldom = Canopy.Cpu.CpuBounds.Usual with { SampledRows = 1, SeldomFound = 257 };
+        foreach (var device in (Device[])[Device.Scalar, .. Devices.Parallel, new Canopy.Cpu.CpuDevice(new(5, 64) { Bounds = far }), new Canopy.Cpu.CpuDevice(new(5, 64) { Bounds = seldom })])
+        {
+            var (expected, given) = ((string, string))host.GetMethod("Of")!.Invoke(null, [rows, others, times, device])!;
+            Assert.True(expected == given, $"{device.Name}: {given[..Math.Min(given.Length, 2000)]}, expected {expected[..Math.Min(expected.Length, 2000)]}");
+        }
+    }
+
+    /// <summary>What kernels want of rows is found for all of them: a lookup has a value beside its keys only where all want the same.</summary>
+    [Fact]
+    public void Only_what_all_want_is_beside_the_keys()
+    {
+        var trees = Build.Compile(Besides).Compilation.SyntaxTrees;
+        string Of(string pipeline) => trees.Single(t => System.IO.Path.GetFileName(t.FilePath) == $"{pipeline}.Pipeline.g.cs").ToString();
+        Assert.Contains("Beside: ", Of("P"));
+        Assert.Contains("Beside: ", Of("Q"));
+        Assert.DoesNotContain("Beside: ", Of("R"));
+    }
+
     /// <summary>The same with keys of two columns, where two keys each have the same number in the first.</summary>
     static readonly string TotalsOfPairs = Totals
         .Replace("struct A(int Key, ", "struct A(int Key, int Part, ").Replace("struct B(int Key, ", "struct B(int Key, int Part, ")

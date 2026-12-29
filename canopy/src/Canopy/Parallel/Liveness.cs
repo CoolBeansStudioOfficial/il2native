@@ -135,7 +135,7 @@ sealed class Liveness
         Chain c => [.. c.Reads, .. WrittenBy(c)],
         Quotient => [],
         Gather c => [c.Key, c.Value, c.Start, c.Members],
-        Lookup c => [c.Left, .. c.Words, c.Start, c.Members, c.Order ?? -1, c.Values ?? -1],
+        Lookup c => [c.Left, .. c.Words, c.Start, c.Members, c.Order ?? -1, c.Values ?? -1, c.Beside],
         Compose c => [.. c.FromWords, c.From, .. c.ToWords, c.To, .. new[] { c.FromAmount, c.ToAmount }.Where(a => a >= 0), .. c.Writes],
         Close c => [c.Closure[2], c.Closure[3], c.Closure[5], c.Closure[6], .. c.Closure[10..]],
         Unpack c => [c.Bits, c.Index],

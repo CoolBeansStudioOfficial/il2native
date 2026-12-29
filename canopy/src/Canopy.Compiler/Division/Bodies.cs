@@ -135,6 +135,23 @@ sealed class Bodies
 
     IEnumerable<int> CountsOf(KernelWriter body) => counts[body.Number];
 
+    /// <summary>The columns by which kernels of the CPU know what rows were put into, in the order in which the rules have them, and what they have beside the keys.</summary>
+    readonly List<int> lookups = [];
+    readonly Dictionary<int, int> beside = [];
+
+    /// <summary>Says that a command puts rows where their keys find them.</summary>
+    /// <param name="at">Its place among all commands.</param>
+    /// <returns>The column that it has to keep in place of the rows, or -1. That is known once all kernels are.</returns>
+    public FoundLater AddLookup(int start, int at)
+    {
+        lookups.Add(start);
+        input.SaidLookup.Add(new(start, at));
+        return new(() => beside.GetValueOrDefault(start, -1));
+    }
+
+    /// <summary>Says that nothing changes a column after a command.</summary>
+    public void AddSteady(int column, int from) => input.SteadyColumn.Add(new(column, from));
+
     /// <summary>Has the rules find what every body does, line by line, and write the kernels.</summary>
     public void Lower()
     {
@@ -157,6 +174,7 @@ sealed class Bodies
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         columns = output.BodyReads.ToLookup(r => r.Body.Index, r => r.Column);
         counts = output.BodyCounts.ToLookup(c => c.Body.Index, c => c.Rows);
+        foreach (var one in output.KeepsBeside) beside.Add(lookups[one.In.Index], one.Column);
         new Spelling(this, output, writers).All();
     }
 }

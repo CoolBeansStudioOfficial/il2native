@@ -1733,13 +1733,14 @@ partial class CpuRun
         var rows = counts[lookup.Rows];
         var left = lookup.Left < 0 ? null : columns.Narrow(lookup.Left);
         int[][] words = [.. lookup.Words.Select(columns.Narrow)];
+        var beside = lookup.Beside < 0 ? null : columns.Narrow(lookup.Beside);
         var (index, places, ints) = IndexOf(lookup);
         var groups = KeyIndex.GroupsFor(rows);
         // Lists that are met have an order, which a table has not.
-        if (program.KeyTables && lookup.Order is null && words.Length <= 2 && ints > 1 && rows > 0 && rows < 1 << 29 && KeyIndex.NumbersFor(groups, words.Length) <= Array.MaxLength)
+        if (program.KeyTables && lookup.Order is null && words.Length <= 2 && ints > 1 && rows > 0 && rows < 1 << 28 && KeyIndex.NumbersFor(groups, words.Length) <= Array.MaxLength)
         {
             var slots = NewNarrow(lookup.Members, Rows(KeyIndex.NumbersFor(groups, words.Length), 4));
-            if (KeyIndex.Table(slots, groups, words, left, rows, lookup.IsAsked == true, workers) is { } table)
+            if (KeyIndex.Table(slots, groups, words, left, rows, lookup.IsAsked == true, beside, workers) is { } table)
             {
                 columns.Indexes[lookup.Start] = table;
                 NewNarrow(lookup.Start, 1);
@@ -1753,11 +1754,11 @@ partial class CpuRun
         var mayFilter = words.Length <= 2 && ints > 1 && lookup.Order is null;
         switch (words)
         {
-            case [var word] when ints == 1: Make(new ByNumber(index, left, word)); break;
-            case [var first, var second] when ints == 1: Make(new ByNumbers(index, left, first, second)); break;
-            case [var word]: Make(new ByWord(index, left, word)); break;
-            case [var first, var second]: Make(new ByTwoWords(index, left, first, second)); break;
-            default: Make(new ByWords(index, left, words)); break;
+            case [var word] when ints == 1: Make(new ByNumber(index, left, word, beside)); break;
+            case [var first, var second] when ints == 1: Make(new ByNumbers(index, left, first, second, beside)); break;
+            case [var word]: Make(new ByWord(index, left, word, beside)); break;
+            case [var first, var second]: Make(new ByTwoWords(index, left, first, second, beside)); break;
+            default: Make(new ByWords(index, left, words, beside)); break;
         }
 
         if (mayFilter) columns.Filters[lookup.Start] = new(columns.Narrow(lookup.Members), places, starts[places], words.Length == 2);

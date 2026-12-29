@@ -177,6 +177,9 @@ static class CpuFrames
                     §if finds§
                     §for direct§
                     var isFar = c.IsFar(§starts§.Numbers, §members§);
+                    §if once§
+                    var isOften = !x§#starts§.HasValues;
+                    §end§
                     §end§
                     var isSeldom = false;
                     §for sample§
@@ -196,7 +199,6 @@ static class CpuFrames
                     §end§
                     §if once§
                     global::System.Span<int> places = stackalloc int[global::Canopy.Cpu.KeysFound.Most];
-                    var isOften = true;
                     §end§
                     for (int block = from, stop; block < to; block = stop)
                     {
@@ -219,7 +221,7 @@ static class CpuFrames
                                 if (isOften)
                                 {
                                     isOften = Look(table, c, at, end, places);
-                                    Each(new global::Canopy.Cpu.KeysFound(places), c, at, end, o);
+                                    Each(new global::Canopy.Cpu.KeysFound<global::Canopy.Cpu.§if pairs§TwoWords§else§OneWord§end§>(places, table), c, at, end, o);
                                 }
                                 else Each(table, c, at, end, o);
                             }
