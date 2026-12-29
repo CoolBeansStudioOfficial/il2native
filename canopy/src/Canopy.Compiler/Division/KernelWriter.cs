@@ -596,6 +596,16 @@ sealed class KernelWriter
                             if (second.TryGetValue(id, out var otherwise)) variables[id] = Either(holds, value, otherwise);
                         break;
 
+                    // Each round on its own: what counts them is a constant there.
+                    case Loop loop:
+                        for (var round = 0; round < loop.Count; round++)
+                        {
+                            variables[loop.Variable.Id] = new(loop.Variable.Type, [Constant(layouts.Leaves(loop.Variable.Type)[0], In(layouts.Leaves(loop.Variable.Type)[0], loop.Start + round * loop.Step).ToString(CultureInfo.InvariantCulture))]);
+                            if (Through(loop.Body) is { } given) return given;
+                        }
+
+                        break;
+
                     default: throw new NotSupportedException(body[i].GetType().Name);
                 }
 
@@ -610,6 +620,12 @@ sealed class KernelWriter
             variables = before;
             return side;
         }
+
+        // A number as a type has it, which wraps.
+        static long In(Primitive kind, long number) => kind switch
+        {
+            Primitive.I8 => (sbyte)number, Primitive.U8 => (byte)number, Primitive.I16 => (short)number, Primitive.U16 => (ushort)number, Primitive.I32 => (int)number, Primitive.U32 => (uint)number, _ => number,
+        };
 
         static bool Returns(Statement one) => one is Return || (one is If choice && (choice.Then.Any(Returns) || choice.Else.Any(Returns)));
 
