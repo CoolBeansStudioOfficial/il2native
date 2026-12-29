@@ -1150,7 +1150,7 @@ public readonly struct KeyStarts(int[] starts, int[]? slots)
 /// <summary>
 /// The one table that keys of one word are in when no two rows share one: groups of 16 slots with a byte for each, as Abseil's and Folly's tables have them. A loop has
 /// it in a local, and so its two addresses in registers. The same loop that read them from arrays, tested each time whether there is a table and went over the rows found as a range
-/// took 67 ms for 10 M rows among 100,000 keys on a Ryzen 7 7800X3D, and 38 so.
+/// took 67 ms for 10 M rows among 100,000 keys on one core of a Ryzen 7 7800X3D, and 38 so, each written by hand.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public readonly ref struct KeyTable
@@ -1248,7 +1248,7 @@ public readonly struct KeyIndex
     KeyIndex(int[] slots, int groups) : this(0, 0, 0, groups, 1) => this.slots = slots;
 
     /// <summary>How many slots there are for each group, and for how many rows there is one.</summary>
-    const int GroupSlots = 16, GroupRows = 8;
+    internal const int GroupSlots = 16, GroupRows = 8;
 
     /// <summary>How many groups a table of so many rows has, and how many numbers: two for each slot, and then a byte for each.</summary>
     internal static int GroupsFor(int rows) => rows / GroupRows + 1;
