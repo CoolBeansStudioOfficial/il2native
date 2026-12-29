@@ -15,7 +15,7 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That an expression is not made only of what a row itself has, and of what is quick to do with it.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsSlow(Ref<Node> Node);
 
-/// <summary>That a number of 64 bits, or one with a fraction, is in an expression.</summary>
+/// <summary>That a number of 64 bits, or one with a fraction, or a fact is in an expression, so that it is not for several rows at once.</summary>
 [Fact(Combine.Any)] public readonly partial record struct HasWide(Ref<Node> Node);
 
 /// <summary>That a type has a number of 64 bits, or one with a fraction.</summary>
@@ -103,13 +103,15 @@ static class Slowing
     static Facts<IsSlow> Itself(Table<Node> nodes) =>
         from node in nodes.Rows
         where node.Owner.Kind == OwnerKind.Solution && Ordering.IsExpression(node.Kind)
-            && (!IsQuick(node.Kind) || (node.Kind == NodeKind.ColumnOf && node.First != RowOf(node))
+            && (!(IsQuick(node.Kind) || node.Kind == NodeKind.FactOf) || (node.Kind is NodeKind.ColumnOf or NodeKind.FactOf && node.First != RowOf(node))
                 || (node.Kind == NodeKind.Local && node.DefinedAs is null && (Ref<Node>?)node != RowOf(node) && !node.IsTabled))
         select new IsSlow(node);
 
     [Rule]
     static Facts<HasWide> WideItself(Table<Node> nodes) =>
         from node in nodes.Rows where node.Owner.Kind == OwnerKind.Solution && Ordering.IsExpression(node.Kind) from type in node.Type where type.IsWideType select new HasWide(node);
+
+    [Rule] static Facts<HasWide> OfFacts(Table<Node> nodes) => from node in nodes.Rows where node.Owner.Kind == OwnerKind.Solution && node.Kind == NodeKind.FactOf select new HasWide(node);
 
     [Rule] static Facts<HasWide> WideByPart(Table<HasWide> all, Table<Inside> parts) => from one in all join part in parts.Rows on one.Node equals part.Part where Ordering.IsExpression(part.Of.Kind) select new HasWide(part.Of);
 

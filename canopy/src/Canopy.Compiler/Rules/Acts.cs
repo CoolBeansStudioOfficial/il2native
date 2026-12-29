@@ -234,6 +234,9 @@ public enum Act
 
     /// <summary>Puts the first operand together with all before it, for one row whose key the others are. A is how, as <see cref="Parallel.Produce"/> numbers it.</summary>
     PutTogether,
+
+    /// <summary>Whether any row at a place of a lookup has a key. The first operand is the place and then come the words. A and B are as in HasKey.</summary>
+    HasAny,
 }
 
 /// <summary>One line of a kernel, or a piece of one. All of them are in their order.</summary>

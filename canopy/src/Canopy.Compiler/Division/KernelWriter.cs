@@ -402,6 +402,13 @@ sealed class KernelWriter
     /// <param name="at">Its place among the rows of all buckets.</param>
     public Leaf HasKey(int start, int members, Leaf at, IReadOnlyList<Leaf> words) => new(Add(QuantityKind.HasKey, Primitive.Bool, start, kept: KeptIn([members]), a: List([at, .. words])), 0, Primitive.Bool);
 
+    /// <summary>Whether any row in the bucket of a key has that key, on a processor.</summary>
+    public Leaf HasAny(int start, int members, Leaf bucket, IReadOnlyList<Leaf> words) =>
+        new(Add(QuantityKind.HasAny, Primitive.Bool, start, kept: KeptIn([members]), a: List([bucket, .. words])), 0, Primitive.Bool);
+
+    /// <summary>Whether a lookup of the processor finds what is at a start, which knows by itself how its rows are found.</summary>
+    public bool IsLookup(int start) => recorder.Indexes.Contains(start);
+
     /// <summary>The row at a place among those of all buckets.</summary>
     /// <summary>Where the rows of a key begin, or end, among the rows from start to before end of those in buckets, which are in the order of their keys.</summary>
     public Leaf KeyBound(int start, int members, Leaf from, Leaf to, IReadOnlyList<Leaf> words, bool isEnd) =>

@@ -1274,6 +1274,11 @@ public interface IKeys
     bool Has(int at, int word, int second);
 
     int Row(int at);
+
+    /// <summary>Whether any row at the place of a key has it.</summary>
+    bool HasAny(int place, int word);
+
+    bool HasAny(int place, int word, int second);
 }
 
 /// <summary>Keys that are found by their hash: where the rows of each place begin, and then key and row of each.</summary>
@@ -1317,6 +1322,17 @@ public readonly ref struct KeyLists<T> : IKeys where T : struct, IWords<T>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Row(int at) => Unsafe.Add(ref members, ((nint)(uint)at << T.Shift) + (1 << T.Shift) - 1);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasAny(int place, int word) => HasAny(place, word, 0);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasAny(int place, int word, int second)
+    {
+        for (var (at, end) = (Start(place), Start(place + 1)); at < end; at++)
+            if (Has(at, word, second)) return true;
+        return false;
+    }
 }
 
 /// <summary>
@@ -1390,6 +1406,17 @@ public readonly ref struct KeyFiltered<T> : IKeys where T : struct, IWords<T>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Row(int at) => Unsafe.Add(ref members, ((nint)(uint)at << T.Shift) + (1 << T.Shift) - 1);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasAny(int place, int word) => HasAny(place, word, 0);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasAny(int place, int word, int second)
+    {
+        for (var (at, end) = (Start(place), Start(place + 1)); at < end; at++)
+            if (Has(at, word, second)) return true;
+        return false;
+    }
 }
 
 /// <summary>What a run asks a kernel that keeps a list for each row.</summary>
@@ -1471,6 +1498,12 @@ public readonly ref struct KeyNumbers<T> : IKeys where T : struct, IWords<T>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Row(int at) => Unsafe.Add(ref members, (nint)(uint)at);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasAny(int place, int word) => HasAny(place, word, 0);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasAny(int place, int word, int second) => Start(place) < Start(place + 1);
 }
 
 /// <summary>
@@ -1513,6 +1546,12 @@ public readonly ref struct KeyTable<T> : IKeys where T : struct, IWords<T>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Row(int at) => at;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasAny(int place, int word) => place >= 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasAny(int place, int word, int second) => place >= 0;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Place(int word) => Place(word, 0);
@@ -1844,6 +1883,35 @@ public readonly struct KeyIndex
     public bool Has(int[] members, int at, int word, int second, int third) => Pair(ref At(members, at)) == Pair(word, second) && Unsafe.Add(ref At(members, at), 2) == third;
 
     public bool Has(int[] members, int at, params ReadOnlySpan<int> words) => members.AsSpan(at << shift, words.Length).SequenceEqual(words);
+
+    /// <summary>Whether any row at the place of a key has it.</summary>
+    public bool HasAny(KeyStarts starts, int[] members, int place, int word)
+    {
+        for (var (at, end) = (starts[place], starts[place + 1]); at < end; at++)
+            if (Has(members, at, word)) return true;
+        return false;
+    }
+
+    public bool HasAny(KeyStarts starts, int[] members, int place, int word, int second)
+    {
+        for (var (at, end) = (starts[place], starts[place + 1]); at < end; at++)
+            if (Has(members, at, word, second)) return true;
+        return false;
+    }
+
+    public bool HasAny(KeyStarts starts, int[] members, int place, int word, int second, int third)
+    {
+        for (var (at, end) = (starts[place], starts[place + 1]); at < end; at++)
+            if (Has(members, at, word, second, third)) return true;
+        return false;
+    }
+
+    public bool HasAny(KeyStarts starts, int[] members, int place, params ReadOnlySpan<int> words)
+    {
+        for (var (at, end) = (starts[place], starts[place + 1]); at < end; at++)
+            if (Has(members, at, words)) return true;
+        return false;
+    }
 
     // Where each list is in the order of the words of keys, those of one key are next to each other.
 

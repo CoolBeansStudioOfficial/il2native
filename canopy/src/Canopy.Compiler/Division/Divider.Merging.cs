@@ -48,7 +48,14 @@ sealed partial class Divider
     static void RequireAny(KernelWriter w, Side side, Seq<Expr> keys)
     {
         var words = WordsOf(w, keys);
-        var (start, count) = BucketOf(w, side.Start, w.BucketIn(side.Start, words, w.RowCount(side.Route.From.Rows)));
+        var bucket = w.BucketIn(side.Start, words, w.RowCount(side.Route.From.Rows));
+        if (side.Words.Count == 0 && w.IsLookup(side.Start))
+        {
+            w.Require(w.HasAny(side.Start, side.Members, bucket, words));
+            return;
+        }
+
+        var (start, count) = BucketOf(w, side.Start, bucket);
         var (at, end, isThere) = (w.Declare(start), w.Keep(w.Op(BinaryKind.Add, start, count)), w.Declare(w.Bool(false)));
         w.Repeat(() => w.Op(BinaryKind.And, w.Op(BinaryKind.Less, at, end), w.Not(isThere)), () =>
         {

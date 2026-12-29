@@ -13,7 +13,7 @@ static class CpuCode
 
     static bool IsVector(Act act) => act is >= Act.VectorCopy and <= Act.VectorMade;
 
-    static bool IsPiece(Act act) => act is >= Act.Has and <= Act.OverSet;
+    static bool IsPiece(Act act) => act is >= Act.Has and <= Act.OverSet or Act.HasAny;
 
     static bool IsStored(Act act) => act is >= Act.Store and <= Act.CountMade or Act.PutTogether;
 
@@ -73,6 +73,7 @@ static class CpuCode
             + Write.Text("keys.IsBefore(") + Of(line, 0) + Write.Text(", ") + Of(line, 2) + Write.Text("); ") + Of(line, 0) + Write.Text(" = ") + Write.Text("keys.After(") + Of(line, 0) + Write.Text("))\n")
         : line.Do == Act.Load && line.B == 0 && line.A == first.A ? Let(line, depth) + Write.Text("keys.Start(") + Of(line, 0) + Write.Text(");\n")
         : line.Do == Act.HasKey && line.A == first.A ? Let(line, depth) + Write.Text("keys.Has(") + Of(line, 0)
+        : line.Do == Act.HasAny && line.A == first.A ? Let(line, depth) + Write.Text("keys.HasAny(") + Of(line, 0)
         : line.Do == Act.RowOf && line.A == first.A ? Let(line, depth) + Write.Text("keys.Row(") + Of(line, 0) + Write.Text(");\n")
         : Code(line, depth);
 
@@ -302,6 +303,7 @@ static class CpuCode
         Act.Call => Texts.Indent(depth) + Write.Text("var ") + Name(line) + Write.Text(" = F") + Number(line.A) + Write.Text("(c"),
         Act.Place => Let(line, depth) + Write.Text("x") + Number(line.A) + Write.Text(".Place("),
         Act.HasKey => Let(line, depth) + Write.Text("x") + Number(line.A) + Write.Text(".Has(") + Column(line.B) + Write.Text(", ") + Of(line, 0),
+        Act.HasAny => Let(line, depth) + Write.Text("x") + Number(line.A) + Write.Text(".HasAny(c") + Number(line.A) + Write.Text(", ") + Column(line.B) + Write.Text(", ") + Of(line, 0),
         Act.FirstKey => Let(line, depth) + Write.Text("x") + Number(line.A) + Write.Text(".First(") + Column(line.B) + Write.Text(", "),
         Act.AfterKey => Let(line, depth) + Write.Text("x") + Number(line.A) + Write.Text(".After(") + Column(line.B) + Write.Text(", "),
         Act.WriteCall => Texts.Indent(depth) + Write.Text("F") + Number(line.A) + Write.Text("(c, w") + Number(line.B),

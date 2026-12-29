@@ -131,6 +131,9 @@ public enum QuantityKind
 
     /// <summary>The bytes of a number, as how many there are and three words. Number is 1 if it has a sign.</summary>
     Leb,
+
+    /// <summary>Whether any row in the bucket of a key has that key. A is the bucket and then the words, and all else is as in HasKey.</summary>
+    HasAny,
 }
 
 [Table] public readonly partial record struct LeafKind(Primitive Kind);

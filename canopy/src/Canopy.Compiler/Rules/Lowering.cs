@@ -436,6 +436,7 @@ static class Lower
         QuantityKind.Words => q.A is { } worded ? Worded(q, worded, number) : Blank(),
         QuantityKind.Bucket => q.Number >= 0 ? new(Act.Place, Primitive.I32, Primitive.U32, q.Number, 0, Nothing, Nothing, Nothing) : new(Act.Bucket, Primitive.I32, Primitive.U32, 0, 0, Nothing, B(0), Nothing),
         QuantityKind.HasKey => new(Act.HasKey, Primitive.Bool, Primitive.U32, q.Number, ColumnOf(q), Nothing, Nothing, Nothing),
+        QuantityKind.HasAny => new(Act.HasAny, Primitive.Bool, Primitive.U32, q.Number, ColumnOf(q), Nothing, Nothing, Nothing),
         QuantityKind.FirstKey => new(Act.FirstKey, Primitive.I32, Primitive.U32, q.Number, ColumnOf(q), Nothing, Nothing, Nothing),
         QuantityKind.AfterKey => new(Act.AfterKey, Primitive.I32, Primitive.U32, q.Number, ColumnOf(q), Nothing, Nothing, Nothing),
         QuantityKind.RowOf => new(Act.RowOf, Primitive.I32, Primitive.I32, q.Number, ColumnOf(q), A(0), Nothing, Nothing),
@@ -508,7 +509,7 @@ static class Lower
     static int ColumnOf(Ref<Quantity> q) => q.Kept is { } kept && kept.Columns.At(0) is { } only ? only.Column : 0;
 
     /// <summary>Whether an operation takes a list of any length. That is the quantity's or the effect's first part then.</summary>
-    public static bool TakesList(Act act) => act is Act.Bucket or Act.Place or Act.Has or Act.HasKey or Act.FirstKey or Act.AfterKey or Act.Call or Act.OverChain or Act.HashedKey or Act.WriteCall or Act.ReturnAll;
+    public static bool TakesList(Act act) => act is Act.Bucket or Act.Place or Act.Has or Act.HasKey or Act.HasAny or Act.FirstKey or Act.AfterKey or Act.Call or Act.OverChain or Act.HashedKey or Act.WriteCall or Act.ReturnAll;
 
     /// <summary>Whether a step is something that needs no line of its own, wherever it is used.</summary>
     public static bool IsInline(Act act) => act is Act.Literal or Act.Named or Act.Row or Act.Member or Act.Walked;
