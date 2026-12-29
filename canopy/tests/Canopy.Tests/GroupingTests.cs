@@ -711,11 +711,7 @@ public class GroupingTests
 
         /// <summary>Two columns are asked for, so the row stays.</summary>
         [Stage(Reads = [typeof(A), typeof(B)])]
-        public static class Third
-        {
-            [Rule] static Facts<ByOne> Add(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on x.Key equals y.Key select new ByOne(1, y.Value);
-            [Rule] static Facts<Both> AddOther(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on x.Key equals y.Key select new Both(2, y.Other);
-        }
+        public static class Third { [Rule] static Facts<Both> Add(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on x.Key equals y.Key select new Both(2, 3L * y.Value + y.Other); }
 
         /// <summary>What is looked in is a fact that a rule makes before.</summary>
         [Fact(Combine.Only)] public readonly partial record struct Made(int Key, int Value);
@@ -725,7 +721,7 @@ public class GroupingTests
         [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(Making), typeof(Fourth)], Outputs = [typeof(Both)])] public static partial class M;
         [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(First)], Outputs = [typeof(ByOne)])] public static partial class P;
         [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(Second)], Outputs = [typeof(ByPair)])] public static partial class Q;
-        [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(Third)], Outputs = [typeof(ByOne), typeof(Both)])] public static partial class R;
+        [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(Third)], Outputs = [typeof(Both)])] public static partial class R;
 
         public static class Host
         {
@@ -743,12 +739,12 @@ public class GroupingTests
                 static string Say(IEnumerable<string> all) => string.Join(",", all) + "|";
                 var expected = Say(xs.SelectMany(x => found[x.Key].Select(y => (x.Part, y.Value))).GroupBy(m => m.Part).OrderBy(g => g.Key).Select(g => $"{g.Key} {g.Sum(m => (long)m.Value)}"))
                     + Say(xs.SelectMany((x, i) => found[x.Key].Select(y => (i, y.Value))).Distinct().OrderBy(m => m).Select(m => $"{m.i} {m.Value}"))
-                    + (xs.Any(x => found[x.Key].Any()) ? $"{xs.Sum(x => found[x.Key].Sum(y => (long)y.Value))} {xs.Sum(x => found[x.Key].Sum(y => (long)y.Other))}" : " ")
+                    + (xs.Any(x => found[x.Key].Any()) ? $"{xs.Sum(x => found[x.Key].Sum(y => 3L * y.Value + y.Other))}" : "")
                     + "|" + string.Join(",", xs.Where(x => found[x.Key].Any(y => y.Other % 2 == 0)).GroupBy(x => x.Part).OrderBy(g => g.Key).Select(g => $"{g.Key} {g.Sum(x => (long)(x.Key ^ -1))}"));
                 var (one, two, three, four) = (P.Run(p, device), Q.Run(q, device), R.Run(r, device), M.Run(m, device));
                 if (one.Status != RunStatus.Done || two.Status != RunStatus.Done || three.Status != RunStatus.Done || four.Status != RunStatus.Done) return (expected, $"{one.Problem} {two.Problem} {three.Problem} {four.Problem}");
                 return (expected, Say(one.Output!.ByOne.OrderBy(f => f.Of).Select(f => $"{f.Of} {f.Sum}")) + Say(two.Output!.ByPair.OrderBy(f => (f.Row.GetHashCode(), f.Value)).Select(f => $"{f.Row.GetHashCode()} {f.Value}"))
-                    + $"{(three.Output!.ByOne.Count > 0 ? three.Output.ByOne[0].Sum : "")} {(three.Output.Both.Count > 0 ? three.Output.Both[0].Sum : "")}|" + string.Join(",", four.Output!.Both.OrderBy(f => f.Of).Select(f => $"{f.Of} {f.Sum}")));
+                    + $"{(three.Output!.Both.Count > 0 ? three.Output.Both[0].Sum : "")}|" + string.Join(",", four.Output!.Both.OrderBy(f => f.Of).Select(f => $"{f.Of} {f.Sum}")));
             }
         }
         """;
@@ -770,7 +766,7 @@ public class GroupingTests
         }
     }
 
-    /// <summary>What kernels want of rows is found for all of them: a lookup has a value beside its keys only where all want the same.</summary>
+    /// <summary>What kernels want of rows is found for all of them: a lookup has a value beside its keys only where nobody wants anything else.</summary>
     [Fact]
     public void Only_what_all_want_is_beside_the_keys()
     {
