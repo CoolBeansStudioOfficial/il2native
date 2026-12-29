@@ -1598,7 +1598,7 @@ partial class CpuRun
         if (program.KeyTables && lookup.Order is null && words.Length <= 2 && shift > 0 && rows > 0 && rows < 1 << 29 && KeyIndex.NumbersFor(groups, words.Length) <= Array.MaxLength)
         {
             var slots = NewNarrow(lookup.Members, Rows(KeyIndex.NumbersFor(groups, words.Length), 4));
-            if (KeyIndex.Table(slots, groups, words, left, rows, workers) is { } table)
+            if (KeyIndex.Table(slots, groups, words, left, rows, lookup.IsAsked == true, workers) is { } table)
             {
                 columns.Indexes[lookup.Start] = table;
                 NewNarrow(lookup.Start, 1);

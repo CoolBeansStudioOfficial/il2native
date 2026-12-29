@@ -186,6 +186,9 @@ static class Looping
 /// <param name="Ordered">1 if lists are met: the word that the rows are put in order by comes after those of the keys.</param>
 [Fact(Combine.Any)] public readonly partial record struct Bucketing(Ref<Partition> In, int Step, int Place, Ref<Seek> Side, Ref<Node> From, int Words, int Ordered, Ref<Owner> Rule);
 
+/// <summary>That a step needs the rows that are found with some keys, or how many they are, and does not only ask whether there is one.</summary>
+[Fact(Combine.Any)] public readonly partial record struct NeedsRowsOf(Ref<Seek> Side);
+
 /// <summary>Buckets whose rows must be in order, because a join that looks in them makes pairs in order.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsOrderedBucket(Ref<Partition> In, int Step, int Place);
 
@@ -539,6 +542,23 @@ public static class Meeting
         where one.In.Target != Target.Cpu
         from slot in one.In.Slots.Part(0, 1).Rows
         select new Argument(one.In, new Time(one.Step, one.Place + 1, 0), Parameter.GatherInOrder + slot.Number, 0, 0, 0, Hand.Flag(true), null);
+
+    [Rule] static Facts<NeedsRowsOf> OwnRows(Table<Bucketing> all) => from one in all where one.Side.User.Kind != NodeKind.Exists select new NeedsRowsOf(one.Side);
+
+    [Rule]
+    static Facts<NeedsRowsOf> SharedRows(Table<Bucketing> all, Table<SameSide> same) =>
+        from one in all
+        join other in same on new { User = one.Side.User, one.Side.Number } equals new { User = other.First, Number = other.FirstNumber }
+        where other.User.Kind != NodeKind.Exists
+        select new NeedsRowsOf(one.Side);
+
+    // Where one match is as good as all, rows that share a key may be one row of a table.
+    [Rule]
+    static Facts<Argument> OnlyAsked(Table<Bucketing> all) =>
+        from one in all
+        where one.In.Target == Target.Cpu && !one.Side.NeedsRowsOf
+        from slot in one.In.Slots.Part(0, 1).Rows
+        select new Argument(one.In, new Time(one.Step, one.Place + 1, 0), Parameter.LookupIsAsked + slot.Number, 0, 0, 0, Hand.Flag(true), null);
 
     static Handed LookedUp(Bucketing one, int number) => number switch
     {

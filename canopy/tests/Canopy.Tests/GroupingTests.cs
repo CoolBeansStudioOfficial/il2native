@@ -398,6 +398,90 @@ public class GroupingTests
         }
         """;
 
+    const string Asks = """
+        using System.Linq;
+        using System.Collections.Generic;
+
+        [Table] public readonly partial record struct A(int Key, int Part, int Value, long Wide);
+        [Table] public readonly partial record struct B(int Key, int Part);
+        [Fact(Combine.Any)] public readonly partial record struct Finds(Ref<A> Row);
+        [Fact(Combine.Any)] public readonly partial record struct FindsPair(Ref<A> Row);
+        [Fact(Combine.Sum)] public readonly partial record struct Found(int Of, long Sum);
+        [Fact(Combine.Sum)] public readonly partial record struct Missing(int Of, int Sum);
+        [Fact(Combine.Max)] public readonly partial record struct Pairs(int Of, long Most);
+
+        [Stage(Reads = [typeof(A), typeof(B)])]
+        public static class Rules
+        {
+            [Rule] static Facts<Finds> Find(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on x.Key equals y.Key select new Finds(x);
+            [Rule] static Facts<FindsPair> FindPair(Table<A> xs, Table<B> ys) => from x in xs.Rows join y in ys.Rows on new { x.Key, x.Part } equals new { y.Key, y.Part } select new FindsPair(x);
+            [Rule] static Facts<Found> Add(Table<A> xs) => from x in xs.Rows where x.Finds select new Found(0, x.Wide);
+            [Rule] static Facts<Missing> AddOthers(Table<A> xs) => from x in xs.Rows where !x.Finds select new Missing(x.Value & 3, x.Value);
+            [Rule] static Facts<Pairs> Largest(Table<A> xs) => from x in xs.Rows where x.FindsPair select new Pairs(x.Value & 1, x.Wide);
+        }
+
+        [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(Rules)], Outputs = [typeof(Found), typeof(Missing), typeof(Pairs)])]
+        public static partial class P;
+
+        public static class Host
+        {
+            public static (string, string) Of(int rows, int others, int times, Device device)
+            {
+                var (random, input) = (new System.Random(rows + others), new P.Input());
+                var (keys, pairs) = (new HashSet<int>(), new HashSet<(int, int)>());
+                for (var i = 0; i < others; i++)
+                {
+                    var (key, part) = (i / times * 7919, i % 3);
+                    input.B.Add(new(key, part));
+                    keys.Add(key);
+                    pairs.Add((key, part));
+                }
+
+                var (found, missing, most) = (new SortedDictionary<int, long>(), new SortedDictionary<int, int>(), new SortedDictionary<int, long>());
+                for (var i = 0; i < rows; i++)
+                {
+                    var (key, part, value, wide) = (random.Next(2 * (others / times) + 1) * 7919, random.Next(4), random.Next(), random.NextInt64(long.MinValue / 2, long.MaxValue / 2));
+                    input.A.Add(new(key, part, value, wide));
+                    if (keys.Contains(key)) found[0] = unchecked(found.GetValueOrDefault(0) + wide);
+                    else missing[value & 3] = unchecked(missing.GetValueOrDefault(value & 3) + value);
+                    if (pairs.Contains((key, part))) most[value & 1] = System.Math.Max(most.GetValueOrDefault(value & 1, long.MinValue), wide);
+                }
+
+                static string Say<T>(IEnumerable<KeyValuePair<int, T>> all) => string.Join(",", all.OrderBy(a => a.Key).Select(a => $"{a.Key} {a.Value}"));
+                var options = new RunOptions();
+                while (true)
+                {
+                    var result = P.Run(input, device, options);
+                    if (result.Status != RunStatus.Done && result.Next is null) return ("", $"{result.Status} {result.Problem}");
+                    if (result.Status != RunStatus.Done)
+                    {
+                        options = result.Next;
+                        continue;
+                    }
+
+                    var o = result.Output!;
+                    return ($"{Say(found)}|{Say(missing)}|{Say(most)}",
+                        $"{Say(o.Found.Select(f => KeyValuePair.Create(f.Of, f.Sum)))}|{Say(o.Missing.Select(f => KeyValuePair.Create(f.Of, f.Sum)))}|{Say(o.Pairs.Select(f => KeyValuePair.Create(f.Of, f.Most)))}");
+                }
+            }
+        }
+        """;
+
+    /// <summary>Rows that only ask whether others have their key, or that none has, where one row or several do.</summary>
+    [Theory]
+    [InlineData(0, 5, 1), InlineData(5, 0, 1), InlineData(100, 50, 1), InlineData(3_000, 900, 3), InlineData(50_000, 1_000, 2), InlineData(50_000, 20_000, 1), InlineData(50_000, 20_000, 4)]
+    public void Rows_that_only_ask_are_answered_as_by_plain_loops(int rows, int others, int times)
+    {
+        var host = Build.Load(Asks).GetType("Host")!;
+        var far = Canopy.Cpu.CpuBounds.Usual with { NearBytes = 0 };
+        var seldom = Canopy.Cpu.CpuBounds.Usual with { SampledRows = 1, SeldomFound = 257 };
+        foreach (var device in (Device[])[Device.Scalar, .. Devices.Parallel, new Canopy.Cpu.CpuDevice(new(5, 64) { Bounds = far }), new Canopy.Cpu.CpuDevice(new(5, 64) { Bounds = seldom })])
+        {
+            var (expected, given) = ((string, string))host.GetMethod("Of")!.Invoke(null, [rows, others, times, device])!;
+            Assert.True(expected == given, $"{device.Name}: {given}, expected {expected}");
+        }
+    }
+
     /// <summary>The same with keys of two columns, where two keys each have the same number in the first.</summary>
     static readonly string TotalsOfPairs = Totals
         .Replace("struct A(int Key, ", "struct A(int Key, int Part, ").Replace("struct B(int Key, ", "struct B(int Key, int Part, ")

@@ -1577,7 +1577,8 @@ public readonly ref struct KeyTable<T> : IKeys where T : struct, IWords<T>
     /// <summary>Puts rows into a table, or says that two of them share a key.</summary>
     /// <param name="slots">Room for so many groups.</param>
     /// <param name="left">Below zero for each row that is left out.</param>
-    internal static bool Fill(int[] slots, int groups, int[] word, int[]? second, int[]? left, int rows, Workers workers)
+    /// <param name="isAsked">Whether nobody needs more than to know that a key is there. Then one of the rows that share it is enough.</param>
+    internal static bool Fill(int[] slots, int groups, int[] word, int[]? second, int[]? left, int rows, bool isAsked, Workers workers)
     {
         const int GroupSlots = KeyIndex.GroupSlots;
         var (isShared, isAlone, ints) = (false, workers.PartsOf(rows) == 1, GroupSlots << T.Shift);
@@ -1607,7 +1608,9 @@ public readonly ref struct KeyTable<T> : IKeys where T : struct, IWords<T>
                         ref var other = ref Unsafe.Add(ref table.first, group * GroupSlots + BitOperations.TrailingZeroCount(alike) << T.Shift);
                         if (!isAlone)
                             while (Volatile.Read(ref Unsafe.Add(ref other, (1 << T.Shift) - 1)) == -1) Thread.SpinWait(1);
-                        if (key.IsAt(ref other)) Volatile.Write(ref isShared, true);
+                        if (!key.IsAt(ref other)) continue;
+                        if (isAsked) goto Next;
+                        Volatile.Write(ref isShared, true);
                     }
 
                     var free = there.ExtractMostSignificantBits();
@@ -1626,6 +1629,8 @@ public readonly ref struct KeyTable<T> : IKeys where T : struct, IWords<T>
                     Volatile.Write(ref Unsafe.Add(ref slot, (1 << T.Shift) - 1), i);
                     break;
                 }
+
+                Next:;
             }
         });
         return !isShared;
@@ -1684,10 +1689,11 @@ public readonly struct KeyIndex
 
     /// <summary>One table for keys of one word or two that no two rows share, in the members of a lookup, or null if two rows do.</summary>
     /// <param name="slots">Room for so many groups.</param>
-    internal static KeyIndex? Table(int[] slots, int groups, int[][] words, int[]? left, int rows, Workers workers) =>
+    /// <param name="isAsked">Whether rows may share one, because it is only asked whether a key is there.</param>
+    internal static KeyIndex? Table(int[] slots, int groups, int[][] words, int[]? left, int rows, bool isAsked, Workers workers) =>
         words is [var word, var second]
-            ? KeyTable<TwoWords>.Fill(slots, groups, word, second, left, rows, workers) ? new KeyIndex(slots, groups, TwoWords.Shift) : null
-            : KeyTable<OneWord>.Fill(slots, groups, words[0], null, left, rows, workers) ? new KeyIndex(slots, groups, OneWord.Shift) : null;
+            ? KeyTable<TwoWords>.Fill(slots, groups, word, second, left, rows, isAsked, workers) ? new KeyIndex(slots, groups, TwoWords.Shift) : null
+            : KeyTable<OneWord>.Fill(slots, groups, words[0], null, left, rows, isAsked, workers) ? new KeyIndex(slots, groups, OneWord.Shift) : null;
 
     /// <summary>The group of a key in the upper half, and in the lower what is left of its hash.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

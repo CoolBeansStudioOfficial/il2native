@@ -188,7 +188,8 @@ public sealed record Gather(int Key, int Value, int Rows, int Places, int Start,
 /// <param name="Members">The rows, with the words of their keys or without.</param>
 /// <param name="Order">A column whose words the rows of each key are put in the order of, or null if they stay in their own.</param>
 /// <param name="Values">Gets that word for each row, in the order of the members, if there is such a column.</param>
-public sealed record Lookup(int Left, int[] Words, int Rows, int Start, int Members, int? Order = null, int? Values = null) : Command;
+/// <param name="IsAsked">Whether it is only asked whether there are rows with a key, so that one of them is enough.</param>
+public sealed record Lookup(int Left, int[] Words, int Rows, int Start, int Members, int? Order = null, int? Values = null, bool? IsAsked = null) : Command;
 
 /// <summary>
 /// Finds a closure as rows of bits before the rounds that would otherwise find it, if the numbers of rows call for that. Then it writes what

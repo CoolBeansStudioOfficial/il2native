@@ -34,13 +34,13 @@ namespace Canopy.Compiler.Rules;
 
 [Fact(Combine.Sum)] public readonly partial record struct StatesOnward(Ref<Node> Solved, long Number);
 
-/// <summary>The partitions in which all that is done for a row of a solution is quick. See <see cref="IsQuickAlong"/>.</summary>
+/// <summary>The partitions in which all that is done for a row of a solution is quick. See <see cref="IsSmoothAlong"/>.</summary>
 [Fact(Combine.Union)] public readonly partial record struct QuickIn(Ref<Node> Solved, Ref<Partition> In);
 
 /// <summary>Finds what the bodies are about.</summary>
 [Stage(Reads = [
     typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(GoingAlong), typeof(FoldCommand), typeof(Folding),
-    typeof(FoldedResult), typeof(HasMaps), typeof(Slot), typeof(Carries), typeof(IsQuickAlong), typeof(ClassedBy)])]
+    typeof(FoldedResult), typeof(HasMaps), typeof(Slot), typeof(Carries), typeof(IsSmoothAlong), typeof(ClassedBy)])]
 public static class SolvedReading
 {
     static bool IsOnward(Ref<Node> node) => node.Kind == NodeKind.CarriedState && node.Operator == 0;
@@ -73,7 +73,7 @@ public static class SolvedReading
         where other.Part.Kind == NodeKind.CarriedTotal && other.Place < part.Place
         select new TotalsBefore(part.Part, 1);
 
-    [Rule] static Facts<QuickIn> Quick(Table<IsQuickAlong> all) => from one in all select new QuickIn(one.Solved, one.In);
+    [Rule] static Facts<QuickIn> Quick(Table<IsSmoothAlong> all) => from one in all select new QuickIn(one.Solved, one.In);
 
     [Rule] static Facts<AlongBody> Whole(Table<GoingAlong> all) => from one in all.Rows select new AlongBody(one, false, new Label(Parameter.AlongKernel, one.At.At, 0));
 

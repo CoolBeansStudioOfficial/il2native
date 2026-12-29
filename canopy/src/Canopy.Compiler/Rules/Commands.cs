@@ -71,7 +71,7 @@ public enum Parameter
     WriteBytesSize, WriteBytesOutput,
     FlowKernel = 32 * (int)CommandKind.Flow, FlowReads, FlowCounts, FlowGiven, FlowControl, FlowTasks, FlowTaskWords, FlowFacts, FlowMade, FlowClosure,
     AdvanceKernel = 32 * (int)CommandKind.Advance, AdvanceReads, AdvanceCounts, AdvanceGiven, AdvanceUses, AdvanceParts, AdvanceRecordWords, AdvanceFacts, AdvanceMade, AdvanceClosure,
-    LookupLeft = 32 * (int)CommandKind.Lookup, LookupWords, LookupRows, LookupStart, LookupMembers, LookupOrder, LookupValues,
+    LookupLeft = 32 * (int)CommandKind.Lookup, LookupWords, LookupRows, LookupStart, LookupMembers, LookupOrder, LookupValues, LookupIsAsked,
     ComposeFromWords = 32 * (int)CommandKind.Compose, ComposeFrom, ComposeFromRows, ComposeToWords, ComposeTo, ComposeToRows, ComposeMade, ComposeWrites, ComposeFromAmount, ComposeToAmount, ComposeEach, ComposeIsFromSigned, ComposeIsToSigned,
     CloseBeforeRows = 32 * (int)CommandKind.Close, CloseClosure,
 
