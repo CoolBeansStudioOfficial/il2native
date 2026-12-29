@@ -66,12 +66,13 @@ sealed class GpuRecording
     /// <param name="bounds">From how many rows on it goes which way.</param>
     /// <param name="digits">What sorts by digits on this device.</param>
     /// <param name="doublings">How many rounds a loop needs that doubles a distance until it is as long as the longest input.</param>
-    public GpuRecording(Schedule schedule, IReadOnlyList<string> kernels, bool capture, int alignment, long room, IReadOnlyList<int> rounds, int mostRounds, int doublings, GpuBounds bounds, GpuCommands.Digits digits, int parts = 1, IReadOnlyCollection<int>? idle = null)
+    public GpuRecording(Schedule schedule, IReadOnlyList<string> kernels, bool capture, int alignment, long room, IReadOnlyList<int> rounds, int mostRounds, int doublings, GpuBounds bounds, GpuCommands.Digits digits, int parts = 1, IReadOnlyCollection<int>? idle = null, bool isSlow = false)
     {
         this.bounds = bounds;
         (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits, this.parts) = (schedule, alignment, room, rounds, mostRounds, doublings, bounds.DigitsFrom, digits, parts);
         if (!digits.IsSwept && digitsFrom > 0) digitsFrom = Math.Max(digitsFrom, DigitsFromInSeveralPasses);
         this.idle = idle is null ? null : [.. idle];
+        groupsInBatch = isSlow ? 4096 : 32768;
         this.atOnceFrom = bounds.AtOnceFrom;
         this.sortsBucketsFrom = bounds.SortsBucketsFrom;
         this.kernels = kernels;
@@ -231,17 +232,20 @@ sealed class GpuRecording
     /// </summary>
     void RunInBatches(int rows, int[] numbers, int kernel)
     {
-        var (start, batches) = (Write(numbers.Select(n => (uint)n)), isInLoop ? 1 : Batches);
+        var (start, batches) = (Write(numbers.Select(n => (uint)n)), isInLoop ? 1 : (int)((1L << 31) / GpuCommands.RowsAtOnce / groupsInBatch));
         for (var i = 0; i < batches; i++)
         {
             if (!isInLoop) steady.Add(Works);
-            Add(Step.Batch, Works, rows, GpuCommands.RowsAtOnce, i, i + 1 < batches ? 1 : 0);
+            Add(Step.Batch, Works, rows, GpuCommands.RowsAtOnce, i * groupsInBatch, i + 1 < batches ? groupsInBatch : 0);
             waiting.Add(new(kernel, null, start, Works++, rule, IsSaying: true));
         }
     }
 
-    /// <summary>With as many workgroups each as a dispatch has in one direction, these are enough for as many rows as have numbers.</summary>
-    const int Batches = 16;
+    /// <summary>
+    /// How many workgroups one of them has: so many that there are 16 for as many rows as have numbers, or, on a chip in the processor, 128. Windows takes a card away from whoever keeps
+    /// it busy for some two seconds, and AMD's chip in a Ryzen 7 7800X3D looks at about 45 million pairs in one.
+    /// </summary>
+    readonly int groupsInBatch;
 
     readonly KernelArguments arguments = new();
 
