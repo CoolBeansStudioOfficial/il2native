@@ -12,6 +12,15 @@ namespace Canopy.Compiler.Rules;
 /// <summary>How often the loops of a row function go round, one after another.</summary>
 [Fact(Combine.Sum)] public readonly partial record struct RoundsIn(Ref<Owner> Function, long Count);
 
+/// <summary>That a side of a choice goes round: 1 for what is done if it holds, 2 for the other.</summary>
+[Fact(Combine.Any)] public readonly partial record struct GoesRoundOn(Ref<Node> Choice, int Side);
+
+/// <summary>How many choices of a row function go round on both sides, so that no row gets by without.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct EvenWays(Ref<Owner> Function, int Count);
+
+/// <summary>That a row function goes round outside of its choices, which rows that return in one of them do not.</summary>
+[Fact(Combine.Any)] public readonly partial record struct GoesRoundOutside(Ref<Owner> Function);
+
 /// <summary>That a variable counts the rounds of a loop, so that it is a constant in each.</summary>
 [Fact(Combine.Any)] public readonly partial record struct CountsRounds(Ref<Node> Variable);
 
@@ -64,10 +73,21 @@ public static class Dissolving
 
     [Rule] static Facts<CountsRounds> Counters(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.Loop from variable in node.First select new CountsRounds(variable);
 
-    // A row alone goes round only where it has to, and several rows would if one of them had to.
-    static bool IsTooMuch(int nodes, int ways, long rounds) => ways > MostWays || (rounds == 0 ? nodes > MostNodes : ways > 0 || rounds > MostRounds || nodes * rounds > MostInRounds);
+    [Rule]
+    static Facts<GoesRoundOn> Sides(Table<Inside> parts) =>
+        from part in parts.Rows where part.Of.Kind == NodeKind.If && part.Part.Kind == NodeKind.Loop && part.Of.Owner.Kind == OwnerKind.Function select new GoesRoundOn(part.Of, part.Role);
 
-    [Rule] static Facts<StaysCalled> BySize(Table<Owner> owners) => from one in owners.Rows where one.Kind == OwnerKind.Function && IsTooMuch(one.Nodes.Count, one.WaysOn, one.RoundsIn) select new StaysCalled(one);
+    [Rule]
+    static Facts<EvenWays> Even(Table<GoesRoundOn> sides, Table<GoesRoundOn> others) =>
+        from one in sides where one.Side == 1 join other in others on new { one.Choice, Side = 2 } equals new { other.Choice, other.Side } select new EvenWays(one.Choice.Owner, 1);
+
+    [Rule] static Facts<GoesRoundOutside> Outside(Table<Inside> parts) => from part in parts.Rows where part.Of.Kind == NodeKind.Function && part.Part.Kind == NodeKind.Loop select new GoesRoundOutside(part.Of.Owner);
+
+    // A row alone goes round only where it has to, and several rows would if one of them had to. So every row has to, whichever way it goes.
+    static bool IsTooMuch(int nodes, int ways, long rounds, int even, bool isOutside) =>
+        ways > MostWays || (rounds == 0 ? nodes > MostNodes : ways != even || (ways > 0 && isOutside) || rounds > MostRounds || nodes * rounds > MostInRounds);
+
+    [Rule] static Facts<StaysCalled> BySize(Table<Owner> owners) => from one in owners.Rows where one.Kind == OwnerKind.Function && IsTooMuch(one.Nodes.Count, one.WaysOn, one.RoundsIn, one.EvenWays, one.GoesRoundOutside) select new StaysCalled(one);
 
     [Rule]
     static Facts<StaysCalled> ByLoopsInLoops(Table<Inside> parts) =>

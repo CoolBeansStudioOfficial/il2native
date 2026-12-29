@@ -55,6 +55,13 @@ public class FunctionTests
             // A row that need not go round does not.
             public static int SkipsOf(int a, bool e) { if (e) { for (var i = 0; i < 20; i++) a = a * 31 + i; } return a; }
 
+            // Here none gets by without, whichever way it goes.
+            public static int EitherOf(int a, uint b, bool e)
+            {
+                if (e) { for (var i = 0; i < 9; i++) a = a * 31 + i; return a; }
+                else { var c = (int)b; for (var i = 5; i > 0; i--) c = (c ^ (c >> i)) + a; return c; }
+            }
+
             // Small structs are given, chosen between and taken apart.
             public static Pair Turned(Pair p, bool e) => e ? new Pair(p.B, p.A) : p with { A = p.A + 1 };
 
@@ -68,6 +75,9 @@ public class FunctionTests
         [Stage(Reads = [typeof(R)])] public static class SShifted { [Rule] static Facts<Shifted> Make(Table<R> all) => from r in all.Rows select new Shifted(r, Plain.Left(r.A), Plain.Right(r.B)); }
         [Stage(Reads = [typeof(R)])] public static class SNested { [Rule] static Facts<Nested> Make(Table<R> all) => from r in all.Rows select new Nested(r, Plain.Inner(r.D, r.C), Plain.Outer(r.A, r.C, r.D)); }
         [Stage(Reads = [typeof(R)])] public static class SRound { [Rule] static Facts<Round> Make(Table<R> all) => from r in all.Rows select new Round(r, Plain.RoundOf(r.A, r.B)); }
+        [Fact(Combine.Only)] public readonly partial record struct Either(Ref<R> Row, int V);
+        [Stage(Reads = [typeof(R)])] public static class SEither { [Rule] static Facts<Either> Make(Table<R> all) => from r in all.Rows select new Either(r, Plain.EitherOf(r.A, r.B, r.E)); }
+        [Pipeline(Inputs = [typeof(R)], Stages = [typeof(SEither)], Outputs = [typeof(Either)])] public static partial class PEither;
         [Fact(Combine.Only)] public readonly partial record struct Pairs(Ref<R> Row, int V);
         [Stage(Reads = [typeof(R)])] public static class SPairs { [Rule] static Facts<Pairs> Make(Table<R> all) => from r in all.Rows select new Pairs(r, Plain.PairsOf(r.A, r.C, r.E)); }
         [Pipeline(Inputs = [typeof(R)], Stages = [typeof(SPairs)], Outputs = [typeof(Pairs)])] public static partial class PPairs;
@@ -82,8 +92,8 @@ public class FunctionTests
         [Pipeline(Inputs = [typeof(R)], Stages = [typeof(SRound)], Outputs = [typeof(Round)])] public static partial class PRound;
         [Pipeline(Inputs = [typeof(R)], Stages = [typeof(SWide)], Outputs = [typeof(Wide)])] public static partial class PWide;
 
-        [Pipeline(Inputs = [typeof(R)], Stages = [typeof(SEarly), typeof(SMerged), typeof(SShifted), typeof(SNested), typeof(SRound), typeof(SWide), typeof(SSkips), typeof(SPairs)],
-            Outputs = [typeof(Early), typeof(Merged), typeof(Shifted), typeof(Nested), typeof(Round), typeof(Wide), typeof(Skips), typeof(Pairs)])]
+        [Pipeline(Inputs = [typeof(R)], Stages = [typeof(SEarly), typeof(SMerged), typeof(SShifted), typeof(SNested), typeof(SRound), typeof(SWide), typeof(SSkips), typeof(SPairs), typeof(SEither)],
+            Outputs = [typeof(Early), typeof(Merged), typeof(Shifted), typeof(Nested), typeof(Round), typeof(Wide), typeof(Skips), typeof(Pairs), typeof(Either)])]
         public static partial class All;
 
         public static class Host
@@ -96,7 +106,7 @@ public class FunctionTests
                 var input = new All.Input();
                 input.R.AddRange(all);
                 var expected = string.Join(";", all.Select(r => (Plain.EarlyOf(r.A, r.B, r.K), Plain.MergedOf(r.A, r.B, r.E), Plain.Left(r.A), Plain.Right(r.B), Plain.Inner(r.D, r.C), Plain.Outer(r.A, r.C, r.D),
-                    Plain.RoundOf(r.A, r.B), Plain.WideOf(r.A, r.B), Plain.SkipsOf(r.A, r.E), Plain.PairsOf(r.A, r.C, r.E))));
+                    Plain.RoundOf(r.A, r.B), Plain.WideOf(r.A, r.B), Plain.SkipsOf(r.A, r.E), Plain.PairsOf(r.A, r.C, r.E), Plain.EitherOf(r.A, r.B, r.E))));
                 RunOptions? options = new() { Unsolved = isUnsolved };
                 while (true)
                 {
@@ -104,7 +114,7 @@ public class FunctionTests
                     if (result.Status != RunStatus.Done && result.Next is { } next) { options = next; continue; }
                     if (result.Status != RunStatus.Done) return (expected, $"{result.Status} {result.Problem}");
                     var o = result.Output!;
-                    return (expected, string.Join(";", Enumerable.Range(0, rows).Select(i => (o.Early[i].V, o.Merged[i].V, o.Shifted[i].V, o.Shifted[i].W, o.Nested[i].V, o.Nested[i].W, o.Round[i].V, o.Wide[i].V, o.Skips[i].V, o.Pairs[i].V))));
+                    return (expected, string.Join(";", Enumerable.Range(0, rows).Select(i => (o.Early[i].V, o.Merged[i].V, o.Shifted[i].V, o.Shifted[i].W, o.Nested[i].V, o.Nested[i].W, o.Round[i].V, o.Wide[i].V, o.Skips[i].V, o.Pairs[i].V, o.Either[i].V))));
                 }
             }
         }
@@ -126,7 +136,7 @@ public class FunctionTests
 
     /// <summary>Both forms of a program, because it is the solved one that runs.</summary>
     [Theory]
-    [InlineData("PEarly", true), InlineData("PMerged", true), InlineData("PShifted", true), InlineData("PNested", true), InlineData("PRound", true), InlineData("PSkips", false), InlineData("PPairs", true), InlineData("PWide", false)]
+    [InlineData("PEarly", true), InlineData("PMerged", true), InlineData("PShifted", true), InlineData("PNested", true), InlineData("PRound", true), InlineData("PSkips", false), InlineData("PEither", true), InlineData("PPairs", true), InlineData("PWide", false)]
     public void Processors_do_functions_for_several_rows_at_a_time(string pipeline, bool isExpected)
     {
         var parts = Text.Value.ReplaceLineEndings("\n").Split($"static partial class {pipeline}\n")[1].Split("static partial class ")[0].Split("static class SolvedParts");
