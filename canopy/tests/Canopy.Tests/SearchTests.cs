@@ -157,6 +157,36 @@ public class SearchTests
             }
     }
 
+    /// <summary>
+    /// On NVIDIA a search from many starts has no rounds. When a kernel must end soon, what its threads have left is listed again and goes on in the next one. That must not
+    /// look as if all were done, which takes a block that looks at the right moment, so it is tried many times.
+    /// </summary>
+    [Theory]
+    [InlineData("SeveralRun")]
+    [InlineData("RoomRun")]
+    public void Searches_go_on_when_kernels_must_end_soon(string pipeline)
+    {
+        var type = Program.Value.GetType(pipeline)!;
+        var input = Program.Value.GetType("Fill")!.GetMethod("Of")!.Invoke(null, [type.GetNestedType("Input")!, 60, SpreadTests.Links("ring,", 60, new Random(63), 3), 80, 1 << 30, 20])!;
+        var expected = Agreement.Run(type, input, Device.SingleCore);
+        foreach (var card in Devices.Parallel.OfType<Canopy.Cuda.CudaDevice>())
+        {
+            var usual = card.LongestKernel;
+            try
+            {
+                foreach (var longest in (ulong[])[200_000, 50_000, 10_000])
+                {
+                    card.LongestKernel = longest;
+                    for (var i = 0; i < 100; i++) Agreement.SameSolved(type, input, expected, card, $"{pipeline}, {card.Name}, {longest} ns, run {i}");
+                }
+            }
+            finally
+            {
+                card.LongestKernel = usual;
+            }
+        }
+    }
+
     [Theory]
     [InlineData("AskedRun")]
     [InlineData("OtherRun")]
