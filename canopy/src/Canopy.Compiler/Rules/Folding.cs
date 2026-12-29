@@ -89,7 +89,7 @@ public static class StateCounting
     Ref<Folding> Of, int Number, Ref<Node> Result, Landing Goes, bool IsEvery, bool IsCounted, bool HasFlags, bool IsFinal, int Pieces, Ref<Declared>? Input);
 
 /// <summary>That a result that every row has says with its first column which row it is. No kernel writes that, and mostly nobody reads it.</summary>
-[Fact(Combine.Any)] public readonly partial record struct SaysRow(Ref<FoldedResult> Result);
+[Fact(Combine.Any)] public readonly partial record struct LeavesOutRow(Ref<FoldedResult> Result);
 
 [Fact(Combine.Sum)] public readonly partial record struct CountedIn(Ref<Folding> Folding, long Number);
 
@@ -305,17 +305,17 @@ public static class FoldDividing
         where one.Goes != Landing.Bytes
         select new FoldedInto(
             one.Of, one.Number, one.Goes == Landing.Next, RowsInto(one), one.HasFlags, !one.IsEvery && one.HasFlags, Fold.Flags(one.Of.Solved.Number, one.Of.HasMaps, one.Number),
-            one.Goes == Landing.OwnPlace ? 1 : 0, one.SaysRow);
+            one.Goes == Landing.OwnPlace ? 1 : 0, one.LeavesOutRow);
 
     [Rule]
-    static Facts<SaysRow> Rows(Table<FoldedResult> results, Table<Inside> columns) =>
+    static Facts<LeavesOutRow> Rows(Table<FoldedResult> results, Table<Inside> columns) =>
         from one in results.Rows
         where one.Goes == Landing.Next && one.IsEvery && !one.Of.HasMaps && one.Result.Second is { } output && output.Declared is { } fact && fact.Columns.Count > 1
         join column in columns.Rows on new { Of = one.Result.Second, Place = 0 } equals new { Of = (Ref<Node>?)column.Of, column.Place }
         where one.Of.Solved.RowOfAll == column.Part
-        select new SaysRow(one);
+        select new LeavesOutRow(one);
 
-    [Rule] static Facts<FoldCommand> Numbered(Table<SaysRow> all) => from one in all select new FoldCommand(one.Result.Of, Fold.After + 2 * one.Result.Number, CommandKind.Scatter, one.Result);
+    [Rule] static Facts<FoldCommand> Numbered(Table<LeavesOutRow> all) => from one in all select new FoldCommand(one.Result.Of, Fold.After + 2 * one.Result.Number, CommandKind.Scatter, one.Result);
 
     [Rule] static Facts<CountedIn> CountsIn(Table<FoldedResult> results) => from one in results where one.IsCounted select new CountedIn(one.Of, 1);
 
@@ -492,7 +492,7 @@ public static class FoldDividing
         from output in one.Result.Second
         from fact in output.Declared
         join column in columns.Rows on fact equals column.Table
-        where (one.Goes == Landing.Next && !one.SaysRow) || column.Column > 0
+        where (one.Goes == Landing.Next && !one.LeavesOutRow) || column.Column > 0
         select new StoredOf(one, 2, Labels.PartOf(column.Column, column.Leaf), column.As);
 
     [Rule] static Facts<StoredOf> PieceColumns(Table<FoldedResult> results) => from one in results.Rows where one.Goes == Landing.Bytes from slot in one.Of.In.Slots.Part(1, 4).Rows select new StoredOf(one, 2, slot.Number, Stored.Narrow);

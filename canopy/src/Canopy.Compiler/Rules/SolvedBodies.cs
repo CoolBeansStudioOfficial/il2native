@@ -436,7 +436,7 @@ public static class ClassTelling
 /// <summary>What the kernels do for a row, step by step.</summary>
 [Stage(Reads = [
     typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(RowPart), typeof(AlongBody), typeof(FoldBody),
-    typeof(FoldCommand), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(SaysRow), typeof(CountedBefore), typeof(GoingAlong), typeof(ResultAlong), typeof(AlongStep), typeof(QuickIn), typeof(KeyVaries), 
+    typeof(FoldCommand), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(LeavesOutRow), typeof(CountedBefore), typeof(GoingAlong), typeof(ResultAlong), typeof(AlongStep), typeof(QuickIn), typeof(KeyVaries), 
     typeof(StatesOnward), typeof(OnwardBefore), typeof(TotalsBefore), typeof(TotalsOf), typeof(RowOfAll), typeof(IsTabled), typeof(IsReadAfter)])]
 public static class ResultTelling
 {
@@ -532,7 +532,7 @@ public static class ResultTelling
         select new ToldResult(
             one.Of.Of.In, one.Body, hasMaps ? 2 : 0, 2 * SolvedMarks.Steps + result.Number, result.Number, result.Result, result.Goes, result.IsCounted, result.HasFlags, false,
             Fold.Column(result.Of.Solved.Number, hasMaps, result.Number, 0), Fold.Flags(result.Of.Solved.Number, hasMaps, result.Number),
-            result.IsCounted ? 1 + (int)result.Of.Solved.TotalsOf + (int)result.CountedBefore : -1, 0, result.SaysRow);
+            result.IsCounted ? 1 + (int)result.Of.Solved.TotalsOf + (int)result.CountedBefore : -1, 0, result.LeavesOutRow);
 
     [Rule]
     static Facts<ToldResult> ToPlaces(Table<FoldBody> all) =>
@@ -570,10 +570,10 @@ public static class ResultTelling
 /// <param name="IsQuick">Whether it is stored in any case, and the next one over it if it does not count.</param>
 /// <param name="First">The columns that it goes to, and the one that says who has one.</param>
 /// <param name="Given">Which of the numbers that the part is given is its place, or -1 if that is the row.</param>
-/// <param name="SaysRow">Whether its first column only says which row it is, which no kernel writes.</param>
+/// <param name="LeavesOutRow">Whether its first column only says which row it is, which no kernel writes.</param>
 /// <param name="Together">How all rows become one that is kept at hand, as <see cref="Parallel.Produce"/> numbers it, or zero if they do not.</param>
 [Fact(Combine.Any)] public readonly partial record struct ToldResult(
-    Ref<Partition> In, Label Body, int Part, int When, int Number, Ref<Node> Result, Landing Goes, bool IsAsked, bool HasFlags, bool IsQuick, Label First, Label Flags, int Given, int Together, bool SaysRow);
+    Ref<Partition> In, Label Body, int Part, int When, int Number, Ref<Node> Result, Landing Goes, bool IsAsked, bool HasFlags, bool IsQuick, Label First, Label Flags, int Given, int Together, bool LeavesOutRow);
 
 /// <summary>Says how each result is given.</summary>
 [Stage(Reads = [
@@ -637,7 +637,7 @@ public static class GivingTelling
             one.In, one.Body, SolvedMarks.Of(one.Result, SolvedMarks.To), Reckoned.Leaf, 0, SolvedMarks.Nowhere(), SolvedMarks.Nowhere(), row, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
 
     /// <summary>Whether a column says which row it is. What runs the kernel knows that, and writes it only for commands that read it.</summary>
-    static bool IsRowItself(Ref<ToldResult> one, Ref<Inside> column) => one.SaysRow && column.Place == 0;
+    static bool IsRowItself(Ref<ToldResult> one, Ref<Inside> column) => one.LeavesOutRow && column.Place == 0;
 
     [Rule]
     static Facts<Reckoning> Values(Table<ToldResult> all, Table<Inside> columns) =>
