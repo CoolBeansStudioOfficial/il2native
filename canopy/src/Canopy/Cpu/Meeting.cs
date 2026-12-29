@@ -73,16 +73,51 @@ public sealed class Meeting(int sides)
     // Where the kernel knows which lists stay while one changes, it keeps them before the loop over the rows that change it, and then gives only
     // the list that changes and asks for the count.
 
-    /// <summary>Gives a list that stays.</summary>
+    /// <summary>
+    /// Gives a list that stays. If it is the one of the row before, what is marked stays too. Then the lists that change may also be some that were looked up already, as many ways of two
+    /// links lead to one vertex: so what they had in common with what is marked is remembered, and they are looked up once for each list that stays. That is what a sum over the
+    /// variable between them, made first, would save (Abo Khamis, Ngo and Rudra, "FAQ: Questions Asked Frequently", PODS 2016), and stores no pairs.
+    /// </summary>
     public void Keep(int side, int[] values, int start, int end)
     {
         Side(side, values, start, end);
-        leftOut = -1;
+        if (lists[side].Stays)
+        {
+            (hasStayed, remembers) = (true, true);
+            return;
+        }
+
+        // Where the last list did not stay, this one is not expected to.
+        (leftOut, remembers, hasStayed) = (-1, hasStayed, false);
+        turn++;
+    }
+
+    // The lists that were looked up while those that stay did, by where they begin: in which turn that was, and what was found.
+    struct Seen
+    {
+        public int Start, End, Turn, Found;
+    }
+
+    /// <summary>How many lists are remembered. On R-MAT graphs of 8,192 vertices 4,096 of them and 65,536 took as long.</summary>
+    const int SeenBits = 12;
+
+    Seen[] seen = [];
+    int turn;
+    bool hasStayed, remembers;
+
+    long LookedOnce(int[] values, int start, int end)
+    {
+        if (seen.Length == 0) seen = new Seen[1 << SeenBits];
+        ref var one = ref seen[(uint)start * 0x9E3779B1u >> 32 - SeenBits];
+        if (one.Start == start && one.End == end && one.Turn == turn) return one.Found;
+        var found = Looked(values, start, end);
+        one = new() { Start = start, End = end, Turn = turn, Found = (int)found };
+        return found;
     }
 
     /// <summary>The count of the lists that are kept and one more, which the number says.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public long Look(int side, int[] values, int start, int end) => leftOut == side && end - start <= most ? Looked(values, start, end) : LookAnew(side, values, start, end);
+    public long Look(int side, int[] values, int start, int end) => leftOut == side && end - start <= most ? remembers && end - start >= Vector256<int>.Count ? LookedOnce(values, start, end) : Looked(values, start, end) : LookAnew(side, values, start, end);
 
     long LookAnew(int side, int[] values, int start, int end)
     {
