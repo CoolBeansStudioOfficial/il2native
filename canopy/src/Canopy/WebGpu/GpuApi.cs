@@ -32,7 +32,7 @@ abstract class GpuApi : IDisposable
     /// <summary>Whether it can sort by a digit in one pass: subgroups and enough workgroup memory.</summary>
     public virtual bool SweepsDigits => false;
 
-    /// <summary>Whether a subgroup may have more than 32 threads, and has no more than 64.</summary>
+    /// <summary>Whether a subgroup may have more than 32 threads, and has at least 16 and no more than 64.</summary>
     public virtual bool HasWideSubgroups => false;
 
     /// <summary>Whether the adapter says that it shares the processor's memory. Browsers do not say.</summary>

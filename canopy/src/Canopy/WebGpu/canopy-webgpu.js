@@ -34,8 +34,8 @@ export async function open(id, preference) {
         if (timestamps) requiredFeatures.push('timestamp-query');
         const device = await adapter.requestDevice({ requiredLimits, requiredFeatures });
         const sweeps = subgroups && device.limits.maxComputeWorkgroupStorageSize >= 20 * 1024;
-        // Whether a subgroup may have more than 32 threads, and has no more than 64.
-        const wide = adapter.info.subgroupMaxSize > 32 && adapter.info.subgroupMaxSize <= 64;
+        // Whether a subgroup may have more than 32 threads, and has at least 16 and no more than 64.
+        const wide = adapter.info.subgroupMinSize >= 16 && adapter.info.subgroupMaxSize > 32 && adapter.info.subgroupMaxSize <= 64;
         const state = { device, subgroups, sweeps, wide, timestamps, objects: new Map(), checks: [], lost: '', error: '' };
         device.lost.then(info => state.lost ||= `The device was lost. ${info.message}`);
         device.onuncapturederror = event => fail(state, event.error);
