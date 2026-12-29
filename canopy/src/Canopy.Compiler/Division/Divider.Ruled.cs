@@ -511,7 +511,7 @@ sealed partial class Divider
                     w.Write(0, ((WriteBytes)tasks[^1].Node).Pieces);
                 }, [null], []),
                 KernelForm.Pieces => AddPieces(writes),
-                KernelForm.MorePieces => AddMorePieces(),
+                KernelForm.MorePieces => AddPieces([.. Enumerable.Range(1, 4).Select(part => named[new(Parameter.ApplyWrites, command.At.At - tasks[^1].Number, part)])]),
                 KernelForm.Stage => card.AddStage(Store, writes, rows),
                 KernelForm.Some => card.AddStage(StoreSome, writes, rows),
                 KernelForm.SomeInPlace => cpu.AddUpdate(StoreSome, writes),
@@ -548,20 +548,13 @@ sealed partial class Divider
                 var (of, number) = (tasks[^1].Of, tasks[^1].Number);
                 var pieces = divided!.Pieces[of];
                 var written = new Dictionary<Slot, IReadOnlyList<Leaf>>(ReferenceEqualityComparer.Instance);
-                var end = number == ByteWriting.MostKernels - 1 ? pieces.Count : Math.Min(pieces.Count, (number + 1) * ByteWriting.PiecesInKernel);
-                for (var i = number * ByteWriting.PiecesInKernel; i < end; i++)
+                var (from, to) = ByteWriting.PiecesOf(number, pieces.Count);
+                for (var i = from; i < to; i++)
                 {
                     var leaves = LeavesOf(w, pieces[i], written);
                     for (var j = 0; j < 4; j++) w.Store(into[j], leaves[j], pieces.Count, i);
                 }
             }, into, rows);
-
-            KernelReads AddMorePieces()
-            {
-                List<int> into = [.. Enumerable.Range(1, 4).Select(part => named[new(Parameter.ApplyWrites, command.At.At - tasks[^1].Number, part)])];
-                var (read, others) = AddPieces(into);
-                return new(read.With(into), others);
-            }
 
             KernelReads Folding()
             {

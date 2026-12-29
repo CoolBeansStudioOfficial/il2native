@@ -21,14 +21,21 @@ public static class ByteWriting
 
     /// <summary>
     /// How many pieces one kernel of a card stores. The time to translate a kernel grows faster than the kernel: of the text of all kernels of a program, 415 pieces a row, NVIDIA's driver took 36 s for one
-    /// kernel with all of them and 22 s for one with two thirds of the text (RTX 4070 SUPER, 2026-12-29). Several are also translated at the same time.
+    /// kernel with all of them and 22 s for one with two thirds of the text (RTX 4070 SUPER, 2026-12-29). Several are also translated at the same time. Rows with not so many pieces have one kernel for all,
+    /// because each kernel reads anew what it needs.
     /// </summary>
-    internal const int PiecesInKernel = 48;
+    internal const int PiecesInKernel = 16;
+
+    const int MostInOne = 48;
 
     /// <summary>The most kernels with pieces. The last of them has all that are left.</summary>
     internal const int MostKernels = 256;
 
-    static int KernelsFor(int pieces) => Math.Min((pieces + PiecesInKernel - 1) / PiecesInKernel, MostKernels);
+    static int KernelsFor(int pieces) => pieces <= MostInOne ? 1 : Math.Min((pieces + PiecesInKernel - 1) / PiecesInKernel, MostKernels);
+
+    /// <summary>The pieces that one of the kernels stores: from which on, and up to which.</summary>
+    internal static (int From, int To) PiecesOf(int kernel, int pieces) =>
+        (kernel * PiecesInKernel, kernel == KernelsFor(pieces) - 1 ? pieces : (kernel + 1) * PiecesInKernel);
 
     [Rule]
     static Facts<WritingBytes> Outputs(Table<DividedRule> rules) =>
@@ -62,23 +69,34 @@ public static class ByteWriting
         from slot in one.In.Slots.Part(1, KernelsFor(piece.Number) - 1).Rows
         select new MorePiecesOf(one, slot.Number);
 
-    static Label BodyOf(Ref<MorePiecesOf> more) => new(Parameter.ApplyKernel, more.Of.Place + more.Number, 0);
+    static Label BodyOf(Ref<MorePiecesOf> more) => new(Parameter.UpdateKernel, more.Of.Place + more.Number, 0);
 
     static Time TimeOf(Ref<MorePiecesOf> more) => new(more.Of.Step, more.Of.Place + more.Number, 0);
 
-    [Rule] static Facts<Command> MoreCommands(Table<MorePiecesOf> all) => from more in all.Rows select new Command(more.Of.In, TimeOf(more), CommandKind.Apply, more.Of.Rule);
+    [Rule] static Facts<Command> MoreCommands(Table<MorePiecesOf> all) => from more in all.Rows select new Command(more.Of.In, TimeOf(more), CommandKind.Update, more.Of.Rule);
 
     [Rule] static Facts<Doing> BindsMore(Table<MorePiecesOf> all) => from more in all.Rows select new Doing(more.Of.In, BodyOf(more), 0, Task.Bind, more.Of.Output, 0);
 
     [Rule] static Facts<Doing> GivesMore(Table<MorePiecesOf> all) => from more in all.Rows select new Doing(more.Of.In, BodyOf(more), 1, Task.GiveBytes, more.Of.Output, more.Number);
 
-    // What it stores in is among what it reads, so it comes after the kernel that makes that.
+    static Handed OfUpdate(Ref<MorePiecesOf> more, int number) => number switch
+    {
+        0 => Hand.Kernel(KernelForm.MorePieces, BodyOf(more)),
+        1 => Hand.Count(Labels.RowsOf(more.Of.Output)),
+        2 => Hand.ColumnsRead(),
+        _ => Hand.CountsRead(),
+    };
+
     [Rule]
-    static Facts<Argument> GivenMore(Table<MorePiecesOf> all, Table<PiecesIn> pieces) =>
+    static Facts<Argument> GivenMore(Table<MorePiecesOf> all) =>
+        from more in all.Rows from slot in more.Of.In.Slots.Part(0, 4).Rows select new Argument(more.Of.In, TimeOf(more), Parameter.UpdateKernel + slot.Number, 0, 0, 0, OfUpdate(more, slot.Number), null);
+
+    // It changes the columns that the first one made. So it comes after that one, and before whoever puts the pieces together.
+    [Rule]
+    static Facts<Argument> ChangedByMore(Table<MorePiecesOf> all) =>
         from more in all.Rows
-        join piece in pieces.Rows on more.Of.Output equals piece.Output
-        from slot in more.Of.In.Slots.Part(0, 5).Rows
-        select new Argument(more.Of.In, TimeOf(more), Parameter.ApplyKernel + slot.Number, 0, 0, 0, slot.Number == 0 ? Hand.Kernel(KernelForm.MorePieces, BodyOf(more)) : OfApply(more.Of, piece.Number, slot.Number), null);
+        from slot in more.Of.In.Slots.Part(1, 4).Rows
+        select new Argument(more.Of.In, TimeOf(more), Parameter.UpdateChanges, 0, 0, slot.Number, Hand.Column(new Label(Parameter.ApplyWrites, more.Of.Place, slot.Number)), null);
 
     static Handed OfAlong(Ref<WritingBytes> one, int number) => number switch
     {
