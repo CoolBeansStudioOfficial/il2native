@@ -1160,31 +1160,36 @@ partial class CpuRun
     {
         var rows = counts[along.Rows];
 
+        // The results are gone through once for all that is asked of them, because a pass over few rows takes hardly longer than that.
+        var (isCarried, isFolded, isWritten, isListed) = (along.Measure >= 0 || along.Class >= 0 || along.Totals != 0 || along.States is not [[]], false, false, false);
+        foreach (var result in along.Results) (isFolded, isWritten, isListed) = (isFolded | result.Folds != 0, isWritten | result.Bytes >= 0, isListed | (result.Every < 0 && result.Bytes < 0));
+
         // Where rows are only added up, each part leaves a row for each of its keys, so there are only two parts for each core, which still even out what
         // they take: one for each took 39 ms and not 23 where keys repeat in the second half of the rows only.
-        var sharing = along.Class < 0 && along.Measure < 0 && along.Results.Any(r => r.Folds != 0) ? workers with { Grain = Math.Max(workers.Grain, rows / (2 * workers.Count) + 1) } : workers;
+        var sharing = along.Class < 0 && along.Measure < 0 && isFolded ? workers with { Grain = Math.Max(workers.Grain, rows / (2 * workers.Count) + 1) } : workers;
         var parts = sharing.PartsOf(rows);
         if (along.Class < 0 && along.Measure >= 0 && parts > 1 && !PaysToDivide(along, rows, parts)) parts = 1;
         var dividing = sharing.In(parts > 1);
         var starts = new long[parts][];
         starts[0] = new long[along.States[0].Length + along.Totals];
         var kernel = program.Cpu[along.Kernel];
-        foreach (var result in along.Results.Where(r => r.Every >= 0))
+        foreach (var result in along.Results)
         {
+            if (result.Every < 0) continue;
             counts[result.Rows] = counts[result.Every];
             if (result.IsNumbered) MakeNumbers(result.Columns[0], counts[result.Every]);
             foreach (var column in result.Columns.AsSpan(result.IsNumbered ? 1 : 0)) New(column, counts[result.Every]);
         }
 
         // Where nothing is carried and every row has every result, there is nothing to put together.
-        if (along.Measure < 0 && along.Class < 0 && along.Totals == 0 && along.States is [[]] && along.Results.All(r => r.Every >= 0 && r.Bytes < 0))
+        if (!isCarried && !isWritten && !isListed)
         {
             var told = new CpuRows("") { IsShared = parts > 1 };
             dividing.For(rows, (_, from, to) => Run(kernel, from, to, told));
             return;
         }
 
-        if (parts > 1 && rows >= 4L * workers.Bounds.TurnRows && along.Measure < 0 && along.Class < 0 && along.Totals == 0 && along.States is [[]] && along.Results.All(r => r.Bytes < 0 && r.Folds == 0))
+        if (parts > 1 && rows >= 4L * workers.Bounds.TurnRows && !isCarried && !isWritten && !isFolded)
         {
             MakeInTurn(along, kernel, rows);
             return;
@@ -1197,13 +1202,12 @@ partial class CpuRun
         var made = new CpuRows[halves * parts];
         var known = new int[parts];
         for (var part = 0; part < parts; part++) known[part] = Workers.FirstOf(part + 1, parts, rows);
-        var writes = along.Results.Any(r => r.Bytes >= 0);
         CpuRows Some(long[] carried, bool isEmpty = false) => new("")
         {
             Carried = carried,
             IsShared = parts > 1,
             Results = [.. along.Results.Select((r, i) => r.Bytes < 0 && r.Every < 0 ? Room(r, i, isEmpty) : null!)],
-            Written = writes ? [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())] : [],
+            Written = isWritten ? [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())] : [],
         };
         // Rows that are only added up keep a few of each key in a small table, as those of Produce do.
         var seen = new SeenTogether?[along.Results.Length];
