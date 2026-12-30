@@ -718,15 +718,13 @@ partial class CpuRun
     /// <returns>What is left for them.</returns>
     List<long>[] ImproveInOrder(Push push, int[][] words, bool isLargest, IReadOnlyList<CpuSpread> first)
     {
-        List<long>[] found = [.. words.Select(_ => new List<long>())];
         var waiting = new MonotoneQueue(isLargest, words, workers.Count == 1 ? int.MaxValue : ManyInOrder);
         foreach (var part in first)
             for (var f = 0; f < words.Length; f++)
                 foreach (var entry in part.Found[f]) waiting.Add(f, entry);
         program.Cpu[push.Kernel](columns, 0, 0, new("") { Spread = new() { Left = int.MaxValue, Queue = waiting } });
         counts[push.Rounds] += waiting.Turns;
-        foreach (var (fact, entry) in waiting.Rest) found[fact].Add(entry);
-        return found;
+        return waiting.Rest(words.Length);
     }
 
     void Execute(Unpack unpack)
