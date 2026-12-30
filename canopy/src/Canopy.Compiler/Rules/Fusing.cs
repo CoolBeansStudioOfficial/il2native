@@ -165,9 +165,9 @@ public static class Fusing
         where step.Step.Over >= 0
         select new PassWith(step.Step, with.Step);
 
-    [Rule] static Facts<HasCompany> Following(Table<PassWith> all) => from one in all where one.First != one.Step select new HasCompany(one.Step);
+    [Rule] static Facts<HasCompany> Accompanying(Table<PassWith> all) => from one in all where one.First != one.Step select new HasCompany(one.Step);
 
-    [Rule] static Facts<HasCompany> Leading(Table<PassWith> all) => from one in all where one.First != one.Step select new HasCompany(one.First);
+    [Rule] static Facts<HasCompany> Accompanied(Table<PassWith> all) => from one in all where one.First != one.Step select new HasCompany(one.First);
 
     [Rule] static Facts<StaysAsItWas> Staying(Table<Unchanged> all) => from one in all.Rows where !one.IsOfEvery && !one.Step.HasCompany select new StaysAsItWas(one.Step);
 
