@@ -12,6 +12,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>How often the loops of a row function go round, one after another.</summary>
 [Fact(Combine.Sum)] public readonly partial record struct RoundsIn(Ref<Owner> Function, long Count);
 
+/// <summary>That a statement is in a loop, itself or in a choice there.</summary>
+[Fact(Combine.Any)] public readonly partial record struct GoesRoundIn(Ref<Node> Statement);
+
 /// <summary>That a variable counts the rounds of a loop, so that it is a constant in each.</summary>
 [Fact(Combine.Any)] public readonly partial record struct CountsRounds(Ref<Node> Variable);
 
@@ -24,7 +27,7 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That kernels for a target compute a row function in place.</summary>
 [Fact(Combine.Any)] public readonly partial record struct ComputedInPlace(Ref<Owner> Function, Target On);
 
-[Stage(Reads = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ForTarget)], Rules = [typeof(FindingCalled)])]
+[Stage(Reads = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ForTarget)], Rules = [typeof(FindingLoops), typeof(FindingCalled)])]
 public static class Dissolving
 {
     /// <summary>
@@ -71,8 +74,8 @@ public static class Dissolving
     [Rule] static Facts<StaysCalled> BySize(Table<Owner> owners) => from one in owners.Rows where one.Kind == OwnerKind.Function && IsTooMuch(one.Nodes.Count, one.WaysOn, one.RoundsIn) select new StaysCalled(one);
 
     [Rule]
-    static Facts<StaysCalled> ByLoopsInLoops(Table<Inside> parts) =>
-        from part in parts.Rows where part.Of.Kind == NodeKind.Loop && part.Part.Kind == NodeKind.Loop && part.Of.Owner.Kind == OwnerKind.Function select new StaysCalled(part.Of.Owner);
+    static Facts<StaysCalled> ByLoopsInLoops(Table<GoesRoundIn> all) =>
+        from one in all where one.Statement.Kind == NodeKind.Loop && one.Statement.Owner.Kind == OwnerKind.Function select new StaysCalled(one.Statement.Owner);
 
     [Rule]
     static Facts<ComputedInPlace> OnProcessors(Table<Owner> owners, Table<ForTarget> targets) =>
@@ -80,6 +83,16 @@ public static class Dissolving
         where one.Kind == OwnerKind.Function && !one.StaysCalled
         join target in targets.Rows on Target.Cpu equals target.Of
         select new ComputedInPlace(one, target.Of);
+}
+
+[Repeat(BoundedBy = "how deep statements are inside each other")]
+static class FindingLoops
+{
+    [Rule] static Facts<GoesRoundIn> Directly(Table<Inside> parts) => from part in parts.Rows where part.Of.Kind == NodeKind.Loop && part.Part.Kind is NodeKind.If or NodeKind.Loop select new GoesRoundIn(part.Part);
+
+    [Rule]
+    static Facts<GoesRoundIn> InChoices(Table<GoesRoundIn> all, Table<Inside> parts) =>
+        from one in all where one.Statement.Kind == NodeKind.If join part in parts.Rows on one.Statement equals part.Of where part.Part.Kind is NodeKind.If or NodeKind.Loop select new GoesRoundIn(part.Part);
 }
 
 [Repeat(BoundedBy = "how deep functions call each other")]
