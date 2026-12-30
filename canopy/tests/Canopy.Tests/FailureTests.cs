@@ -272,6 +272,7 @@ public class FailureTests
 
     /// <summary>What the run before has left behind is not taken for the answer of one that the card never did, and the run after that is right again.</summary>
     [Fact]
+    [Trait("Needs", "Cards")]
     public void A_card_that_says_it_has_done_what_it_has_not()
     {
         var program = Build.Load("""
