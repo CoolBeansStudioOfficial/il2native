@@ -1,8 +1,10 @@
+using System.Text;
 using Canopy.Compiler.Cpu;
 using Canopy.Compiler.Cuda;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.WebGpu;
 using CommandKind = Canopy.Compiler.Rules.CommandKind;
+using PieceFilling = Canopy.Compiler.Rules.PieceFilling;
 
 namespace Canopy.Compiler.Division;
 
@@ -288,8 +290,58 @@ sealed partial class Divider
         rules.Add((step.Name, part.Rows, RowNumber, One));
     }
 
-    /// <summary>A place for one piece of what a row writes: a piece, or one of two by a condition. Null for nothing.</summary>
-    internal sealed record Slot(Piece? Piece, Expr? Condition = null, Slot? IfTrue = null, Slot? IfFalse = null);
+    /// <summary>A place for one piece of what a row writes: a piece, several short ones, or one of two by a condition. Null for nothing.</summary>
+    internal sealed record Slot(Piece? Piece, Expr? Condition = null, Slot? IfTrue = null, Slot? IfFalse = null, IReadOnlyList<Slot>? Parts = null);
+
+    /// <summary>How many bytes a piece writes at most, or one more than fit in the words of a place if that is not known or too many.</summary>
+    internal static int BytesOf(Piece piece) => piece switch
+    {
+        FixedPiece number => number.Size,
+        LebPiece => 10,
+        TextPiece text when Encoding.UTF8.GetByteCount(text.Text) is > 0 and <= PieceFilling.MostBytes and var count => count,
+        _ => PieceFilling.MostBytes + 1,
+    };
+
+    /// <summary>How many bytes a piece writes, or null if that depends on its value.</summary>
+    static int? LengthOf(Piece piece) => piece is LebPiece ? null : BytesOf(piece);
+
+    /// <summary>
+    /// One piece after another as one. The words of each have zeros after its bytes, and together they are at most eleven. Two words are shifted at a time, so that no byte is asked where it goes.
+    /// </summary>
+    /// <param name="length">How long the first one is, if that is known here.</param>
+    static IReadOnlyList<Leaf> Joined(KernelWriter w, IReadOnlyList<Leaf> first, int? length, IReadOnlyList<Leaf> second)
+    {
+        var (own, next) = (Two(first[1], first[2]), Two(second[1], second[2]));
+        Leaf low, high;
+        if (length is { } known)
+        {
+            low = known == 0 ? next : known < 8 ? Or(own, Shifted(BinaryKind.ShiftLeft, next, w.Int(8 * known))) : own;
+            high = known == 0 ? second[3]
+                : known < 8 ? Or(first[3], w.As(Primitive.U32, Shifted(BinaryKind.ShiftRightUnsigned, next, w.Int(64 - 8 * known))), known < 4 ? Shifted(BinaryKind.ShiftLeft, second[3], w.Int(8 * known)) : null)
+                : known < 12 ? Or(first[3], w.As(Primitive.U32, Shifted(BinaryKind.ShiftLeft, next, w.Int(8 * known - 64)))) : first[3];
+        }
+        else
+        {
+            var bits = w.Op(BinaryKind.Multiply, first[0], w.Int(8));
+            var (isNone, isShort, isLittle) = (w.Op(BinaryKind.Equal, first[0], w.Int(0)), w.Op(BinaryKind.Less, first[0], w.Int(8)), w.Op(BinaryKind.Less, first[0], w.Int(4)));
+            var (none, nothing) = (w.As(Primitive.U64, w.Int(0)), w.As(Primitive.U32, w.Int(0)));
+
+            // A shift by as many bits as a number has, or more, means something else on each device, so none is asked for.
+            Leaf Safe(Leaf holds, Leaf by) => w.If(holds, by, w.Int(0));
+            low = Or(own, w.If(isShort, Shifted(BinaryKind.ShiftLeft, next, Safe(isShort, bits)), none));
+            var over = w.As(Primitive.U32, Shifted(BinaryKind.ShiftRightUnsigned, next, w.If(isNone, w.Int(0), Safe(isShort, w.Op(BinaryKind.Subtract, w.Int(64), bits)))));
+            var after = w.As(Primitive.U32, Shifted(BinaryKind.ShiftLeft, next, w.If(isShort, w.Int(0), w.Op(BinaryKind.Subtract, bits, w.Int(64)))));
+            high = Or(first[3], w.If(isNone, nothing, w.If(isShort, over, after)), w.If(isLittle, Shifted(BinaryKind.ShiftLeft, second[3], Safe(isLittle, bits)), nothing));
+        }
+
+        return [w.Op(BinaryKind.Add, first[0], second[0]), w.As(Primitive.U32, low), w.As(Primitive.U32, Shifted(BinaryKind.ShiftRightUnsigned, low, w.Int(32))), high];
+
+        Leaf Two(Leaf one, Leaf other) => Or(w.As(Primitive.U64, one), Shifted(BinaryKind.ShiftLeft, w.As(Primitive.U64, other), w.Int(32)));
+
+        Leaf Shifted(BinaryKind how, Leaf number, Leaf by) => w.Op(how, number, by);
+
+        Leaf Or(Leaf a, Leaf b, Leaf? c = null) => c is { } third ? w.Op(BinaryKind.Or, w.Op(BinaryKind.Or, a, b), third) : w.Op(BinaryKind.Or, a, b);
+    }
 
     /// <summary>A piece's length and its three words. One that is not written has no length, and its words do not matter.</summary>
     /// <param name="written">What was found for each place before: the same place can be in many lists, and is walked once.</param>
@@ -301,13 +353,35 @@ sealed partial class Divider
 
     IReadOnlyList<Leaf> Leaves(KernelWriter w, Slot? slot, Dictionary<Slot, IReadOnlyList<Leaf>> written)
     {
-        if (slot?.Piece is TextPiece text) return [w.Int(System.Text.Encoding.UTF8.GetByteCount(text.Text)), PlaceOf(w, text.Text), w.Int(0), w.Int(-1)];
+        if (slot?.Parts is { } parts)
+        {
+            var (all, length) = (PartOf(parts[0].Piece!), LengthOf(parts[0].Piece!));
+            foreach (var part in parts.Skip(1))
+            {
+                all = Joined(w, all, length, PartOf(part.Piece!));
+                length += LengthOf(part.Piece!);
+            }
+
+            return all;
+        }
+
+        // A text that stands alone is copied from where all texts are, as one of very many by a condition is one number then and not three.
+        if (slot?.Piece is TextPiece text) return [w.Int(Encoding.UTF8.GetByteCount(text.Text)), PlaceOf(w, text.Text), w.Int(0), w.Int(-1)];
         if (slot?.Condition is not { } condition) return slot?.Piece is { } piece ? w.Piece(piece) : [w.Int(0), w.Int(0), w.Int(0), w.Int(0)];
         var holds = w.Evaluate(condition).Only;
         var (first, second) = (LeavesOf(w, slot.IfTrue, written), LeavesOf(w, slot.IfFalse, written));
         return [.. first.Zip(second, (a, b) => (a, b)).Select((both, i) =>
             i > 0 && slot.IfFalse is null ? both.a : i > 0 && slot.IfTrue is null ? both.b : both.a == both.b ? both.a
             : i == 0 ? w.If(holds, both.a, both.b) : w.If(holds, w.As(Primitive.U32, both.a), w.As(Primitive.U32, both.b)))];
+
+        // A text beside others is a constant.
+        IReadOnlyList<Leaf> PartOf(Piece piece)
+        {
+            if (piece is not TextPiece short_) return w.Piece(piece);
+            var bytes = new byte[12];
+            Encoding.UTF8.GetBytes(short_.Text, bytes);
+            return [w.Int(BytesOf(piece)), .. Enumerable.Range(0, 3).Select(i => w.As(Primitive.U32, w.Int(BitConverter.ToInt32(bytes, 4 * i))))];
+        }
     }
 
     /// <summary>The facts a rule produces, before they are combined.</summary>

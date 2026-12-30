@@ -388,7 +388,8 @@ sealed class KernelWriter
                 var value = Evaluate(number.Value).Only;
                 return
                 [
-                    Int(number.Size), As(Primitive.U32, value),
+                    // A number with a sign has ones above its bytes.
+                    Int(number.Size), number.Size < 4 ? Op(BinaryKind.And, As(Primitive.U32, value), As(Primitive.U32, Int((1 << 8 * number.Size) - 1))) : As(Primitive.U32, value),
                     number.Size > 4 ? As(Primitive.U32, Op(BinaryKind.ShiftRightUnsigned, As(Primitive.U64, value), Int(32))) : Int(0), Int(0),
                 ];
         }

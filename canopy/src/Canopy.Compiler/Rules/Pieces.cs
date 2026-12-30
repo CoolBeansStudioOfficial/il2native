@@ -17,10 +17,16 @@ namespace Canopy.Compiler.Rules;
 /// <param name="IsChoice">Whether it is such a choice itself.</param>
 /// <param name="Calls">The list of the description that it calls, if it is a call.</param>
 /// <param name="Input">The bytes that it is copied from, if it is.</param>
-[Table] public readonly partial record struct PieceRow(Ref<PieceList> In, int Number, int Choice, int Branch, int Place, bool IsChoice, Ref<PieceList>? Calls, Ref<Declared>? Input);
+/// <param name="Bytes">How many it writes at most, or more than <see cref="PieceFilling.MostBytes"/> if it is none that can be joined with others.</param>
+[Table] public readonly partial record struct PieceRow(Ref<PieceList> In, int Number, int Choice, int Branch, int Place, bool IsChoice, Ref<PieceList>? Calls, Ref<Declared>? Input, int Bytes);
 
 /// <summary>An output that writes bytes.</summary>
 [Table] public readonly partial record struct WritesBytes(Ref<Node> Output);
+
+/// <summary>
+/// How many bytes its place has with it and those before it. Each place takes four words of memory however little is written there, so short pieces next to each other are joined.
+/// </summary>
+[Fact(Combine.Max)] public readonly partial record struct PieceFill(Ref<PieceRow> Of, int Bytes);
 
 /// <summary>How many places a piece takes: one, the most that a list of its choice needs, or all that the list it calls needs.</summary>
 [Fact(Combine.Max)] public readonly partial record struct PieceWidth(Ref<PieceRow> Of, int Width);
@@ -44,6 +50,24 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Input">The bytes that some of them are copied from, if any are.</param>
 [Fact(Combine.Any)] public readonly partial record struct PiecesIn(Ref<Node> Output, int Number, Ref<Declared>? Input);
 
+[Repeat(BoundedBy = "how many pieces a list has")]
+static class PieceFilling
+{
+    /// <summary>The bytes that the three words of a place hold, but for one: a last word full of ones says that they are among the input's.</summary>
+    public const int MostBytes = 11;
+
+    [Rule] static Facts<PieceFill> First(Table<PieceRow> all) => from one in all.Rows where one.Place == 0 select new PieceFill(one, one.Bytes);
+
+    [Rule]
+    static Facts<PieceFill> Next(Table<PieceFill> all, Table<PieceRow> pieces) =>
+        from before in all.Rows
+        join next in pieces.Rows on new { before.Of.In, before.Of.Choice, before.Of.Branch, Place = before.Of.Place + 1 } equals new { next.In, next.Choice, next.Branch, next.Place }
+        select new PieceFill(next, before.Bytes + next.Bytes <= MostBytes ? before.Bytes + next.Bytes : next.Bytes);
+
+    /// <summary>Whether it goes to the place of the piece before it.</summary>
+    internal static bool IsJoined(Ref<PieceRow> piece) => (piece.PieceFill ?? 0) > piece.Bytes;
+}
+
 // A call takes what the list that it names needs, which is found with the rest: a caller's places grow as those of what it calls do, and
 // all has stopped growing when the repeat has ended. No description calls itself, so it does end.
 [Repeat(BoundedBy = "how deep pieces are nested, how deep calls go and how many a list has")]
@@ -66,7 +90,7 @@ static class Widening
         from before in all.Rows
         join width in widths.Rows on before.Of equals width.Of
         join next in pieces.Rows on new { before.Of.In, before.Of.Choice, before.Of.Branch, Place = before.Of.Place + 1 } equals new { next.In, next.Choice, next.Branch, next.Place }
-        select new PieceAt(next, Arithmetic.AddSaturating(before.At, width.Width));
+        select new PieceAt(next, PieceFilling.IsJoined(next) ? before.At : Arithmetic.AddSaturating(before.At, width.Width));
 
     [Rule]
     static Facts<PieceWidth> Holding(Table<PieceAt> all, Table<PieceWidth> widths, Table<PieceRow> pieces) =>
@@ -92,7 +116,10 @@ static class ReadingLists
         select new ListReads(one.In, read.Input);
 }
 
-[Stage(Reads = [typeof(PieceRow), typeof(PieceList), typeof(Node), typeof(Declared)], Rules = [typeof(Widening), typeof(ReadingLists)])]
+[Stage(Reads = [typeof(PieceRow), typeof(PieceList), typeof(Node), typeof(Declared)], Rules = [typeof(PieceFilling)])]
+public static class Fills;
+
+[Stage(Reads = [typeof(PieceRow), typeof(PieceList), typeof(Node), typeof(Declared), typeof(PieceFill)], Rules = [typeof(Widening), typeof(ReadingLists)])]
 public static class Widths;
 
 [Stage(Reads = [typeof(PieceList), typeof(WritesBytes), typeof(Node), typeof(Declared), typeof(ListEnd), typeof(ListReads)])]

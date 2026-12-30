@@ -47,7 +47,9 @@ sealed class PieceSlots(
                     for (var i = 0; i < width(list, number); i++) places[first + i] = new(null, condition, holds[i], otherwise[i]);
                     break;
                 default:
-                    places[first] = new(Nodes.Replace(piece, with));
+                    // Short pieces next to each other share a place, in the order of the list.
+                    var slot = new Divider.Slot(Nodes.Replace(piece, with));
+                    places[first] = places[first] is { } before ? new(null, Parts: [.. before.Parts ?? [before], slot]) : slot;
                     break;
             }
         }

@@ -20,6 +20,13 @@ public class WritingTests
 
             // A second output over the same rows.
             [Rule] static Bytes Few(Table<Item> items) => (from item in items.Rows orderby item select item).WriteBytes(item => Write.Byte((byte)item.Kind) + Write.Unsigned((ulong)item.Number));
+
+            // Short pieces next to each other, which cards join, with every length that the first ones can have, full of ones, and parted by some that cannot be joined.
+            [Rule]
+            static Bytes Near(Table<Item> items) => (from item in items.Rows orderby item select item).WriteBytes(item =>
+                Write.Unsigned((ulong)item.Number) + Write.Byte((byte)item.Kind) + Write.UInt16((ushort)item.Number) + Write.UInt32((uint)(item.Number >> 7)) + Write.Text("; ") + Write.UInt16(65535)
+                + Write.Signed(item.Number) + Write.Text("x") + Write.UInt64(ulong.MaxValue) + Write.Byte(255) + Write.UInt16(65535) + Write.Text("(") + Write.Bytes(item.Name) + Write.Text(")") + Write.Text("\u00e9\u20ac")
+                + (item.IsLong ? Write.Byte(1) + Write.Unsigned((ulong)item.Kind & 1023) + Write.Text("yes") : Write.Text("no") + Write.Byte(2)) + Write.UInt32((uint)item.Kind) + Write.UInt32(uint.MaxValue) + Write.Byte(3));
         }
 
         public static class Pieces
@@ -39,7 +46,7 @@ public class WritingTests
 
         public static class Host
         {
-            public static (byte[], byte[], string) Of(int rows, Device device, bool isUnsolved)
+            public static (byte[], byte[], byte[], string) Of(int rows, Device device, bool isUnsolved)
             {
                 var random = new System.Random(rows);
                 var input = new P.Input();
@@ -49,8 +56,8 @@ public class WritingTests
                 while (true)
                 {
                     var result = P.Run(input, device, options);
-                    if (result.Status == RunStatus.Done) return (result.Output!.Out.ToArray(), result.Output.Few.ToArray(), "");
-                    if (result.Next is not { } next) return ([], [], $"{result.Status} {result.Problem}");
+                    if (result.Status == RunStatus.Done) return (result.Output!.Out.ToArray(), result.Output.Few.ToArray(), result.Output.Near.ToArray(), "");
+                    if (result.Next is not { } next) return ([], [], [], $"{result.Status} {result.Problem}");
                     options = next;
                 }
             }
@@ -64,14 +71,14 @@ public class WritingTests
     public void Rows_with_very_many_pieces_are_written_the_same_everywhere(int rows)
     {
         var of = Program.Value.GetType("Host")!.GetMethod("Of")!;
-        var expected = ((byte[], byte[], string))of.Invoke(null, [rows, Device.Scalar, false])!;
-        Assert.Equal("", expected.Item3);
+        var expected = ((byte[], byte[], byte[], string))of.Invoke(null, [rows, Device.Scalar, false])!;
+        Assert.Equal("", expected.Item4);
         foreach (var isUnsolved in (bool[])[false, true])
             foreach (var device in Devices.For(rows))
             {
-                var given = ((byte[], byte[], string))of.Invoke(null, [rows, device, isUnsolved])!;
-                Assert.True(given.Item3 == "" && expected.Item1.AsSpan().SequenceEqual(given.Item1) && expected.Item2.AsSpan().SequenceEqual(given.Item2),
-                    $"{device.Name}, unsolved {isUnsolved}: {given.Item3} {given.Item1.Length} and {given.Item2.Length} bytes for {expected.Item1.Length} and {expected.Item2.Length}, the first differs at {expected.Item1.AsSpan().CommonPrefixLength(given.Item1)}");
+                var given = ((byte[], byte[], byte[], string))of.Invoke(null, [rows, device, isUnsolved])!;
+                Assert.True(given.Item4 == "" && expected.Item3.AsSpan().SequenceEqual(given.Item3) && expected.Item1.AsSpan().SequenceEqual(given.Item1) && expected.Item2.AsSpan().SequenceEqual(given.Item2),
+                    $"{device.Name}, unsolved {isUnsolved}: {given.Item4} {given.Item1.Length} and {given.Item2.Length} bytes for {expected.Item1.Length} and {expected.Item2.Length}, the first differs at {expected.Item1.AsSpan().CommonPrefixLength(given.Item1)}");
             }
     }
 
