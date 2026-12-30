@@ -58,8 +58,8 @@ public sealed class CpuRows
     /// <summary>Whether other cores change the same places.</summary>
     public bool IsShared { get; internal init; }
 
-    /// <summary>For the general form: the rows of each result, and the bytes of each that writes some.</summary>
-    public CpuRows[] Results { get; internal init; } = [];
+    /// <summary>For the general form: the rows of each result, and the bytes of each that writes some. Where nothing else is said, these rows are the only result.</summary>
+    public CpuRows[] Results { get => field ??= [this]; internal init; }
 
     public CpuBytes[] Written { get; internal init; } = [];
 

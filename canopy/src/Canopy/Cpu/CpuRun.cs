@@ -752,30 +752,37 @@ partial class CpuRun
             return;
         }
 
+        MakeRows(produce.Kernel, rows, produce.Reads, produce.Made, produce.Writes, produce.Folds, produce.IsSet);
+    }
+
+    /// <summary>Runs a kernel that carries nothing from row to row and makes one list of rows, whichever command it belongs to.</summary>
+    /// <param name="rowsMade">The count of what it makes.</param>
+    void MakeRows(int number, int rows, int[] reads, int rowsMade, int[] writes, int folds, bool isSet)
+    {
         // A row that meets long lists is much to do, so fewer rows are worth another core.
-        var longest = produce.Reads.Max(read => (int?)lengths.GetValueOrDefault(read)) ?? 1;
+        var longest = reads.Max(read => (int?)lengths.GetValueOrDefault(read)) ?? 1;
         var shares = workers with { Grain = Math.Max(1, workers.Grain / Math.Max(1, longest)) };
         var parts = new CpuRows[shares.PartsOf(rows)];
-        var (kernel, kinds) = (program.Cpu[produce.Kernel], Kinds(produce.Writes));
-        if (parts.Length > 1 && rows >= 4L * workers.Bounds.TurnRows && produce.Folds == 0 && !produce.IsSet)
+        var (kernel, kinds) = (program.Cpu[number], Kinds(writes));
+        if (parts.Length > 1 && rows >= 4L * workers.Bounds.TurnRows && folds == 0 && !isSet)
         {
             var size = Math.Max(1, workers.Bounds.TurnRows / Math.Max(1, longest));
             MakeInTurn(kernel, rows, size, [kinds], [0], most: rows, (from, to, mine) => Run(kernel, from, to, mine[0]), (_, count, made) =>
             {
-                counts[produce.Made] = count;
-                folded[produce.Made] = 0;
-                for (var c = 0; c < made.Length; c++) columns[produce.Writes[c]] = made[c];
+                counts[rowsMade] = count;
+                folded[rowsMade] = 0;
+                for (var c = 0; c < made.Length; c++) columns[writes[c]] = made[c];
             });
             return;
         }
 
         var room = arrays.RoomFor(kernel, 0, rows) / parts.Length;
-        var seen = produce.Folds != 0 && workers.Count > 1 && parts.Length > 1 ? new SeenTogether(rows, workers) : null;
+        var seen = folds != 0 && workers.Count > 1 && parts.Length > 1 ? new SeenTogether(rows, workers) : null;
         // Rows that are put together say nothing by their order.
-        var order = columns.Order = produce.Folds != 0 ? OrderFor(kernel, kinds, rows) : null;
+        var order = columns.Order = folds != 0 ? OrderFor(kernel, kinds, rows) : null;
         shares.For(rows, (part, from, to) =>
         {
-            var made = parts[part] = new(kinds, arrays, produce.Folds != 0 ? CpuRows.FoldingRoom : room) { IsShared = parts.Length > 1, IsSet = produce.IsSet, Folds = produce.Folds, Expected = produce.Folds != 0 ? room : 0, All = (to - from), LookTwice = workers.Bounds.LookTwiceRows, Seen = seen };
+            var made = parts[part] = new(kinds, arrays, folds != 0 ? CpuRows.FoldingRoom : room) { IsShared = parts.Length > 1, IsSet = isSet, Folds = folds, Expected = folds != 0 ? room : 0, All = (to - from), LookTwice = workers.Bounds.LookTwiceRows, Seen = seen };
             Run(kernel, from, to, made);
             if (made.Folds != 0) made.FoldRest();
         });
@@ -784,11 +791,11 @@ partial class CpuRun
         var total = 0L;
         foreach (var part in parts) total += part.Count;
         arrays.Learn(kernel, 0, rows, total);
-        if (produce.Folds != 0) parts = CpuRows.Together(parts, workers);
+        if (folds != 0) parts = CpuRows.Together(parts, workers);
         var together = 0L;
         foreach (var part in parts) together += part.Folded;
-        folded[produce.Made] = together;
-        Collect(parts, produce.Made, produce.Writes);
+        folded[rowsMade] = together;
+        Collect(parts, rowsMade, writes);
     }
 
     /// <summary>
@@ -1156,7 +1163,12 @@ partial class CpuRun
 
     void Execute(Along along)
     {
-        var rows = counts[along.Rows];
+        var rows = columns.Going = counts[along.Rows];
+        if (along is { Measure: < 0, Class: < 0, Totals: 0, States: [[]], Results: [{ Every: < 0, Bytes: < 0 } only] })
+        {
+            MakeRows(along.Kernel, rows, along.Reads, only.Rows, only.Columns, only.Folds, isSet: false);
+            return;
+        }
 
         // The results are gone through once for all that is asked of them, because a pass over few rows takes hardly longer than that.
         var (isCarried, isFolded, isWritten, isListed) = (along.Measure >= 0 || along.Class >= 0 || along.Totals != 0 || along.States is not [[]], false, false, false);
