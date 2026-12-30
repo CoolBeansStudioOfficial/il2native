@@ -393,4 +393,59 @@ public class SpreadTests
         while (core.Take(out _, out var row)) taken[row] = true;
         Assert.Equal(Rows, taken.Count(t => t));
     }
+
+    /// <summary>
+    /// A run says for the next one whether there were links enough to go over all of them again and again, before lists are made. Where there are far more or far fewer the next time, what is found is right
+    /// all the same.
+    /// </summary>
+    [Fact]
+    public void What_a_run_says_of_its_links_leaves_the_next_one_right()
+    {
+        var host = Build.Load("""
+            using System.Collections.Generic;
+            using System.Linq;
+
+            [Table] public readonly partial record struct Node(bool Begins);
+            [Table] public readonly partial record struct Link(Ref<Node> From, Ref<Node> To);
+            [Fact(Combine.Any)] public readonly partial record struct Got(Ref<Node> Node);
+            [Repeat(BoundedBy = "the nodes there are")]
+            static class Spreading
+            {
+                [Rule] static Facts<Got> First(Table<Node> nodes) => from n in nodes.Rows where n.Begins select new Got(n);
+                [Rule] static Facts<Got> Further(Table<Link> links) => from l in links where l.From.Got select new Got(l.To);
+            }
+            [Stage(Reads = [typeof(Node), typeof(Link)], Rules = [typeof(Spreading)])] public static class S;
+            [Pipeline(Inputs = [typeof(Node), typeof(Link)], Stages = [typeof(S)], Outputs = [typeof(Got)])] public static partial class Spread;
+
+            public static class Host
+            {
+                public static string Of(Device device)
+                {
+                    var (options, wrong) = (new RunOptions(), "");
+                    foreach (var (count, perNode) in ((int, double)[])[(4_000, 1.5), (4_000, 30), (4_000, 30), (4_000, 1.5), (4_000, 0.5), (300, 20), (20_000, 12), (20_000, 2)])
+                    {
+                        var (random, input) = (new System.Random(count + (int)(10 * perNode)), new Spread.Input());
+                        var nodes = input.Node.AddRange([.. Enumerable.Range(0, count).Select(i => new Node(i % 1_000 == 7))]);
+                        var numbers = Enumerable.Range(0, count).ToDictionary(i => nodes[i]);
+                        var links = Enumerable.Range(0, (int)(count * perNode)).Select(_ => (From: random.Next(count), To: random.Next(count))).ToList();
+                        foreach (var (from, to) in links) input.Link.Add(new(nodes[from], nodes[to]));
+                        var after = links.ToLookup(l => l.From, l => l.To);
+                        var (expected, waiting) = (new SortedSet<int>(Enumerable.Range(0, count).Where(i => i % 1_000 == 7)), new Stack<int>());
+                        foreach (var one in expected) waiting.Push(one);
+                        while (waiting.TryPop(out var at))
+                            foreach (var to in after[at])
+                                if (expected.Add(to)) waiting.Push(to);
+                        var result = Spread.Run(input, device, options);
+                        while (result.Status != RunStatus.Done && result.Next is { } more) result = Spread.Run(input, device, more);
+                        if (result.Status != RunStatus.Done) return $"{count} nodes, {perNode} links each: {result.Status} {result.Problem}";
+                        if (!result.Output!.Got.Select(g => numbers[g.Node]).Order().SequenceEqual(expected)) wrong += $" {count} nodes with {perNode} links each;";
+                        options = result.Next ?? options;
+                    }
+
+                    return wrong;
+                }
+            }
+            """).GetType("Host")!;
+        foreach (var device in (Device[])[Device.Scalar, .. Devices.Parallel]) Assert.Equal((device.Name, ""), (device.Name, (string)host.GetMethod("Of")!.Invoke(null, [device])!));
+    }
 }
