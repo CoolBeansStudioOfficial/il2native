@@ -20,9 +20,6 @@ sealed record CpuBounds
     /// <summary>How many grains of rows a sort, and a grouping, need for several cores.</summary>
     public int SortGrainsForCores { get; init; } = 32;
 
-    /// <summary>From how many rows on a sort of rows goes over the digit at the top first.</summary>
-    public int SortFromTopRows { get; init; } = 1 << 17;
-
     /// <summary>From how many rows on each core adds up its own.</summary>
     public int SharedRows { get; init; } = 1 << 16;
 
@@ -130,7 +127,7 @@ sealed record CpuBounds
         return new()
         {
             GroupByTableRows = One(1 << 12, 1), ListedKeys = One(1 << 15, 0), SortFewRows = One(64, 0), SortGrainsForCores = One(32, 0),
-            SortFromTopRows = One(1 << 17, 1), SharedRows = One(1 << 16, 1), NearRows = One(1 << 16, 1), ExpandUncountedRows = One(1 << 20, 0), OrderedFacts = One(1 << 5, 0),
+            SharedRows = One(1 << 16, 1), NearRows = One(1 << 16, 1), ExpandUncountedRows = One(1 << 20, 0), OrderedFacts = One(1 << 5, 0),
             CopiedByCoresRows = One(1 << 14, 0), ClimbRemembered = One(1 << 10, 1), CloseLinks = One(1 << 10, 0), CloseSetup = One(20, 0),
             ClosePrice = isLowest || random.Next(3) == 0 ? int.MaxValue : One(32, 1),
             CloseShare = One(1 << 14, 1), SweptLinks = One(8, 0), SplitLinks = One(1 << 17, 1), ClaimChunkBits = bits, ClaimBatch = Math.Clamp(One(512, 16), 16, 1 << bits),

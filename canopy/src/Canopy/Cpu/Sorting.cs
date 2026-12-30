@@ -153,18 +153,18 @@ static unsafe class Sorting
         for (; i < keys.Length; i++) keys[i] = keys[i] << bits | (((uint)words[i] ^ turn) - least);
     }
 
-    /// <summary>Makes room at the end of keys, and puts the place of each there. That of the first is given.</summary>
-    public static void AppendPlaces(Span<ulong> keys, int first, int bits)
+    /// <summary>Makes room at the end of keys, and puts the place of each there. That of the first is given, and how many bits of the keys go for it.</summary>
+    public static void AppendPlaces(Span<ulong> keys, int first, int cut, int bits)
     {
         var i = 0;
         var places = Vector.CreateSequence((ulong)first, 1ul);
         for (; i <= keys.Length - Vector<ulong>.Count; i += Vector<ulong>.Count)
         {
-            (Vector.ShiftLeft(new Vector<ulong>(keys[i..]), bits) | places).CopyTo(keys[i..]);
+            (Vector.ShiftLeft(Vector.ShiftRightLogical(new Vector<ulong>(keys[i..]), cut), bits) | places).CopyTo(keys[i..]);
             places += new Vector<ulong>((ulong)Vector<ulong>.Count);
         }
 
-        for (; i < keys.Length; i++) keys[i] = keys[i] << bits | (uint)(first + i);
+        for (; i < keys.Length; i++) keys[i] = keys[i] >> cut << bits | (uint)(first + i);
     }
 
     public static bool IsSorted(ReadOnlySpan<ulong> keys)
@@ -354,17 +354,17 @@ static unsafe class Sorting
         return shifts;
     }
 
-    /// <summary>The same with rows that did not fit in the keys.</summary>
-    public static void Move(long[] keys, int[] rows, int from, int to, int shift, Span<int> places, long[] target, int[] targetRows)
+    /// <summary>The first of some keys that is equal to the one before it in what is left of them after a shift, or -1.</summary>
+    public static int NextEqual(ReadOnlySpan<ulong> keys, int from, int to, int shift)
     {
-        var mask = (ulong)places.Length - 1;
-        fixed (long* key = keys, result = target)
-        fixed (int* place = places, row = rows, resultRow = targetRows)
-            for (var i = from; i < to; i++)
-            {
-                var at = place[(ulong)key[i] >> shift & mask]++;
-                (result[at], resultRow[at]) = (key[i], row[i]);
-            }
+        var i = from;
+        for (; i <= to - Vector<ulong>.Count; i += Vector<ulong>.Count)
+            if (Vector.EqualsAny(Vector.ShiftRightLogical(new Vector<ulong>(keys[(i - 1)..]) ^ new Vector<ulong>(keys[i..]), shift), Vector<ulong>.Zero))
+                break;
+        for (; i < to; i++)
+            if ((keys[i - 1] ^ keys[i]) >> shift == 0)
+                return i;
+        return -1;
     }
 
     /// <summary>How many keys differ from the one before them in what is left of them after a shift. The first one of all does.</summary>

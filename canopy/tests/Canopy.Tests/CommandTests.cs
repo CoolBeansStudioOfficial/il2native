@@ -339,9 +339,10 @@ public partial class CommandTests
 
     /// <summary>
     /// More rows than the caches of the processor hold, for which it sorts in other ways: numbers that are spread evenly, some of which
-    /// nearly all begin with the same bits, few different ones, and so many bits that the row does not fit beside them.
+    /// nearly all begin with the same bits, few different ones, and so many bits that the row does not fit beside them, also where many rows or all but one
+    /// are equal in what does.
     /// </summary>
-    [Theory, InlineData("even"), InlineData("two words"), InlineData("uneven"), InlineData("few"), InlineData("long")]
+    [Theory, InlineData("even"), InlineData("two words"), InlineData("uneven"), InlineData("few"), InlineData("long"), InlineData("alike"), InlineData("one apart")]
     public void Sort_beyond_the_caches(string shape)
     {
         var size = 1 << 20;
@@ -353,6 +354,8 @@ public partial class CommandTests
             "two words" => [Numbers(random, size, 0, 200), Numbers(random, size, int.MinValue, int.MaxValue)],
             "uneven" => [[.. Numbers(random, size, 0, 1 << 20).Select((n, i) => i % 1000 == 0 ? n << 11 : n)]],
             "few" => [Numbers(random, size, 5, 90_000)],
+            "alike" => [Alike(random, size, 20), Alike(random, size, 1000)],
+            "one apart" => [Apart(size), Numbers(random, size, int.MinValue, int.MaxValue)],
             _ => [Numbers(random, size, int.MinValue, int.MaxValue), Numbers(random, size, int.MinValue, int.MaxValue)],
         };
         var bench = new Bench();
@@ -377,23 +380,32 @@ public partial class CommandTests
         }
     }
 
-    /// <summary>Groups by the first of the words that rows were sorted by, also where rows were in order before.</summary>
+    /// <summary>
+    /// Groups by the first of the words that rows were sorted by, also where rows were in order before, and where two words have too many bits for the place
+    /// of a row beside them, and many rows are equal in all that has room there.
+    /// </summary>
     [Theory, MemberData(nameof(Sizes))]
     public void Groups_after_a_sort(int size)
     {
         var random = new Random(size);
         foreach (var isSorted in (bool[])[false, true])
-            foreach (var most in (int[])[4, int.MaxValue])
+            foreach (var shape in (string[])["small", "large", "alike", "one apart"])
             {
                 var bench = new Bench();
-                int[][] words = [Numbers(random, size, -2, 3), Numbers(random, size, 0, most), Numbers(random, size, 0, most)];
+                var most = shape == "small" ? 4 : int.MaxValue;
+                int[][] words = shape switch
+                {
+                    "alike" => [Alike(random, size, 5), Alike(random, size, 9)],
+                    "one apart" => [Apart(size), Numbers(random, size, int.MinValue, int.MaxValue)],
+                    _ => [Numbers(random, size, -2, 3), Numbers(random, size, 0, most), Numbers(random, size, 0, most)],
+                };
                 if (isSorted && Sorted(size, words) is var sorted) words = [.. words.Select(w => sorted.Select(i => w[i]).ToArray())];
                 var (rows, table) = bench.Input(words);
                 var order = bench.Column();
                 var expected = Sorted(size, words);
                 bench.Output(rows, order);
                 var (commands, results) = (new List<Command> { new Sort(table, rows, order) }, new List<Array[]> { new Array[] { expected } });
-                for (var count = 1; count <= 3; count++)
+                for (var count = 1; count <= words.Length; count++)
                 {
                     var (groups, start, first) = (bench.Count(), bench.Column(), bench.Column());
                     bench.Output(groups, first);
@@ -404,6 +416,16 @@ public partial class CommandTests
                 bench.Check([.. commands], [.. results]);
             }
     }
+
+    /// <summary>A few different numbers that are far from each other.</summary>
+    static int[] Alike(Random random, int size, int different)
+    {
+        int[] all = [int.MinValue, int.MaxValue, .. Numbers(random, different, int.MinValue, int.MaxValue)];
+        return [.. Numbers(random, size, 0, all.Length).Select(i => all[i])];
+    }
+
+    /// <summary>All the same but for one.</summary>
+    static int[] Apart(int size) => [.. Enumerable.Range(0, size).Select(i => i == size / 3 ? int.MaxValue : 0)];
 
     /// <summary>Rows by keys that are places, also where most rows have one key, and where some keys are no places.</summary>
     [Theory, MemberData(nameof(Sizes)), InlineData(1_000_000)]
