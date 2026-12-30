@@ -377,7 +377,8 @@ sealed partial class Divider
         // A text beside others is a constant.
         IReadOnlyList<Leaf> PartOf(Piece piece)
         {
-            if (piece is not TextPiece short_) return w.Piece(piece);
+            // Words that a piece does not need are plain zeros, and all are to be of one kind.
+            if (piece is not TextPiece short_) return [.. w.Piece(piece).Select((leaf, i) => i == 0 ? leaf : w.As(Primitive.U32, leaf))];
             var bytes = new byte[12];
             Encoding.UTF8.GetBytes(short_.Text, bytes);
             return [w.Int(BytesOf(piece)), .. Enumerable.Range(0, 3).Select(i => w.As(Primitive.U32, w.Int(BitConverter.ToInt32(bytes, 4 * i))))];
