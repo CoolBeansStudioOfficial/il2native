@@ -118,7 +118,7 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth) : TargetKernels
             Inner =
             [
                 Fill.Body(writer), .. VectorsOf(writer), .. carried.Select(kind => new Fill(Role.State) { Kind = kind }),
-                .. writes.Select(columns => new Fill(Role.Result) { Traits = If(columns is null, Traits.Writes) | If(columns is { Count: > 0 }, Traits.Stacked), Inner = [.. (columns ?? []).Select(c => new Fill(Role.Write, c))] }),
+                .. writes.Select(columns => new Fill(Role.Result) { Traits = If(columns is null, Traits.Writes) | If(columns is { Count: > 0 }, Traits.Stacked) | If(columns is { Count: > 0 } && writes.Count == 1, Traits.Itself), Inner = [.. (columns ?? []).Select(c => new Fill(Role.Write, c))] }),
                 .. starts.Lines.Given.Count > 0 ? [Fill.Body(starts, Role.Start) with { Inner = [.. starts.Lines.Given.Select(g => new Fill(Role.Given) { Texts = [g] })] }] : (Fill[])[],
             ],
         }, [writer, starts]);

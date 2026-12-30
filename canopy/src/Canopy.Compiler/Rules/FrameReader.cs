@@ -36,7 +36,7 @@ static class Roles
         Role.Part => ("rows rows", "", ""),
         Role.Fact => ("column known, column words, rows rows, column next, column other", "", "awaited, valued, least"),
         Role.Use => ("column start, column members, number target, number to", "", "own, marks, itself"),
-        Role.Result => ("", "", "writes, stacked"),
+        Role.Result => ("", "", "writes, stacked, itself"),
         Role.Write => ("number column", "", ""),
         Role.State => ("column known", "first, next", ""),
         Role.Given or Role.Parameter or Role.Found or Role.Passed => ("", "text", ""),

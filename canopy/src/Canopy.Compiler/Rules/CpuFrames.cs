@@ -478,7 +478,7 @@ static class CpuFrames
                     var w§result§ = o.Written[§result§];
                     §end§
                     §if stacked§
-                    var r§result§ = o.Results[§result§];
+                    var r§result§ = §if itself§o§else§o.Results[§result§]§end§;
                     var made§result§ = r§result§.Count;
                     §end§
                     §for write§

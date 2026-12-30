@@ -1223,7 +1223,8 @@ partial class CpuRun
         var made = new CpuRows[halves * parts];
         var known = new int[parts];
         for (var part = 0; part < parts; part++) known[part] = Workers.FirstOf(part + 1, parts, rows);
-        CpuRows Some(long[] carried, bool isEmpty = false) => new("")
+        // The only result of a kernel is what the kernel is given itself.
+        CpuRows Some(long[] carried, bool isEmpty = false) => along.Results is [{ Every: < 0, Bytes: < 0 } only] ? Room(only, 0, isEmpty, carried) : new("")
         {
             Carried = carried,
             IsShared = parts > 1,
@@ -1235,10 +1236,13 @@ partial class CpuRun
         if (workers.Count > 1 && parts > 1)
             for (var i = 0; i < seen.Length; i++)
                 if (along.Results[i].Folds != 0) seen[i] = new(rows, workers);
-        CpuRows Room(AlongResult result, int i, bool isEmpty)
+        CpuRows Room(AlongResult result, int i, bool isEmpty, long[]? carried = null)
         {
             var room = isEmpty ? 0 : arrays.RoomFor(kernel, i, rows) / parts;
-            return new(Kinds(result.Columns), arrays, isEmpty || result.Folds == 0 ? room : CpuRows.FoldingRoom) { Folds = result.Folds, Expected = result.Folds == 0 ? 0 : room, All = rows / parts, Seen = seen[i] };
+            return new(Kinds(result.Columns), arrays, isEmpty || result.Folds == 0 ? room : CpuRows.FoldingRoom)
+            {
+                Carried = carried ?? [], IsShared = carried is not null && parts > 1, Folds = result.Folds, Expected = result.Folds == 0 ? 0 : room, All = rows / parts, Seen = seen[i],
+            };
         }
         void Go(int from, int to, CpuRows into)
         {
