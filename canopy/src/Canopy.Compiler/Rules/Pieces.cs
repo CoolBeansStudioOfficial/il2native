@@ -63,8 +63,24 @@ static class PieceFilling
 
     static bool Fits(bool isBeside, PlaceFill was, int bytes) => isBeside && was != PlaceFill.None && was != PlaceFill.Full && (int)was + bytes <= MostBytes;
 
-    static PlaceFill After(bool isBeside, PlaceFill was, int bytes) =>
-        Fits(isBeside, was, bytes) ? (PlaceFill)((int)was + bytes) : bytes > MostBytes ? PlaceFill.Full : (PlaceFill)bytes;
+    static PlaceFill Of(int bytes) => bytes switch
+    {
+        0 => PlaceFill.None,
+        1 => PlaceFill.One,
+        2 => PlaceFill.Two,
+        3 => PlaceFill.Three,
+        4 => PlaceFill.Four,
+        5 => PlaceFill.Five,
+        6 => PlaceFill.Six,
+        7 => PlaceFill.Seven,
+        8 => PlaceFill.Eight,
+        9 => PlaceFill.Nine,
+        10 => PlaceFill.Ten,
+        MostBytes => PlaceFill.Eleven,
+        _ => PlaceFill.Full,
+    };
+
+    static PlaceFill After(bool isBeside, PlaceFill was, int bytes) => Of(Fits(isBeside, was, bytes) ? (int)was + bytes : bytes);
 
     [Rule]
     static Facts<SharesPlace> Joins(Table<PieceRow> all) =>
