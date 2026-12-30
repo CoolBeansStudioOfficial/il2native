@@ -384,13 +384,13 @@ sealed partial class GpuSession : IDisposable
         // that is sorted takes four words of the heap at least. Pairs of a join take none, so where there are such there is room for as many as have numbers, which is 4 MB.
         var ofPairs = recording.HasPairs ? ((1UL << 31) / GpuCommands.RowsAtOnce + 2) * 8 : 0;
         Reserve(said, Math.Max(ofPairs, Math.Max(((size / 4 / GpuCommands.RowsAtOnce) + 2) * 16, (size / 128 + 1024) * 4)), Storage);
-        Reserve(state, (ulong)initial.Length * 4, Storage | CopySource | CopyTarget);
+        Reserve(state, (ulong)(initial.Length + 1) * 4, Storage | CopySource | CopyTarget);
         Reserve(arguments, (ulong)recording.Works * 12, Storage | Indirect | CopySource);
         Reserve(result, (ulong)results * 4, Storage | CopySource);
         Reserve(resolved, MostPasses * 16, QueryResolve | CopySource);
         var stateBytes = StateBytes(initial.Length);
         var answerSize = stateBytes + MostPasses * 16 + (ulong)results * 4 + (learnsIdle ? (ulong)recording.Works * 12 : 0);
-        Reserve(answer, answerSize, MapRead | CopyTarget);
+        Reserve(answer, answerSize + 4, MapRead | CopyTarget);
 
         if (Left != HeapLeft.AsItIs)
         {
@@ -400,15 +400,18 @@ sealed partial class GpuSession : IDisposable
         }
 
         WriteInputs(schedule, recording, input, initial);
-        Write<uint>(state.Handle, 0, initial);
+        var mine = unchecked(++turn);
+        Write<uint>(state.Handle, 0, [.. initial, mine]);
         unended.Clear();
         try
         {
-            var passes = await Submit(prepared, initial.Length, stateBytes, results, isTimedByRule);
+            var passes = await Submit(prepared, initial.Length, stateBytes, results, answerSize, isTimedByRule);
             afterSubmit?.Invoke();
             Waits++;
-            return await api.Read(answer.Handle, answerSize, answers =>
+            return await api.Read(answer.Handle, answerSize + 4, answers =>
             {
+                if (Marshal.ReadInt32(answers + (nint)answerSize) != unchecked((int)mine)) throw new DeviceLostException("The card was reset before the run was done.");
+
                 // Reading waits for all that was given to the queue. What was still out ended no later than now.
                 if (unended.Count > 0) Ended(unended.Peek().Since);
                 unended.Clear();
@@ -420,6 +423,12 @@ sealed partial class GpuSession : IDisposable
             throw new DeviceLostException($"{lost.Message} {Witness()}");
         }
     }
+
+    /// <summary>
+    /// The number of the last run. A driver that resets a card because of what another program did ends what is waited for as if all of it had been done, and only the next thing that it is given
+    /// is refused. So each run brings a number after its state, and the last command of all copies it to the end of the answer. Where that has another one, the card did not come so far.
+    /// </summary>
+    uint turn;
 
     /// <summary>The bytes that the state takes at the start of the answer.</summary>
     static ulong StateBytes(int words) => ((ulong)words * 4 + 7) / 8 * 8;
@@ -528,7 +537,7 @@ sealed partial class GpuSession : IDisposable
     public Action<double>? SubmissionEnded { get; set; }
 
     /// <summary>Submits everything at once, and returns which rule each timed pass belongs to.</summary>
-    async ValueTask<List<int>> Submit(Prepared prepared, int stateWords, ulong stateBytes, long results, bool isWanted)
+    async ValueTask<List<int>> Submit(Prepared prepared, int stateWords, ulong stateBytes, long results, ulong answerSize, bool isWanted)
     {
         var recording = prepared.Recording;
         (nint, ulong, ulong) WindowAt(int i) => (heap[i].Handle, 0, Math.Min(heap[i].Size, WindowSize));
@@ -608,6 +617,7 @@ sealed partial class GpuSession : IDisposable
 
         Record(GpuOp.Copy, result.Handle, 0, answer.Handle, (nint)((stateBytes + MostPasses * 16) / 4), (nint)results);
         if (learnsIdle) Record(GpuOp.Copy, arguments.Handle, 0, answer.Handle, (nint)((stateBytes + MostPasses * 16) / 4 + (ulong)results), recording.Works * 3);
+        Record(GpuOp.Copy, state.Handle, stateWords, answer.Handle, (nint)(answerSize / 4), 1);
         SubmitRecorded(dispatched, begins);
         api.ReleaseGroup(first);
         api.ReleaseGroup(toArguments);
