@@ -51,7 +51,7 @@ sealed unsafe class CudaSession : IDisposable
     readonly int processors;
     readonly ulong mostRoom;
     readonly bool leavesOut;
-    readonly Dictionary<string, (nint Function, int Threads)> commands = [];
+    readonly Dictionary<string, (nint Function, BlockSize Threads)> commands = [];
     readonly Dictionary<ParallelProgram, (IReadOnlyList<(nint, int)> Kernels, IReadOnlyList<nint> Modules)> kernels = [];
     readonly Dictionary<(ParallelProgram Program, bool Capture, bool IsLarge, bool IsAmple, bool IsFar, bool Carries, CudaBounds Bounds), Prepared> programs = [];
 
@@ -140,7 +140,7 @@ sealed unsafe class CudaSession : IDisposable
     /// Has the driver translate kernels, over all cores. It loads one module at a time however many threads ask, and
     /// would translate each while it loads it. Linking is not held up like that, and leaves only the loading.
     /// </summary>
-    (IReadOnlyList<(nint Function, int Threads)> Kernels, IReadOnlyList<nint> Modules) Translate(IReadOnlyList<string> texts)
+    (IReadOnlyList<(nint Function, BlockSize Threads)> Kernels, IReadOnlyList<nint> Modules) Translate(IReadOnlyList<string> texts)
     {
         // Loading takes a few milliseconds for each module, so small programs do not get one for each core.
         const int LeastInModule = 1 << 16;
@@ -156,7 +156,7 @@ sealed unsafe class CudaSession : IDisposable
         }
 
         if (checks is not null) texts = checks.Added(texts);
-        var (made, modules) = (new (nint, int)[texts.Count], new List<nint>());
+        var (made, modules) = (new (nint, BlockSize)[texts.Count], new List<nint>());
         var joined = parts.Select(p => PtxWriter.Join([.. p.Select(i => texts[i])], checks is null ? "" : CudaChecks.Beginning)).ToList();
         foreach (var ((image, (_, kernels)), numbers) in Linked([.. joined.Select(j => j.Module)]).Zip(joined).Zip(parts))
         {
@@ -391,7 +391,8 @@ sealed unsafe class CudaSession : IDisposable
                 {
                     var decides = n + 1 < nodes.Count && nodes[n + 1] is CudaLoop { IsDecidedBefore: true };
                     if (decides) Check(Driver.GraphCreateHandle(&condition, graph, context, 1, 1));
-                    var (function, threads) = step!.Kernel >= 0 ? own[step.Kernel] : step.Command is { } command ? commands[command] : prepare;
+                    var (function, size) = step!.Kernel >= 0 ? own[step.Kernel] : step.Command is { } command ? commands[command] : prepare;
+                    var threads = prepared.Recording.IsFar ? size.Far : size.Usual;
 
                     // The first chain has most of the statuses, and each of the others with tiles some behind those.
                     var tiles = step.Chain is > 0 and <= ChainsAside ? status.Size / 8 / (MoreInFirst + ChainsAside) * (ulong)(MoreInFirst + step.Chain - 1) : 0;

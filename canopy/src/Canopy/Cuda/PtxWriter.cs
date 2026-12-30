@@ -95,26 +95,36 @@ sealed class PtxWriter
     /// </summary>
     public const string MostRegisters = "MOST_REGISTERS";
 
-    string Limit() => kernel.Constants.TryGetValue(MostRegisters, out var most) && most is CudaExpr.Literal number ? $".maxnreg {number.Value.TrimEnd('u')}\n" : "";
+    /// <summary>
+    /// The constant by which a kernel says that its blocks may have only so many threads, with more rows for each, which it sees by <c>threads</c>. A block of fewer threads finds its place
+    /// on a processor of the card sooner, but takes longer for its rows. So it is for many rows only.
+    /// </summary>
+    public const string FewerThreads = "FEWER_THREADS";
+
+    /// <summary>A number that a kernel says, or null.</summary>
+    static string? Said(CudaText kernel, string constant) => kernel.Constants.TryGetValue(constant, out var said) && said is CudaExpr.Literal number ? number.Value.TrimEnd('u') : null;
+
+    string Limit() => Said(kernel, MostRegisters) is { } most ? $".maxnreg {most}\n" : "";
 
     /// <summary>Writes a kernel, which may use everything in <see cref="CudaLibrary"/>.</summary>
     public static string Write(string text)
     {
         var kernel = new CudaText(text, Library);
         var called = new CudaCalls(kernel);
-        return $"{Threads}{kernel.Threads}\n{string.Concat(called.Apart.Select(f => new PtxWriter(kernel, called).Write(f)))}{new PtxWriter(kernel, called).Write()}";
+        return $"{Threads}{kernel.Threads}{(Said(kernel, FewerThreads) is { } fewer ? $" {fewer}" : "")}\n{string.Concat(called.Apart.Select(f => new PtxWriter(kernel, called).Write(f)))}{new PtxWriter(kernel, called).Write()}";
     }
 
-    /// <summary>A module of some kernels, with a name for each, and how many threads its blocks have.</summary>
+    /// <summary>A module of some kernels, with a name for each, and how many threads its blocks have, usually and where rows are many.</summary>
     /// <param name="functions">What the kernels call that is not in them.</param>
-    public static (string Module, IReadOnlyList<(string Name, int Threads)> Kernels) Join(IReadOnlyList<string> kernels, string functions = "")
+    public static (string Module, IReadOnlyList<(string Name, BlockSize Threads)> Kernels) Join(IReadOnlyList<string> kernels, string functions = "")
     {
-        var (module, names) = (new StringBuilder(Header).Append(functions), new List<(string, int)>());
+        var (module, names) = (new StringBuilder(Header).Append(functions), new List<(string, BlockSize)>());
         if (kernels.Any(k => k.Contains(SetEnabled, StringComparison.Ordinal))) module.Append(LeavingOut);
         for (var i = 0; i < kernels.Count; i++)
         {
             var name = $"kernel{i}";
-            names.Add((name, int.Parse(kernels[i].Substring(Threads.Length, kernels[i].IndexOf('\n') - Threads.Length), CultureInfo.InvariantCulture)));
+            int[] threads = [.. kernels[i][Threads.Length..kernels[i].IndexOf('\n')].Split(' ').Select(n => int.Parse(n, CultureInfo.InvariantCulture))];
+            names.Add((name, new(threads[0], threads[^1])));
             module.Append(kernels[i].Replace(Entry, $".visible .entry {name}(").Replace(Function, $"{name}_"));
         }
 
@@ -189,6 +199,13 @@ sealed class PtxWriter
         global.Add("tid", new Place.Registers(CudaType.UInt, [thread]));
         global.Add("lane", new Place.Registers(CudaType.UInt, [lane]));
         global.Add("warp", new Place.Registers(CudaType.UInt, [warp]));
+        if (Said(kernel, FewerThreads) is not null)
+        {
+            var threads = Word();
+            Line($"mov.u32 {threads}, %ntid.x");
+            global.Add("threads", new Place.Registers(CudaType.UInt, [threads]));
+        }
+
         var (block, blocks) = (Word(), Word());
         Line($"mov.u32 {block}, %ctaid.x");
         Line($"mov.u32 {blocks}, %nctaid.x");
@@ -1151,3 +1168,6 @@ sealed class PtxWriter
         return result is null ? Nothing : Load(result);
     }
 }
+
+/// <summary>How many threads the blocks of a kernel have, usually and where rows are many.</summary>
+readonly record struct BlockSize(int Usual, int Far);

@@ -306,6 +306,7 @@ sealed class KernelWriter
         IsApart |= before.Contains(column) && !row.Equals(Current);
         if (PassedOn(column, row, kind) is { } value) return value;
         recorder.Read.Add(column);
+        LooksElsewhere |= !row.Equals(Current);
         return LoadAny(column, row, kind, mayBeMissing);
     }
 
@@ -320,6 +321,7 @@ sealed class KernelWriter
     {
         if (source.Columns.Count == 0) return new(source.Type, [row]);
         if (row == Member) Listed.UnionWith(source.Columns);
+        LooksElsewhere |= !row.Equals(Current);
         if (source.Columns.Any(changes.Contains)) return LoadNow(source, row, mayBeMissing);
         var form = source.Type is OptionalType { Of: RefType } ? Storing.Reference : source.IsInverted ? Storing.Inverted : Storing.Leaves;
         var leaves = layouts.Leaves(source.Type);
@@ -769,6 +771,9 @@ sealed class KernelWriter
 
     /// <summary>Whether the kernel goes over other rows for some.</summary>
     public bool GoesOver { get; private set; }
+
+    /// <summary>Whether it reads anything at another row than the one at hand, for which each thread waits.</summary>
+    public bool LooksElsewhere { get; private set; }
 
     /// <summary>Whether the kernel is inside a loop that it began.</summary>
     bool IsInLoop => loops.Count > 0;

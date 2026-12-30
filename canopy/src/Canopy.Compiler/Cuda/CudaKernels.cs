@@ -140,7 +140,7 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
         }
 
         var words = delayed.Sum(d => ofRows.Contains(d.Column) ? 0 : recorder.IsWide(d.Column) ? 2 : 1);
-        var form = !isCounting ? Fold.FormOf(states) : delayed.Count == 0 ? StateForm.One : words <= 1 ? StateForm.DelayedOne : words <= 2 ? StateForm.DelayedLittle : words <= 4 ? StateForm.DelayedMany : words <= 6 ? StateForm.Delayed : StateForm.DelayedFew;
+        var form = !isCounting ? Fold.FormOf(states) : delayed.Count == 0 ? StateForm.One : words <= 1 && !making.LooksElsewhere && !moving.LooksElsewhere ? StateForm.DelayedOne : words <= 2 ? StateForm.DelayedLittle : words <= 4 ? StateForm.DelayedMany : words <= 6 ? StateForm.Delayed : StateForm.DelayedFew;
         return (kernels.Add(() => new(Role.Finishing, rows, states, totals.Count)
         {
             Variant = (int)form,

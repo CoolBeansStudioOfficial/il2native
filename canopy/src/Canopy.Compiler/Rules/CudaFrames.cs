@@ -772,7 +772,7 @@ static class CudaFrames
     static string Finishing(StateForm form)
     {
         var maps = new MapText(form switch { StateForm.Word or >= StateForm.One => "uint", StateForm.Wide => "ulong", _ => "" });
-        return (form is StateForm.DelayedLittle or StateForm.DelayedOne ? $"const uint {PtxWriter.MostRegisters} = 48u;\n" : "") + Columns + Called + maps.Maps + maps.Advancing + Making + (form >= StateForm.One ? Counting(form switch { StateForm.DelayedOne => 16, StateForm.DelayedLittle or StateForm.DelayedMany => 8, StateForm.Delayed => 4, StateForm.DelayedFew => 2, _ => 0 }, form == StateForm.DelayedOne ? 128 : 256) : Arrive + $$"""
+        return (form is StateForm.DelayedLittle or StateForm.DelayedOne ? $"const uint {PtxWriter.MostRegisters} = 48u;\n" : "") + Columns + Called + maps.Maps + maps.Advancing + Making + (form >= StateForm.One ? Counting(form switch { StateForm.DelayedOne => 16, StateForm.DelayedLittle or StateForm.DelayedMany => 8, StateForm.Delayed => 4, StateForm.DelayedFew => 2, _ => 0 }, form == StateForm.DelayedOne ? 128 : 0) : Arrive + $$"""
             kernel(256) {
                 if (is_idle()) { return; }
                 var rows = (uint)§rows§;
@@ -816,31 +816,36 @@ static class CudaFrames
     /// result, and each is waited for by a thread of its own.
     /// </summary>
     /// <param name="delayed">How many rows a lane has of a tile if what they make waits in registers, or zero if each row is looked at again.</param>
-    /// <param name="threads">How many threads a block has. The rows of a lane are more, the fewer there are, so that a tile has as many.</param>
-    static string Counting(int delayed, int threads = 256)
+    /// <param name="fewer">How many threads a block has where rows are many, if it is not always 256. The rows of a lane are more then, so that a tile has as many.</param>
+    static string Counting(int delayed, int fewer = 0)
     {
-        var each = delayed > 0 ? delayed : Fold.CudaRowsInLane;
-        return $$"""
+        var most = delayed > 0 ? delayed : Fold.CudaRowsInLane;
+
+        // The rows of a lane in a block of 256 threads, and of any.
+        var usual = fewer > 0 ? most * fewer / 256 : most;
+        var (each, tile, warps) = (fewer > 0 ? "each" : $"{most}u", 256 * usual, fewer > 0 ? "threads / 32u" : "8u");
+        return (fewer > 0 ? $"const uint {PtxWriter.FewerThreads} = {fewer}u;\n" : "") + $$"""
         §for total§
-        shared uint sums§total§[{{threads / 32}}];
+        shared uint sums§total§[8];
         shared ulong start§total§;
         §end§
         §for delayed§
         own §kind§ x§delayed§;
         §end§
-        kernel({{threads}}) {
+        kernel(256) {
             if (is_idle()) { return; }
             var rows = (uint)§rows§;
             var epoch = epoch_of(arg(0u));
             find_columns();
+            {{(fewer > 0 ? $"var each = threads == {fewer}u ? {most}u : {usual}u;" : "")}}
             while (true) {
-                var tile = next_tile(rows, {{threads * each}}u);
+                var tile = next_tile(rows, {{tile}}u);
                 if (tile == none) { break; }
-                var first = tile * {{threads * each}}u;
-                var row = first + warp * {{32 * each}}u + lane;
-                var lines = row - lane < rows ? min((rows - (row - lane) + 31u) / 32u, {{each}}u) : 0u;
+                var first = tile * {{tile}}u;
+                var row = first + warp * (32u * {{each}}) + lane;
+                var lines = row - lane < rows ? min((rows - (row - lane) + 31u) / 32u, {{each}}) : 0u;
                 §for total§uint has§total§ = 0u; uint sum§total§ = 0u; §end§
-                {{(delayed > 0 ? Kept(delayed) : LookedAt)}}
+                {{(delayed > 0 ? Kept(delayed, usual) : LookedAt)}}
                 if (lane == 0u) { §for total§sums§total§[warp] = sum§total§; §end§ }
                 sync();
                 Carried carried;
@@ -848,24 +853,27 @@ static class CudaFrames
                 §for total§
                 uint all§total§ = 0u;
                 carried.a§total§ = 0u;
-                for (uint i = 0u; i < {{threads / 32}}u; i++) {
+                for (uint i = 0u; i < {{warps}}; i++) {
                     if (i == warp) { carried.a§total§ = all§total§; }
                     all§total§ += sums§total§[i];
                 }
                 if (tid == §total§u) { start§total§ = chained(status + §total§u, epoch, tile, (ulong)all§total§, §threads§u); }
                 §end§
                 sync();
-                if (tid == 0u && first + {{threads * each}}u >= rows) {
+                if (tid == 0u && first + {{tile}}u >= rows) {
                     §for counted§state[arg(§script§u)] = start§by§ + all§by§; §end§
                 }
                 §for total§carried.a§total§ += (uint)start§total§; §end§
-                {{(delayed > 0 ? Put(delayed) : LookedAtAgain)}}
+                {{(delayed > 0 ? Put(delayed, usual) : LookedAtAgain)}}
             }
         }
         """;
 
-        static string Kept(int each) => "Carried zero_; zero_.s = 0u; §for total§zero_.a§total§ = 0u; §end§\n" + CudaLibrary.Each(each, j => $$"""
-            §for delayed§§if itself§§else§§kind§ k{{j}}_§delayed§ = 0u; §end§§end§
+        // What only blocks of fewer threads have is left out by all others at once.
+        static string Those(int most, int usual, Func<int, string> row) =>
+            CudaLibrary.Each(usual, row) + (most > usual ? $"if (each == {most}u) {{\n{CudaLibrary.Each(most - usual, j => row(usual + j))}}}\n" : "");
+
+        static string Kept(int most, int usual) => "Carried zero_; zero_.s = 0u; §for total§zero_.a§total§ = 0u; §end§\n" + CudaLibrary.Each(most, j => $"§for delayed§§if itself§§else§§kind§ k{j}_§delayed§ = 0u; §end§§end§\n") + Those(most, usual, j => $$"""
             if (row + {{32 * j}}u < rows) {
                 var step{{j}} = finish(row + {{32 * j}}u, zero_);
                 §for total§if (step{{j}}.a§total§ != 0u) { has§total§ = has§total§ | {{1u << j}}u; } §end§
@@ -875,7 +883,7 @@ static class CudaFrames
 
             """);
 
-        static string Put(int each) => CudaLibrary.Each(each, j => $$"""
+        static string Put(int most, int usual) => Those(most, usual, j => $$"""
             {
                 §for total§var mask§total§ = ballot((has§total§ & {{1u << j}}u) != 0u); var place§total§ = carried.a§total§ + popc(mask§total§ & ((1u << lane) - 1u)); carried.a§total§ += popc(mask§total§); §end§
                 §for delayed§if ((has§by§ & {{1u << j}}u) != 0u && place§by§ < §size column§) { §column§[place§by§] = §if itself§row + {{32 * j}}u§else§k{{j}}_§delayed§§end§; } §end§
@@ -907,7 +915,8 @@ static class CudaFrames
 /// How a map says where each state goes: a number for each, or four bits for each of one number with 32 bits or 64. If there is one state, and rows
 /// are only counted, there is nothing to say. If moreover what they make fits in registers, a lane has many, some or few rows of a tile. If it is little,
 /// the kernel has few registers, so that more tiles are gone over at a time: a filter of 100 M rows with a value for each took 2.00 ms and not 2.13 on an
-/// RTX 4070 SUPER with 48, and 2.22 with 32 (2026-12-28). If it is one word, blocks of half as many threads have twice as many rows for each, which took 1.84.
+/// RTX 4070 SUPER with 48, and 2.22 with 32 (2026-12-28). If it is one word, blocks of half as many threads have twice as many rows for each where
+/// rows are many, which took 1.84. For 10,000 rows such blocks take 1 to 2 us longer (2026-12-30), and where each thread waits for what it reads at another row, 8 % for 10 M.
 /// </summary>
 enum StateForm { Each, Word, Wide, One, DelayedMany, Delayed, DelayedFew, DelayedLittle, DelayedOne }
 
