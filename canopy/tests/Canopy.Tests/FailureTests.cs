@@ -276,6 +276,7 @@ public class FailureTests
     public void A_card_that_says_it_has_done_what_it_has_not()
     {
         var program = Build.Load("""
+            using System.Linq;
             [Table] public readonly partial record struct N(int X);
             [Fact(Combine.Sum)] public readonly partial record struct Sum(int Key, int V);
             [Stage(Reads = [typeof(N)])] public static class S { [Rule] static Facts<Sum> Add(Table<N> ns) => from n in ns.Rows select new Sum(n.X % 3, n.X); }
@@ -288,7 +289,7 @@ public class FailureTests
                     var input = new P.Input();
                     for (var i = 0; i < 1_000; i++) input.N.Add(new(first + i));
                     var result = P.Run(input, device);
-                    return result.Status == RunStatus.Done ? string.Join(" ", result.Output!.Sum.Select(s => $"{s.Key}:{s.V}")) : result.Status.ToString();
+                    return result.Status == RunStatus.Done ? string.Join(" ", result.Output!.Sum.OrderBy(s => s.Key).Select(s => $"{s.Key}:{s.V}")) : result.Status.ToString();
                 }
             }
             """).GetType("Host")!.GetMethod("Of")!;
