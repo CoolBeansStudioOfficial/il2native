@@ -140,6 +140,12 @@ public enum WalkPlace { Rule, Inner, Other }
 /// <summary>That the list that a far join would meet a near one with is in its table as it is.</summary>
 [Fact(Combine.Union)] public readonly partial record struct IsAtHandFor(Ref<WalkStep> Far, Ref<WalkStep> Near);
 
+/// <summary>
+/// That a join meets others with a list that is in its table as it is. Leaving rows out of that ahead of time would go over the whole table and make a list of what is left, where so only the rows that are
+/// met are looked at, and the later join leaves the same ones out.
+/// </summary>
+[Fact(Combine.Any)] public readonly partial record struct MeetsAsItIs(Ref<WalkStep> Join);
+
 /// <summary>That two joins of the same rows look for rows of the same table, so that lists made for one serve the other.</summary>
 [Fact(Combine.Union)] public readonly partial record struct SharesTable(Ref<WalkStep> Join, Ref<WalkStep> Other);
 
@@ -351,6 +357,7 @@ public static class Joining
         from table in step.TableOf
         where table > 0
         join other in others.Rows on new { step.Of, Number = table - 1 } equals new { other.Of, other.Number }
+        where !other.MeetsAsItIs
         select new KeepsWhatMeets(other, step);
 
     // Circles.
@@ -529,6 +536,8 @@ static class MeetingJoins
         join other in others on new { pair.Far, one.Near } equals new { other.Far, other.Near }
         where shape.Shape == other.Shape
         select new MeetsNear(pair.Far, one.Near);
+
+    [Rule] static Facts<MeetsAsItIs> AsItIs(Table<MeetsNear> all) => from one in all where one.Far.IsAtHandFor.Contains(one.Near) select new MeetsAsItIs(one.Far);
 
     [Rule] static Facts<IsInMeet> OfFar(Table<MeetsNear> all) => from one in all select new IsInMeet(one.Far);
 
