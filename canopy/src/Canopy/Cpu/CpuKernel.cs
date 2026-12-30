@@ -377,7 +377,7 @@ public sealed class CpuRows
         for (var i = 0; i < full.Length; i++)
         {
             full[i].Folds = folds;
-            for (var from = 0; from < full[i].Count; from += ofPiece) pieces.Add((full[i], from, (int)Math.Min((long)from + ofPiece, full[i].Count), begins[i]));
+            for (var from = 0L; from < full[i].Count; from += ofPiece) pieces.Add((full[i], (int)from, (int)Math.Min(from + ofPiece, full[i].Count), begins[i]));
         }
 
         var counts = new int[pieces.Count][];
