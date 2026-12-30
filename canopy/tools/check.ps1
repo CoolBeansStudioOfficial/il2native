@@ -28,7 +28,8 @@ $found | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'A device is missing: WebGPU cards of two vendors and an NVIDIA card with CUDA are needed.' }
 if (@($found -match '^\s+Passed ').Count -ne 2) { throw 'The two tests that look for the devices did not both run.' }
 
-Invoke-Dotnet test $tests --no-build --nologo -- "xUnit.MaxParallelThreads=$At"
+# In quotes, because PowerShell takes the two dashes for its own when a function is given them, and what follows was a second project then.
+Invoke-Dotnet test $tests --no-build --nologo '--' "xUnit.MaxParallelThreads=$At"
 
 & "$PSScriptRoot\build-itself.ps1"
 Write-Output 'Checked: every test on every device, and Canopy built itself.'

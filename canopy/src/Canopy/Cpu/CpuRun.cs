@@ -646,7 +646,7 @@ partial class CpuRun
         }
 
         // Where a value only gets worse along a link, several cores need no rounds: whatever one does before its turn, it does again at most.
-        if (isOrdered && workers.Count > 1 && BestTogether.Of(words, [.. facts.Select(f => counts[f.Rows])], isLargest, [.. facts.Select((_, f) => Joined(f).ToList())], workers) is { } together)
+        if (isOrdered && workers.Count > 1 && BestTogether.Of(words, [.. facts.Select(f => counts[f.Rows])], isLargest, [.. facts.Select((_, f) => Joined(f))], workers) is { } together)
         {
             counts[push.Rounds]++;
             workers.Each(workers.Count, i =>

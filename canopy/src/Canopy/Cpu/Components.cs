@@ -458,7 +458,7 @@ static class Components
     /// </summary>
     static void Unhurried(int from, int rows, int[] next, int[] starts, int[] to, int[] marks, int[]? named, Workers workers)
     {
-        var waiting = new List<long>[] { [.. next.Select(row => BestFirst.Entry(row, 0))] };
+        var waiting = new long[][] { [.. next.Select(row => BestFirst.Entry(row, 0))] };
         var together = BestTogether.Of([[]], [rows], false, waiting, workers)!;
         workers.Each(workers.Count, i =>
         {

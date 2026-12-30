@@ -34,39 +34,60 @@ sealed class BestTogether
 
     // The best key at the beginning. Levels are counted from it.
     readonly uint least;
+
+    // What there is to begin with, in no order: each core takes shares of it, and puts them into its own levels.
     readonly ulong[] beginning;
+    readonly int share;
     readonly Core?[] cores;
-    int taken, joined, idle;
+    int given, joined, idle;
     volatile bool isOver;
 
-    BestTogether(int[][] words, uint[] firsts, bool isLargest, ulong[] beginning, int count, int chunk)
+    BestTogether(int[][] words, uint[] firsts, bool isLargest, ulong[] beginning, uint least, uint most, int count, int chunk)
     {
         Chunk = chunk;
         (this.words, this.firsts, this.beginning) = (words, firsts, beginning);
         flip = isLargest ? uint.MaxValue : 0;
         cores = new Core?[count];
-        least = beginning.Length > 0 ? (uint)(beginning[0] >> 32) : 0;
+        this.least = least;
+
+        // A few for each core, so that one which comes late leaves its own to the others.
+        share = Math.Max(chunk, beginning.Length / (4 * count) + 1);
 
         // Until a core has seen links, this is a small part of how far apart the keys at the beginning are.
-        var apart = beginning.Length > 0 ? (uint)(beginning[^1] >> 32) - least : 0;
-        shift = Math.Max(0, BitOperations.Log2(apart | 1) - 10);
+        shift = Math.Max(0, BitOperations.Log2((most - least) | 1) - 10);
     }
 
     /// <summary>Gets everything ready, or null if there are too many places to number.</summary>
     /// <param name="rows">How many rows each fact has.</param>
     /// <param name="waiting">What to begin with, as <see cref="BestFirst.Entry"/> makes it.</param>
-    public static BestTogether? Of(int[][] words, int[] rows, bool isLargest, List<long>[] waiting, Workers workers)
+    public static BestTogether? Of(int[][] words, int[] rows, bool isLargest, long[][] waiting, Workers workers)
     {
         var (firsts, total) = (new uint[rows.Length], 0L);
         for (var f = 0; f < rows.Length; total += rows[f++]) firsts[f] = (uint)Math.Min(total, uint.MaxValue);
         if (total > uint.MaxValue) return null;
         var flip = isLargest ? uint.MaxValue : 0;
-        var beginning = new ulong[waiting.Sum(w => w.Count)];
-        var at = 0;
-        for (var f = 0; f < waiting.Length; f++)
-            foreach (var entry in waiting[f]) beginning[at++] = (ulong)((uint)entry ^ flip) << 32 | (firsts[f] + (uint)BestFirst.PlaceOf(entry));
-        Array.Sort(beginning);
-        return new(words, firsts, isLargest, beginning, workers.Count, workers.Bounds.TogetherChunk);
+        var beginning = new ulong[waiting.Sum(w => w.Length)];
+        var (at, least, most) = (0, uint.MaxValue, 0u);
+        for (var f = 0; f < waiting.Length; at += waiting[f++].Length)
+        {
+            var (entries, first, begin) = (waiting[f], firsts[f], at);
+            var ends = new (uint Least, uint Most)[workers.PartsOf(entries.Length)];
+            workers.For(entries.Length, (part, from, to) =>
+            {
+                var (low, high) = (uint.MaxValue, 0u);
+                for (var i = from; i < to; i++)
+                {
+                    var key = (uint)entries[i] ^ flip;
+                    (low, high) = (Math.Min(low, key), Math.Max(high, key));
+                    beginning[begin + i] = (ulong)key << 32 | (first + (uint)BestFirst.PlaceOf(entries[i]));
+                }
+
+                ends[part] = (low, high);
+            });
+            if (entries.Length > 0) (least, most) = (Math.Min(least, ends.Min(e => e.Least)), Math.Max(most, ends.Max(e => e.Most)));
+        }
+
+        return new(words, firsts, isLargest, beginning, Math.Min(least, most), most, workers.Count, workers.Bounds.TogetherChunk);
     }
 
     /// <summary>What one core takes part with.</summary>
@@ -332,6 +353,15 @@ sealed class BestTogether
         /// <summary>Makes another chunk the one it goes through.</summary>
         bool Refill()
         {
+            // All that there is to begin with is given out before anything is gone on with, so that each core knows what is best of its shares.
+            while (Volatile.Read(ref all.given) < all.beginning.Length)
+            {
+                var from = Interlocked.Add(ref all.given, all.share) - all.share;
+                for (var i = from; i < Math.Min(from + (long)all.share, all.beginning.Length); i++) Add(all.beginning[i]);
+            }
+
+            // What is of the levels it is at has gone into the chunk that it goes through, which must not be put aside.
+            if (active.Count > 0) return true;
             if (Volatile.Read(ref advertised) != long.MaxValue && Give() is { } own)
             {
                 Use(own);
@@ -366,15 +396,6 @@ sealed class BestTogether
 
                 Use(list);
                 return true;
-            }
-
-            while (Volatile.Read(ref all.taken) < all.beginning.Length)
-            {
-                var from = Interlocked.Add(ref all.taken, all.Chunk) - all.Chunk;
-                for (var i = from; i < Math.Min(from + all.Chunk, all.beginning.Length); i++) Add(all.beginning[i]);
-                // What is of the levels it is at has gone into the chunk that it goes through, which must not be put aside.
-                if (active.Count > 0) return true;
-                if (lowest <= highest) return Refill();
             }
 
             Interlocked.Increment(ref all.idle);
