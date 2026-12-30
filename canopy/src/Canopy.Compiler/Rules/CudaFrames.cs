@@ -821,9 +821,8 @@ static class CudaFrames
     {
         var most = delayed > 0 ? delayed : Fold.CudaRowsInLane;
 
-        // The rows of a lane in a block of 256 threads, and of any.
+        // The rows of a lane in a block of 256 threads.
         var usual = fewer > 0 ? most * fewer / 256 : most;
-        var (each, tile, warps) = (fewer > 0 ? "each" : $"{most}u", 256 * usual, fewer > 0 ? "threads / 32u" : "8u");
         return (fewer > 0 ? $"const uint {PtxWriter.FewerThreads} = {fewer}u;\n" : "") + $$"""
         §for total§
         shared uint sums§total§[8];
@@ -837,15 +836,20 @@ static class CudaFrames
             var rows = (uint)§rows§;
             var epoch = epoch_of(arg(0u));
             find_columns();
-            {{(fewer > 0 ? $"var each = threads == {fewer}u ? {most}u : {usual}u;" : "")}}
+            {{(fewer > 0 ? $"if (threads == {fewer}u) {{\n{Tiles(most, fewer)}}} else {{\n{Tiles(usual, 256)}}}" : Tiles(usual, 256))}}
+        }
+        """;
+
+        // Each size of blocks has a loop of its own. One loop for both took 5 % longer for a million rows.
+        string Tiles(int each, int threads) => $$"""
             while (true) {
-                var tile = next_tile(rows, {{tile}}u);
+                var tile = next_tile(rows, {{threads * each}}u);
                 if (tile == none) { break; }
-                var first = tile * {{tile}}u;
-                var row = first + warp * (32u * {{each}}) + lane;
-                var lines = row - lane < rows ? min((rows - (row - lane) + 31u) / 32u, {{each}}) : 0u;
+                var first = tile * {{threads * each}}u;
+                var row = first + warp * {{32 * each}}u + lane;
+                var lines = row - lane < rows ? min((rows - (row - lane) + 31u) / 32u, {{each}}u) : 0u;
                 §for total§uint has§total§ = 0u; uint sum§total§ = 0u; §end§
-                {{(delayed > 0 ? Kept(delayed, usual) : LookedAt)}}
+                {{(delayed > 0 ? Kept(each) : LookedAt)}}
                 if (lane == 0u) { §for total§sums§total§[warp] = sum§total§; §end§ }
                 sync();
                 Carried carried;
@@ -853,27 +857,24 @@ static class CudaFrames
                 §for total§
                 uint all§total§ = 0u;
                 carried.a§total§ = 0u;
-                for (uint i = 0u; i < {{warps}}; i++) {
+                for (uint i = 0u; i < {{threads / 32}}u; i++) {
                     if (i == warp) { carried.a§total§ = all§total§; }
                     all§total§ += sums§total§[i];
                 }
                 if (tid == §total§u) { start§total§ = chained(status + §total§u, epoch, tile, (ulong)all§total§, §threads§u); }
                 §end§
                 sync();
-                if (tid == 0u && first + {{tile}}u >= rows) {
+                if (tid == 0u && first + {{threads * each}}u >= rows) {
                     §for counted§state[arg(§script§u)] = start§by§ + all§by§; §end§
                 }
                 §for total§carried.a§total§ += (uint)start§total§; §end§
-                {{(delayed > 0 ? Put(delayed, usual) : LookedAtAgain)}}
+                {{(delayed > 0 ? Put(each) : LookedAtAgain)}}
             }
-        }
+
         """;
 
-        // What only blocks of fewer threads have is left out by all others at once.
-        static string Those(int most, int usual, Func<int, string> row) =>
-            CudaLibrary.Each(usual, row) + (most > usual ? $"if (each == {most}u) {{\n{CudaLibrary.Each(most - usual, j => row(usual + j))}}}\n" : "");
-
-        static string Kept(int most, int usual) => "Carried zero_; zero_.s = 0u; §for total§zero_.a§total§ = 0u; §end§\n" + CudaLibrary.Each(most, j => $"§for delayed§§if itself§§else§§kind§ k{j}_§delayed§ = 0u; §end§§end§\n") + Those(most, usual, j => $$"""
+        static string Kept(int each) => "Carried zero_; zero_.s = 0u; §for total§zero_.a§total§ = 0u; §end§\n" + CudaLibrary.Each(each, j => $$"""
+            §for delayed§§if itself§§else§§kind§ k{{j}}_§delayed§ = 0u; §end§§end§
             if (row + {{32 * j}}u < rows) {
                 var step{{j}} = finish(row + {{32 * j}}u, zero_);
                 §for total§if (step{{j}}.a§total§ != 0u) { has§total§ = has§total§ | {{1u << j}}u; } §end§
@@ -883,7 +884,7 @@ static class CudaFrames
 
             """);
 
-        static string Put(int most, int usual) => Those(most, usual, j => $$"""
+        static string Put(int each) => CudaLibrary.Each(each, j => $$"""
             {
                 §for total§var mask§total§ = ballot((has§total§ & {{1u << j}}u) != 0u); var place§total§ = carried.a§total§ + popc(mask§total§ & ((1u << lane) - 1u)); carried.a§total§ += popc(mask§total§); §end§
                 §for delayed§if ((has§by§ & {{1u << j}}u) != 0u && place§by§ < §size column§) { §column§[place§by§] = §if itself§row + {{32 * j}}u§else§k{{j}}_§delayed§§end§; } §end§

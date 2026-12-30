@@ -500,6 +500,15 @@ sealed class KernelWriter
             return;
         }
 
+        LooksElsewhere |= expr switch
+        {
+            ColumnOf column => !IsOwnRow(column.Row),
+            FactOf fact => !IsOwnRow(fact.Row),
+            NestingOf nesting => !IsOwnRow(nesting.Row),
+            Call call => call.Arguments.Any(a => a.Type is RefType && !IsOwnRow(a)),
+            SetContains => true,
+            _ => false,
+        };
         switch (expr)
         {
             case Local local:
