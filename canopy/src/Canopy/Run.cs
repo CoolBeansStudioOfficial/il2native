@@ -89,7 +89,7 @@ public sealed record RunOptions
 
     /// <summary>
     /// What a run on a graphics card is known to need, in bytes: the <c>MemoryNeeded</c> of a run that was done with the same input. The run
-    /// begins with a quarter more than that, though with no more than <see cref="Memory"/> allows, instead of with a guess from the size of its
+    /// begins with a quarter more than that, or up to 128 MiB if that much makes it faster, though with no more than <see cref="Memory"/> allows, instead of with a guess from the size of its
     /// input, so that it need not begin again. It changes only how often a run begins again, never what comes out. A processor takes no
     /// notice of it.
     /// </summary>

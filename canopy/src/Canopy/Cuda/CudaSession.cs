@@ -471,12 +471,26 @@ sealed unsafe class CudaSession : IDisposable
 
         (Submissions, Waits) = (0, 0);
         var allowed = Math.Min((ulong)(options.Memory ?? UsualRoom), mostRoom);
+        // What all results that are counted need if each row has one of each. Those of a table that is made count as those of the largest input.
+        var mostRows = (ulong)rows.DefaultIfEmpty(0).Max();
+        var counted = 0UL;
+        foreach (var fold in schedule.Commands.OfType<Fold>())
+        {
+            var over = Enumerable.Range(0, rows.Length).FirstOrDefault(t => schedule.Inputs[t].Rows == fold.Rows, -1);
+            counted += (over < 0 ? mostRows : (ulong)rows[over]) * (ulong)fold.Results.Where(r => r.Counted >= 0).Sum(r => r.Scale * r.Columns.Sum(c => CudaRecording.SizeOf(schedule.Columns[c])));
+        }
+
+        // With that much, and as much again for everything else, nothing has to find out how much is free before each of them, which takes 2 us. So a run asks for it even if the last
+        // one needed less, unless it is much: where there are so many rows, nobody notices 2 us.
+        var ample = used + (ulong)bounds.AmpleTimes * counted;
+        var little = counted > 0 && ample <= UsualRoom ? ample + (ulong)bounds.AmpleTimes : 0;
+
         // Nobody knows what lies beyond the first table that had no place. So after a run that lacked memory comes one with twice what
         // that one had, and twice what it knew to be needed. That is not all the host allows: others may want the card's memory.
         var tried = options.Tried;
         var room = Math.Min(allowed, tried.Lacks > 0
             ? Math.Max(AfterLack, 2 * (ulong)Math.Max(tried.Had, tried.Needed))
-            : options.StartingMemory is { } known ? Math.Max((ulong)LeastRoom, Math.Max(used, (ulong)tried.After(known)))
+            : options.StartingMemory is { } known ? Math.Max((ulong)LeastRoom, Math.Max(Math.Max(used, little), (ulong)tried.After(known)))
             : Math.Max((ulong)LeastRoom, (ulong)(used * FirstGuess)));
         if (tried.IsSearching)
         {
@@ -487,22 +501,8 @@ sealed unsafe class CudaSession : IDisposable
 
         if (used > room) return NoRoom($"The input alone needs {used} bytes.", used, []);
 
-        // Whether all that rows are counted for could have a result for each row, and as much is still free for everything else.
-        bool IsAmple()
-        {
-            var most = (ulong)rows.DefaultIfEmpty(0).Max();
-            var wanted = 0UL;
-            foreach (var fold in schedule.Commands.OfType<Fold>())
-            {
-                var over = Enumerable.Range(0, rows.Length).FirstOrDefault(t => schedule.Inputs[t].Rows == fold.Rows, -1);
-                wanted += (over < 0 ? most : (ulong)rows[over]) * (ulong)fold.Results.Where(r => r.Counted >= 0).Sum(r => r.Scale * r.Columns.Sum(c => CudaRecording.SizeOf(schedule.Columns[c])));
-            }
-
-            return wanted < room / (ulong)bounds.AmpleTimes && used + (ulong)bounds.AmpleTimes * wanted <= room;
-        }
-
         var largest = options.InputSize ?? rows.DefaultIfEmpty(0).Max();
-        var prepared = Prepare(program, options.Capture, largest >= bounds.HashRows, IsAmple(), largest > bounds.FarRows, largest > bounds.CarryRows, bounds);
+        var prepared = Prepare(program, options.Capture, largest >= bounds.HashRows, counted < room / (ulong)bounds.AmpleTimes && ample <= room, largest > bounds.FarRows, largest > bounds.CarryRows, bounds);
         var recording = prepared.Recording;
 
         var tiles = TilesFor(room);
