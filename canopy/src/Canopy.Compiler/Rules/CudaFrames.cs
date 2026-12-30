@@ -813,7 +813,7 @@ static class CudaFrames
     /// <summary>
     /// The pass where nothing is carried but how many rows have each result. Then a bit for each row says what it adds, and one operation counts those
     /// of a warp. The lanes of a warp have rows next to each other, so that they read and write together. The status of a tile has a number for each
-    /// result, and each is waited for by a thread of its own.
+    /// result, and each is waited for by a thread of a warp of its own, as long as there are so many: threads of one warp would wait one after another.
     /// </summary>
     /// <param name="delayed">How many rows a lane has of a tile if what they make waits in registers, or zero if each row is looked at again.</param>
     /// <param name="fewer">How many threads a block has where rows are many, if it is not always 256. The rows of a lane are more then, so that a tile has as many.</param>
@@ -861,7 +861,7 @@ static class CudaFrames
                     if (i == warp) { carried.a§total§ = all§total§; }
                     all§total§ += sums§total§[i];
                 }
-                if (tid == §total§u) { start§total§ = chained(status + §total§u, epoch, tile, (ulong)all§total§, §threads§u); }
+                if (tid == §total§u % {{threads / 32}}u * 32u + §total§u / {{threads / 32}}u) { start§total§ = chained(status + §total§u, epoch, tile, (ulong)all§total§, §threads§u); }
                 §end§
                 sync();
                 if (tid == 0u && first + {{threads * each}}u >= rows) {
