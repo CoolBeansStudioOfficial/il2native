@@ -337,6 +337,7 @@ sealed class PlanDivision
         {
             var list = input.PieceList.Add(new(output));
             listed.Add(list.Index, []);
+            var last = (Choice: -2, Branch: 0);
             List(all, -1, 0);
             return list;
 
@@ -350,7 +351,8 @@ sealed class PlanDivision
                     var number = listed[list.Index].Count;
                     listed[list.Index].Add((piece, choice, branch));
                     rowsOfPieces.Add((list.Index, number));
-                    input.PieceRow.Add(new(list, number, choice, branch, place++, piece is ChoosePiece, calls, piece is RangePiece or TextPiece ? tables.TableOf(Reading.Model.Bytes.Name) : null, Divider.BytesOf(piece)));
+                    input.PieceRow.Add(new(list, number, choice, branch, place++, piece is ChoosePiece, calls, piece is RangePiece or TextPiece ? tables.TableOf(Reading.Model.Bytes.Name) : null, Divider.BytesOf(piece), last == (choice, branch)));
+                    last = (choice, branch);
                     if (piece is not ChoosePiece choose) continue;
                     List(choose.IfTrue, number, 0);
                     List(choose.IfFalse, number, 1);
