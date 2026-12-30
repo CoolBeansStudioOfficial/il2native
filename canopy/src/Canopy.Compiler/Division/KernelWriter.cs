@@ -950,10 +950,9 @@ sealed class KernelWriter
     public HashSet<int> DelayedRows { get; } = [];
 
     /// <summary>
-    /// If there is such, only what would be stored at this place is kept, one word after another, as <see cref="KeepWords"/> does it, and nothing else is
-    /// stored. The columns are those that it is for, in the order of the words.
+    /// If there is such, nothing is stored, and what would be stored at this place is put on the list, for whoever keeps it with <see cref="KeepWords"/>.
     /// </summary>
-    public (Leaf Place, IList<int> Columns)? OnlyAt { get; set; }
+    public (Leaf Place, IList<(int Column, Leaf Value)> Stored)? OnlyAt { get; set; }
 
     /// <summary>Stores a row of columns at a place.</summary>
     public void StoreAt(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values, Leaf place)
@@ -961,12 +960,7 @@ sealed class KernelWriter
         if (OnlyAt is { } only)
         {
             if (!place.Equals(only.Place)) return;
-            foreach (var (column, value) in columns.Zip(values))
-            {
-                Do(Act.KeepRow, value.Kind, x: only.Columns.Sum(c => recorder.IsWide(c) ? 2 : 1), y: recorder.IsWide(column) ? 1 : 0, operands: Of(value));
-                only.Columns.Add(column);
-            }
-
+            foreach (var (column, value) in columns.Zip(values)) only.Stored.Add((column, value));
             return;
         }
 

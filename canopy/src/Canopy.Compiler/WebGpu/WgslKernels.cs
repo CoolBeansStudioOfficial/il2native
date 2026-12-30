@@ -179,9 +179,12 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
         {
             var state = w.Named("0i", Primitive.I32);
             List<Leaf> sums = [.. totals.Select((_, i) => w.Named($"sum{i}", Primitive.I32))];
-            w.OnlyAt = (sums[total], columns);
+            // A row is kept and counted under one condition. Where the two had one each, the same one, a filter that keeps 1 % of 10 M rows took 8 % longer.
+            List<(int Column, Leaf Value)> stored = [];
+            w.OnlyAt = (sums[total], stored);
             var (_, amounts) = finish(w, state, sums);
-            w.When(w.Op(BinaryKind.NotEqual, amounts[total], w.Int(0)), w.CountMade);
+            columns.AddRange(stored.Select(s => s.Column));
+            w.When(w.Op(BinaryKind.NotEqual, amounts[total], w.Int(0)), () => w.KeepWords(columns, [.. stored.Select(s => s.Value)]));
         }
     }
 }
