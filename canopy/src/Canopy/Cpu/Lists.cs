@@ -220,34 +220,67 @@ static class Lists
     /// </summary>
     public static int[]? MakeSorted(int[] keys, int[]? values, int rows, int places, int[] starts, Func<int, int[]> makeMembers, Workers workers)
     {
-        if (rows > 0 && keys[0] < 0) return null;
+        if ((rows > 0 && keys[0] < 0) || !IsInOrder(keys, rows, workers)) return null;
+
+        // Lists that there are not are after all others.
+        var found = After(keys, 0, rows, places - 1);
+        workers.For(found, (_, from, to) =>
+        {
+            // Each core says where the lists begin that come after that of the row before its own. The first row of a list writes last, and a list without
+            // rows begins where the next one does. No row is asked anything, as whether a list ends with it is as good as chance.
+            if (from == to) return;
+            var (before, last) = (from == 0 ? -1 : keys[from - 1], keys[to - 1]);
+            Array.Fill(starts, int.MaxValue, before + 1, last - before);
+            for (var i = to - 1; i >= 0 && i >= from && keys[i] > before; i--) starts[keys[i]] = i;
+            var next = int.MaxValue;
+            for (var list = last; list > before; list--) starts[list] = next = Math.Min(next, starts[list]);
+        });
+        var behind = found == 0 ? 0 : keys[found - 1] + 1;
+        Array.Fill(starts, found, behind, places + 1 - behind);
+        var members = makeMembers(found);
+        workers.For(found, (_, from, to) =>
+        {
+            if (values is not null)
+            {
+                Array.Copy(values, from, members, from, to - from);
+                return;
+            }
+
+            for (; from <= to - Vector<int>.Count; from += Vector<int>.Count) Vector.CreateSequence(from, 1).CopyTo(members, from);
+            for (; from < to; from++) members[from] = from;
+        });
+        return members;
+    }
+
+    /// <summary>Whether no row has a smaller key than the one before it.</summary>
+    static bool IsInOrder(int[] keys, int rows, Workers workers)
+    {
+        const int Block = 4096;
         var isMixed = false;
         workers.For(rows, (_, from, to) =>
         {
-            for (var i = Math.Max(from, 1); i < to && !Volatile.Read(ref isMixed); i++)
-                if (keys[i - 1] > keys[i])
-                    Volatile.Write(ref isMixed, true);
-        });
-        if (isMixed) return null;
-
-        // The row at which the key rises says where the lists after that of the row before begin.
-        workers.For(rows, (_, from, to) =>
-        {
-            for (var (i, before) = (from, from == 0 ? -1 : keys[from - 1]); i < to; before = keys[i++])
+            for (var i = Math.Max(from, 1); i < to && !Volatile.Read(ref isMixed);)
             {
-                if (keys[i] == before) continue;
-                for (var list = before + 1L; list <= Math.Min(keys[i], places); list++) starts[list] = i;
+                var (end, falls) = (Math.Min(i + Block, to), false);
+                for (; !falls && i <= end - Vector<int>.Count; i += Vector<int>.Count) falls = Vector.GreaterThanAny(new Vector<int>(keys, i - 1), new Vector<int>(keys, i));
+                for (; !falls && i < end; i++) falls = keys[i - 1] > keys[i];
+                if (falls) Volatile.Write(ref isMixed, true);
             }
         });
-        for (var list = (rows == 0 ? -1 : (long)keys[rows - 1]) + 1; list <= places; list++) starts[list] = rows;
-        var members = makeMembers(starts[places]);
-        workers.For(starts[places], (_, from, to) =>
+        return !isMixed;
+    }
+
+    /// <summary>The first of some rows in order whose key is larger than this one, or where they end.</summary>
+    static int After(int[] keys, int from, int to, int key)
+    {
+        while (from < to)
         {
-            if (values is not null) Array.Copy(values, from, members, from, to - from);
-            else
-                for (var i = from; i < to; i++) members[i] = i;
-        });
-        return members;
+            var middle = from + (to - from) / 2;
+            if (keys[middle] > key) to = middle;
+            else from = middle + 1;
+        }
+
+        return from;
     }
 
     /// <summary>
