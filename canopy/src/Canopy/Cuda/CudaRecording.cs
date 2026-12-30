@@ -1895,8 +1895,11 @@ sealed class CudaRecording
                     foreach (var result in counted) Add(Step.Subtract, Rows(result.Rows), one, one);
                 var ofTile = maps == 0 ? RowsOfTile() : fold.GroupRows;
 
-                // Rows that are stored nowhere, as pairs of a join that one kernel finds, may be far more than the room suggests.
-                Add(Step.Tiles, Rows(fold.Rows), ofTile, maps == 0 ? Math.Max(1, fold.StartWords - 1) : 1);
+                // Rows that are stored nowhere, as pairs of a join that one kernel finds, may be far more than the room suggests. If they are stored, and there is room
+                // for a result of each, there are statuses enough, and asking took more than half a microsecond.
+                var statuses = maps == 0 ? Math.Max(1, fold.StartWords - 1) : 1;
+                if (!isAmple || unstored.Contains(fold.Rows) || (long)ofTile * counted.Sum(r => r.Scale * r.Columns.Sum(SizeOf)) < (long)CudaSession.RoomOfStatus * statuses)
+                    Add(Step.Tiles, Rows(fold.Rows), ofTile, statuses);
                 RunChain(null, numbers, fold.Kernel, total: counted.Count == 1 ? Rows(counted[0].Rows) : 0, rows: Rows(fold.Rows), each: ofTile);
                 if (counted.Count == 1 || (counted.Count > 1 && isAmple)) yield return default;
                 else if (counted.Count > 1)
