@@ -171,7 +171,9 @@ public sealed class CpuRows
     /// How many keys a core folds in a table that stays in a cache, its own or its share of the one that all have: each takes its row and up to four
     /// places. And there have to be fewer than half as many keys as the core has rows, or it puts little together.
     /// </summary>
-    long MostToFold => Math.Min(Math.Max(Sorting.SecondCache, Sorting.LastCache / Environment.ProcessorCount) / (4 * sizeof(int) + kinds.Sum(k => k == 'w' ? sizeof(long) : sizeof(int))), All / 2);
+    long MostToFold => Math.Min(MostInCache, All / 2);
+
+    long MostInCache => Math.Max(Sorting.SecondCache, Sorting.LastCache / Environment.ProcessorCount) / (4 * sizeof(int) + kinds.Sum(k => k == 'w' ? sizeof(long) : sizeof(int)));
 
     /// <summary>For rows that were to be folded and are not: how many there may be.</summary>
     internal int Expected { private get; init; }
@@ -369,33 +371,41 @@ public sealed class CpuRows
         // The rows of each part one after another, in their order. How many each core has for each part is counted first. Then each goes over its rows
         // in blocks: where those of a block go is worked out once for all columns, and stays in the core's nearest cache until they are there. The part
         // of a row is found twice, which costs less than an array as long as all rows that keeps it.
-        var counts = new int[full.Length][];
-        workers.Each(full.Length, chunk =>
+        // There are a few pieces for each core, so that none waits long for one that is slow.
+        var ofPiece = Math.Max(rows / (4 * workers.Count), 8 * Block);
+        var pieces = new List<(CpuRows Part, int From, int To, int Begin)>();
+        for (var i = 0; i < full.Length; i++)
         {
-            var (part, count) = (full[chunk], full[chunk].Count);
-            part.Folds = folds;
+            full[i].Folds = folds;
+            for (var from = 0; from < full[i].Count; from += ofPiece) pieces.Add((full[i], from, (int)Math.Min((long)from + ofPiece, full[i].Count), begins[i]));
+        }
+
+        var counts = new int[pieces.Count][];
+        workers.Each(pieces.Count, chunk =>
+        {
+            var (part, first, end, _) = pieces[chunk];
             var (mine, block) = (counts[chunk] = new int[ranges], new int[Block]);
-            for (var from = 0; from < count; from += Block) part.Choose(new Ranging(block, from, Math.Min(Block, count - from), bits, mine));
+            for (var from = first; from < end; from += Block) part.Choose(new Ranging(block, from, Math.Min(Block, end - from), bits, mine));
         });
         var starts = new int[ranges + 1];
         var next = 0;
         for (var r = 0; r < ranges; r++)
         {
             starts[r] = next;
-            for (var chunk = 0; chunk < full.Length; chunk++) (counts[chunk][r], next) = (next, next + counts[chunk][r]);
+            for (var chunk = 0; chunk < counts.Length; chunk++) (counts[chunk][r], next) = (next, next + counts[chunk][r]);
         }
 
         starts[ranges] = next;
         var listed = arrays?.Rent<int>(rows) ?? new int[rows];
         var apart = new Array[kinds.Length];
         for (var c = 0; c < kinds.Length; c++) apart[c] = kinds[c] == 'w' ? arrays?.Rent<long>(rows) ?? new long[rows] : arrays?.Rent<int>(rows) ?? new int[rows];
-        workers.Each(full.Length, chunk =>
+        workers.Each(pieces.Count, chunk =>
         {
-            var (part, count, begin) = (full[chunk], full[chunk].Count, begins[chunk]);
+            var (part, first, end, begin) = pieces[chunk];
             var (mine, block) = (counts[chunk], new int[Block]);
-            for (var from = 0; from < count; from += Block)
+            for (var from = first; from < end; from += Block)
             {
-                var length = Math.Min(Block, count - from);
+                var length = Math.Min(Block, end - from);
                 part.Choose(new Ranging(block, from, length, bits, null));
                 for (var i = 0; i < length; i++) listed[block[i] = mine[block[i]]++] = begin + from + i;
                 for (var c = 0; c < apart.Length; c++)
@@ -862,7 +872,8 @@ public sealed class CpuRows
             // Rows of few keys stay in the room that there is, and where more than half of it stays full there is more. Whether to go on is
             // decided on the first stretch, and again each time the room is to grow, on the rows since the last time: of s rows of one of g
             // keys alike about s * s / 2g meet a key that was there, so as many as s * s / All or fewer say that there are about half as many
-            // keys as the core has rows, or more. Then a table puts little together. So rows whose keys stop repeating, as those in the
+            // keys as the core has rows, or more. Then a table puts little together. As many as s * s / 2c say that there are more than the c for which a table stays in a cache. With
+            // tables that did not, 10 M rows of 100,000 keys took 50 ms and not 34 on a processor with small caches (2026-12-30). So rows whose keys stop repeating, as those in the
             // order of time may, cost one more growth at most. Rows whose keys begin to repeat after that are put together at the end
             // by Together, which looks at the rows of all cores.
             var isFirst = fed == 0;
@@ -871,7 +882,7 @@ public sealed class CpuRows
             {
                 var since = fed - decidedAt;
                 // Where a row gives many, a core is given more than it was said to be: at least as many as it has had are still to come.
-                if ((since - (Count - decidedKept)) * Math.Max(All, 2 * fed) <= since * since)
+                if ((since - (Count - decidedKept)) * Math.Min(2 * MostInCache, Math.Max(All, 2 * fed)) <= since * since)
                 {
                     // Others may have met what this core has not. While too few have shown their rows it goes on, which is not for long.
                     var keys = Seen?.Show(this) ?? long.MaxValue;
