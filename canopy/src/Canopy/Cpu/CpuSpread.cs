@@ -90,12 +90,13 @@ public sealed class CpuSpread
     [MethodImpl(MethodImplOptions.NoInlining)]
     bool TakeElsewhere(out int fact, out int row)
     {
-        if (Queue is not null) return Queue.Take(out fact, out row);
-        if (Order is not null)
+        if (Order is { } order)
         {
-            Order.Looked = int.MaxValue - Left;
-            return Order.Take(out fact, out row);
+            order.Looked = int.MaxValue - Left;
+            return order.Take(out fact, out row);
         }
+
+        if (Queue is not null) return Queue.Take(out fact, out row);
 
         var isLeft = taken < Given.Count;
         (fact, row) = isLeft ? (Given.Array![Given.Offset + taken], Given.Array[Given.Offset + taken + 1]) : (0, 0);
@@ -168,7 +169,8 @@ public sealed class CpuSpread
         else if (held != uint.MaxValue || !IsFirst(bits, row)) return;
 
         if (IsShared && held == uint.MaxValue) word = (uint)Volatile.Read(ref place);
-        Wait(fact, row, word);
+        if (Order is { } order && fact >= 0) order.Add(fact, row, word);
+        else Wait(fact, row, word);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -186,7 +188,8 @@ public sealed class CpuSpread
         else if (held != 0 || !IsFirst(bits, row)) return;
 
         if (IsShared && held == 0) word = (uint)Volatile.Read(ref place);
-        Wait(fact, row, word);
+        if (Order is { } order && fact >= 0) order.Add(fact, row, word);
+        else Wait(fact, row, word);
     }
 
     /// <summary>
@@ -217,15 +220,15 @@ public sealed class CpuSpread
     void Wait(int fact, int row, uint word)
     {
         if (fact < 0) return;
-        if (Queue is not null)
-        {
-            Queue.Add(fact, BestFirst.Entry(row, word));
-            return;
-        }
-
         if (Order is not null)
         {
             Order.Add(fact, row, word);
+            return;
+        }
+
+        if (Queue is not null)
+        {
+            Queue.Add(fact, BestFirst.Entry(row, word));
             return;
         }
 
