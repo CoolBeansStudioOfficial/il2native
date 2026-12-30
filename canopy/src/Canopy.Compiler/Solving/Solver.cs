@@ -21,6 +21,18 @@ sealed class Solver
 
         public General? General { get; set; } = general;
 
+        /// <summary>What the rule said in the general form before anything was solved.</summary>
+        readonly Solved? began = general is null ? null : Plainly(general);
+
+        /// <summary>Whether it still says that, and carries nothing from row to row.</summary>
+        public bool IsUnchanged => General is { } now && Plan is RunRule && now.Output is Emit && now.Parts.All(p => p is Named) && Plainly(now).Equals(began);
+
+        /// <summary>Whether every row has a result, which is about the row itself.</summary>
+        public bool IsOfEvery => General is { Output: Emit emit } now && now.Condition.Equals(General.True) && emit.Columns.Count > 0 && now.RowVariables.Any(v => v.Equals(emit.Columns[0]));
+
+        /// <summary>With variables that are numbered from the first one on, so that rules which say the same are equal.</summary>
+        static Solved Plainly(General rule) => rule.Renamed(new Numbers()).AsSolution();
+
         /// <summary>Whether it is a repeat that finds no values, so that others may see what it has found so far.</summary>
         public bool MayShare { get; init; }
     }
@@ -66,32 +78,40 @@ sealed class Solver
     public static Pipeline Solve(Pipeline plan, out Pipeline? forCards)
     {
         var (shortest, cardsDiffer) = Shortest.Of(plan.Contents, plan.Outputs, forCards: false);
-        var (solved, meets) = SolveFrom(plan, shortest, Target.Cpu);
+        var (solved, whole, meets) = SolveFrom(plan, shortest, Target.Cpu);
 
-        // Graphics cards meet no lists.
-        forCards = cardsDiffer || meets ? StateMinimizing.Apply(SolveFrom(plan, cardsDiffer ? Shortest.Of(plan.Contents, plan.Outputs, forCards: true).Steps : shortest, Target.Cuda).Solved) : null;
+        // Graphics cards meet no lists. And they go over rows better by the general form, even if it says no more than the rule did.
+        if (cardsDiffer || meets)
+        {
+            var cards = SolveFrom(plan, cardsDiffer ? Shortest.Of(plan.Contents, plan.Outputs, forCards: true).Steps : shortest, Target.Cuda);
+            whole = cards.Whole ?? cards.Solved;
+        }
+
+        forCards = whole is null ? null : StateMinimizing.Apply(whole);
         return RowClasses.Apply(StateMinimizing.Apply(solved));
     }
 
-    static (Pipeline Solved, bool Meets) SolveFrom(Pipeline plan, IReadOnlyList<PlanStep> shortest, Target target)
+    /// <returns>The solution for processors, the one in which every rule that can be is in the general form, and whether lists meet. The second is null if it would be the first.</returns>
+    static (Pipeline Solved, Pipeline? Whole, bool Meets) SolveFrom(Pipeline plan, IReadOnlyList<PlanStep> shortest, Target target)
     {
         var found = General.Find([.. shortest.OfType<RunRule>().Select(s => s.Rule)], [.. shortest.OfType<Repeat>()], plan.Contents);
-        var (solver, solved) = Solve([]);
+        var (solver, solved, whole) = Solve([]);
 
         // Computing a fact again joins the pass that makes it with the one that uses it. Where they are apart all the same, and it
         // is stored for others anyway, reading it is less. It takes no more passes: those there are stay right, because the fact is finished
         // before the pass that reads it, and what it is made from is needed by one rule less.
-        if (solver.atHand.Count > 0) (solver, solved) = Solve([.. solver.atHand]);
-        return (solved, solver.meets);
+        if (solver.atHand.Count > 0) (solver, solved, whole) = Solve([.. solver.atHand]);
+        return (solved, whole, solver.meets);
 
-        (Solver Solver, Pipeline Solved) Solve(HashSet<(string, string)> kept)
+        (Solver Solver, Pipeline Solved, Pipeline? Whole) Solve(HashSet<(string, string)> kept)
         {
             var solver = new Solver(plan, shortest, found, kept) { target = target };
             solver.Tile();
             solver.Eliminate();
             solver.PassThrough();
             solver.Share();
-            return (solver, solver.Combined());
+            var (solved, whole) = solver.Combined();
+            return (solver, solved, whole);
         }
     }
 
@@ -300,7 +320,8 @@ sealed class Solver
     /// <summary>
     /// Puts rules over the same rows into one step wherever neither needs anything that waits for the other.
     /// </summary>
-    Pipeline Combined()
+    /// <returns>The solution in which rules stay as they were if solving left them so, and, if there are such, the one in which they are in the general form too.</returns>
+    (Pipeline Solved, Pipeline? Whole) Combined()
     {
         var alike = Likeness.Of([.. steps.Where(s => s.General is not null).Select(s => s.General!.Rows)], plan.Contents);
         var next = 0;
@@ -311,7 +332,8 @@ sealed class Solver
             [.. steps.Index().Where(s => s.Item.General is not null).Select(s => (s.Index, ruleNames.IndexOf(s.Item.General!.Rule))).Where(r => r.Item2 >= 0)],
             [.. steps.Index().SelectMany(s => Produces(s.Item).Select(f => (s.Index, factNames.IndexOf(f)))).Where(f => f.Item2 >= 0)],
             [.. again.Select(a => (ruleNames.IndexOf(a.Rule), factNames.IndexOf(a.Fact)))]);
-        var (_, order, toRead, with) = Fused.Levels([.. over.Zip(needs, (rows, others) => (rows, (IReadOnlyList<int>)others))], computations);
+        var (_, order, toRead, with, stays) = Fused.Levels(
+            [.. over.Zip(needs, (rows, others) => (rows, (IReadOnlyList<int>)others))], computations, [.. steps.Index().Where(s => s.Item.IsUnchanged).Select(s => (s.Index, s.Item.IsOfEvery))]);
         atHand = [.. toRead.Select(i => again[i])];
 
         var single = steps.Where(s => s.General is null && s.Plan is RunRule).ToList();
@@ -323,7 +345,7 @@ sealed class Solver
         foreach (var step in repeats) step.Plan = (Repeat)step.Plan with { Rules = ((Repeat)step.Plan).Rules.Select(_ => ordered.Dequeue()).ToSeq() };
 
         // Steps that are no pass stay what they are.
-        var (solved, passes) = (new List<PlanStep?>(), new List<List<General>>());
+        var (solved, passes, asTheyWere) = (new List<PlanStep?>(), new List<List<General>>(), new Dictionary<int, PlanStep>());
         foreach (var i in order)
         {
             var step = steps[i];
@@ -333,6 +355,7 @@ sealed class Solver
             }
             else if (with[i] == i)
             {
+                if (stays.Contains(i)) asTheyWere.Add(solved.Count, step.Plan);
                 passes.Add([step.General]);
                 solved.Add(null);
             }
@@ -344,13 +367,18 @@ sealed class Solver
 
         var together = new Queue<Solved>(Passes.Together(passes, plan.Contents));
         List<PlanStep> all = [.. solved.Select(s => s ?? together.Dequeue())];
-        var made = all.SelectMany(s => s is Solved one ? one.Results.Select(r => r.Output) : RulesOf(s).Select(r => r.Output)).OfType<Emit>().Select(e => e.Fact).Distinct().ToList();
-        var stage = new Stage(StageName, plan.Contents.Tables.Where(t => t is InputTable).Select(t => t.Name).ToSeq(), made.ToSeq(), all.ToSeq());
-        var contents = plan.Contents with
+        return asTheyWere.Count == 0 ? (With(all), null) : (With([.. all.Select((step, i) => asTheyWere.GetValueOrDefault(i, step))]), With(all));
+
+        Pipeline With(List<PlanStep> all)
         {
-            Tables = plan.Contents.Tables.Where(t => t is InputTable || made.Contains(t.Name) || plan.Outputs.Contains(t.Name)).ToSeq(),
-            Stages = Seq.Of(stage),
-        };
-        return plan with { Assumes = assumed.ToSeq(), Contents = Knowledge.Of(contents, assumed) };
+            var made = all.SelectMany(s => s is Solved one ? one.Results.Select(r => r.Output) : RulesOf(s).Select(r => r.Output)).OfType<Emit>().Select(e => e.Fact).Distinct().ToList();
+            var stage = new Stage(StageName, plan.Contents.Tables.Where(t => t is InputTable).Select(t => t.Name).ToSeq(), made.ToSeq(), all.ToSeq());
+            var contents = plan.Contents with
+            {
+                Tables = plan.Contents.Tables.Where(t => t is InputTable || made.Contains(t.Name) || plan.Outputs.Contains(t.Name)).ToSeq(),
+                Stages = Seq.Of(stage),
+            };
+            return plan with { Assumes = assumed.ToSeq(), Contents = Knowledge.Of(contents, assumed) };
+        }
     }
 }

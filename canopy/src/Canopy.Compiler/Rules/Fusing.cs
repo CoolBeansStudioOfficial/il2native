@@ -19,6 +19,10 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That a rule computes a fact that other steps make for others too.</summary>
 [Table] public readonly partial record struct Again(int Number, int Rule, int Fact);
 
+/// <summary>That the general form of a step's rule still says what it said before anything was solved, and carries nothing from row to row.</summary>
+/// <param name="IsOfEvery">Whether every row has a result, which is about the row itself.</param>
+[Table] public readonly partial record struct Unchanged(Ref<Equation> Step, bool IsOfEvery);
+
 /// <summary>That a step computes a fact itself that another step makes for others too.</summary>
 /// <param name="Number">The same for all steps that make the fact or compute it for the same rule.</param>
 [Fact(Combine.Any)] public readonly partial record struct Recomputed(int Number, Ref<Equation> Step, Ref<Equation> Maker);
@@ -100,6 +104,15 @@ public readonly record struct PlaceSet(long A, long B, long C, long D);
 /// <summary>The first step of the pass of a step, which is the step itself where it shares none.</summary>
 [Fact(Combine.Min)] public readonly partial record struct PassStart(Ref<Equation> Step, Ref<Equation> First);
 
+/// <summary>That a step shares its pass with others.</summary>
+[Fact(Combine.Any)] public readonly partial record struct HasCompany(Ref<Equation> Step);
+
+/// <summary>
+/// That a step stays the rule that it was, because solving neither changed it nor put others into its pass. Its solution would do the same in other words, and how fast a processor goes over
+/// a loop depends on the words by up to 8 %. Only where every row has a result is the solution better, since nothing has to be put together then.
+/// </summary>
+[Fact(Combine.Any)] public readonly partial record struct StaysAsItWas(Ref<Equation> Step);
+
 /// <summary>The order in which the steps are written: level by level, on each what is no pass first, then the passes, each with its steps together.</summary>
 [Fact(Combine.Only)] public readonly partial record struct StepOrder(Ref<Equation> Step, int Number);
 
@@ -116,7 +129,7 @@ public readonly record struct PlaceSet(long A, long B, long C, long D);
 /// over other rows alone: whatever the first pass over them is in the best order, all of it is ready now, so it can as well come first.
 /// The same holds for a few kinds of rows together that wait only for each other. One of them comes first, so only these are tried.
 /// </remarks>
-[Stage(Reads = [typeof(Equation), typeof(Need), typeof(Equations), typeof(StepRule), typeof(StepFact), typeof(Again)], Rules = [typeof(Nearing), typeof(Preceding), typeof(Searching), typeof(Counting), typeof(Tracing), typeof(Leveling)])]
+[Stage(Reads = [typeof(Equation), typeof(Need), typeof(Equations), typeof(StepRule), typeof(StepFact), typeof(Again), typeof(Unchanged)], Rules = [typeof(Nearing), typeof(Preceding), typeof(Searching), typeof(Counting), typeof(Tracing), typeof(Leveling)])]
 public static class Fusing
 {
     /// <summary>
@@ -151,6 +164,12 @@ public static class Fusing
         join with in other on new { step.Number, step.Step.Over } equals new { with.Number, with.Step.Over }
         where step.Step.Over >= 0
         select new PassWith(step.Step, with.Step);
+
+    [Rule] static Facts<HasCompany> Following(Table<PassWith> all) => from one in all where one.First != one.Step select new HasCompany(one.Step);
+
+    [Rule] static Facts<HasCompany> Leading(Table<PassWith> all) => from one in all where one.First != one.Step select new HasCompany(one.First);
+
+    [Rule] static Facts<StaysAsItWas> Staying(Table<Unchanged> all) => from one in all.Rows where !one.IsOfEvery && !one.Step.HasCompany select new StaysAsItWas(one.Step);
 
     [Rule] static Facts<PassStart> Alone(Table<Equation> steps) => from step in steps.Rows select new PassStart(step, step);
 
@@ -497,5 +516,5 @@ static class Leveling
 }
 
 /// <summary>Puts the steps of a pipeline into passes.</summary>
-[Pipeline(Inputs = [typeof(Equation), typeof(Need), typeof(Equations), typeof(StepRule), typeof(StepFact), typeof(Again)], Stages = [typeof(Fusing)], Outputs = [typeof(Level), typeof(ReadBetter), typeof(PassWith), typeof(StepOrder)])]
+[Pipeline(Inputs = [typeof(Equation), typeof(Need), typeof(Equations), typeof(StepRule), typeof(StepFact), typeof(Again), typeof(Unchanged)], Stages = [typeof(Fusing)], Outputs = [typeof(Level), typeof(ReadBetter), typeof(PassWith), typeof(StepOrder), typeof(StaysAsItWas)])]
 public static partial class PassPlacing;
