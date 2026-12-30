@@ -1,7 +1,9 @@
+using System.Reflection;
 using Canopy;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Solving;
 using Canopy.Cpu;
+using Canopy.Parallel;
 
 namespace CanopyTests;
 
@@ -97,6 +99,92 @@ public class MeetingTests
         foreach (var device in (Device[])[Device.Scalar, .. Devices.Parallel])
         {
             var (expected, given) = ((string, string))host.GetMethod("Of")!.Invoke(null, [rows, device])!;
+            Assert.True(expected == given, $"{device.Name}: {given[..Math.Min(300, given.Length)]}, expected {expected[..Math.Min(300, expected.Length)]}");
+        }
+    }
+
+    /// <summary>
+    /// Two facts are met on their second column, by which each has its rows in order for one row of its first, and nothing is put in order for that. A third table has another order and is looked up. The
+    /// numbers that are met are also negative, which a table has first.
+    /// </summary>
+    [Theory, InlineData(1), InlineData(30), InlineData(3_000)]
+    public void Facts_are_met_in_the_order_that_they_have(int blocks)
+    {
+        var assembly = Build.Load("""
+            using System.Collections.Generic;
+            using System.Linq;
+
+            [Table] public readonly partial record struct Block(int Number);
+            [Table] public readonly partial record struct Edge(Ref<Block> From, Ref<Block> To);
+            [Table] public readonly partial record struct Asked(Ref<Block> At, int Slot);
+            [Table] public readonly partial record struct Stored(Ref<Block> At, int Slot, int What);
+            [Table] public readonly partial record struct Value(int Slot, Ref<Block> At, int What);
+            [Fact(Combine.Any)] public readonly partial record struct Needs(Ref<Block> Block, int Slot);
+            [Fact(Combine.Max)] public readonly partial record struct Writes(Ref<Block> Block, int Slot, int What);
+            [Fact(Combine.Sum)] public readonly partial record struct Given(Ref<Block> To, int Slot, long Sum);
+
+            [Stage(Reads = [typeof(Asked), typeof(Stored)])]
+            public static class Making
+            {
+                [Rule] static Facts<Needs> Need(Table<Asked> all) => from one in all select new Needs(one.At, one.Slot);
+                [Rule] static Facts<Writes> Write(Table<Stored> all) => from one in all select new Writes(one.At, one.Slot, one.What);
+            }
+
+            [Stage(Reads = [typeof(Edge), typeof(Needs), typeof(Writes), typeof(Value)])]
+            public static class Joining
+            {
+                [Rule]
+                static Facts<Given> Give(Table<Edge> edges, Table<Needs> needs, Table<Writes> writes, Table<Value> values) =>
+                    from edge in edges
+                    join need in needs on edge.To equals need.Block
+                    join last in writes on new { Block = edge.From, need.Slot } equals new { last.Block, last.Slot }
+                    join to in values.Rows on new { At = edge.To, need.Slot } equals new { to.At, to.Slot }
+                    select new Given(edge.To, need.Slot, 1000L * last.What + to.What);
+            }
+
+            [Pipeline(Inputs = [typeof(Block), typeof(Edge), typeof(Asked), typeof(Stored), typeof(Value)], Stages = [typeof(Making), typeof(Joining)], Outputs = [typeof(Given)])] public static partial class Flow;
+
+            public static class Host
+            {
+                public static (string, string) Of(int count, Device device)
+                {
+                    var (random, input) = (new System.Random(count), new Flow.Input());
+                    var blocks = input.Block.AddRange([.. Enumerable.Range(0, count).Select(i => new Block(i))]);
+                    var numbers = Enumerable.Range(0, count).ToDictionary(i => blocks[i]);
+                    List<(int From, int To)> edges = [.. Enumerable.Range(0, 2 * count).Select(_ => (random.Next(count), random.Next(count)))];
+                    List<(int At, int Slot)> asked = [.. Enumerable.Range(0, 4 * count).Select(_ => (random.Next(count), random.Next(-5, 6)))];
+                    List<(int At, int Slot, int What)> stored = [.. Enumerable.Range(0, 4 * count).Select(_ => (random.Next(count), random.Next(-5, 6), random.Next(100)))];
+                    List<(int Slot, int At, int What)> values = [.. Enumerable.Range(0, 6 * count).Select(_ => (random.Next(-5, 6), random.Next(count), random.Next(100)))];
+                    foreach (var one in edges) input.Edge.Add(new(blocks[one.From], blocks[one.To]));
+                    foreach (var one in asked) input.Asked.Add(new(blocks[one.At], one.Slot));
+                    foreach (var one in stored) input.Stored.Add(new(blocks[one.At], one.Slot, one.What));
+                    foreach (var one in values) input.Value.Add(new(one.Slot, blocks[one.At], one.What));
+                    var needs = asked.Distinct().ToLookup(a => a.At, a => a.Slot);
+                    var writes = stored.GroupBy(w => (w.At, w.Slot)).ToDictionary(g => g.Key, g => g.Max(w => w.What));
+                    var found = values.ToLookup(v => (v.At, v.Slot), v => v.What);
+                    var sums = new SortedDictionary<(int, int), long>();
+                    foreach (var (from, to) in edges)
+                        foreach (var slot in needs[to])
+                            if (writes.TryGetValue((from, slot), out var what))
+                                foreach (var value in found[(to, slot)]) sums[(to, slot)] = sums.GetValueOrDefault((to, slot)) + 1000L * what + value;
+                    var options = new RunOptions();
+                    while (true)
+                    {
+                        var result = Flow.Run(input, device, options);
+                        if (result.Status == RunStatus.Done)
+                            return (string.Join(",", sums.Select(s => $"{s.Key.Item1} {s.Key.Item2} {s.Value}")), string.Join(",", result.Output!.Given.Select(g => (To: numbers[g.To], g.Slot, g.Sum)).Order().Select(g => $"{g.To} {g.Slot} {g.Sum}")));
+                        if (result.Next is null) return ("", $"{result.Status} {result.Problem}");
+                        options = result.Next;
+                    }
+                }
+            }
+            """);
+        var solution = assembly.GetType("Flow")!.GetProperty("Solution", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!;
+        var program = ((Func<ParallelProgram>)solution.GetValue(null)!)();
+        Assert.All(program.CpuSchedule.Commands.OfType<Lookup>(), lookup => Assert.Null(lookup.Order));
+        foreach (var device in (Device[])[Device.Scalar, .. Devices.Parallel])
+        {
+            var (expected, given) = ((string, string))assembly.GetType("Host")!.GetMethod("Of")!.Invoke(null, [blocks, device])!;
             Assert.True(expected == given, $"{device.Name}: {given[..Math.Min(300, given.Length)]}, expected {expected[..Math.Min(300, expected.Length)]}");
         }
     }
