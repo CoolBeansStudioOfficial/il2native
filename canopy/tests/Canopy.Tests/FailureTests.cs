@@ -1,3 +1,4 @@
+using System.Reflection;
 using Canopy;
 using Canopy.Examples.Coverage;
 using Canopy.WebGpu;
@@ -216,6 +217,93 @@ public class FailureTests
         {
             var (status, rows) = ((RunStatus, long))program.Invoke(null, [device, size])!;
             Assert.True(status == RunStatus.Defect && rows == 0, $"{device.Name}: {status}, and {rows} rows of the later rule");
+        }
+    }
+
+    /// <summary>A card whose driver, from some time on, does nothing of what it is given and says that all of it is done, as drivers do that reset a card because of another program.</summary>
+    sealed class Forgetful(GpuApi card) : GpuApi
+    {
+        public bool Forgets { get; set; }
+
+        public override string? Lost => card.Lost;
+        public override string? Error => card.Error;
+        public override ulong MaxBinding => card.MaxBinding;
+        public override int MaxStorageBuffers => card.MaxStorageBuffers;
+        public override ulong MaxBufferSize => card.MaxBufferSize;
+        public override uint Alignment => card.Alignment;
+        public override bool HasSubgroups => card.HasSubgroups;
+        public override bool SweepsDigits => card.SweepsDigits;
+        public override bool HasWideSubgroups => card.HasWideSubgroups;
+        public override bool IsIntegrated => card.IsIntegrated;
+        public override bool MayBeSlow => card.MayBeSlow;
+        public override bool HasTimestamps => card.HasTimestamps;
+        public override int MostTranslatedAtOnce => card.MostTranslatedAtOnce;
+        public override string? Identity => card.Identity;
+        public override byte[]? Recall(string name) => card.Recall(name);
+        public override void Remember(string name, byte[] value) => card.Remember(name, value);
+        public override void ClearError() => card.ClearError();
+        public override nint Layout((int Type, bool IsDynamic)[] bindings) => card.Layout(bindings);
+        public override nint PipelineLayout(nint first, nint second) => card.PipelineLayout(first, second);
+        public override ValueTask<nint[]> Pipelines(IReadOnlyList<string> texts, nint layout) => card.Pipelines(texts, layout);
+        public override nint NewBuffer(ulong size, ulong usage) => card.NewBuffer(size, usage);
+        public override void DestroyBuffer(nint buffer) => card.DestroyBuffer(buffer);
+        public override nint Group(nint layout, ReadOnlySpan<(nint Buffer, ulong Offset, ulong Size)> buffers) => card.Group(layout, buffers);
+        public override nint Timestamps(uint count) => card.Timestamps(count);
+        public override Func<ValueTask> Mark() => card.Mark();
+        public override ValueTask<T> Read<T>(nint buffer, ulong size, Func<nint, T> look) => card.Read(buffer, size, look);
+        public override void ReleaseGroup(nint group) => card.ReleaseGroup(group);
+        public override void ReleasePipeline(nint pipeline) => card.ReleasePipeline(pipeline);
+        public override void ReleaseLayout(nint layout) => card.ReleaseLayout(layout);
+        public override void ReleasePipelineLayout(nint layout) => card.ReleasePipelineLayout(layout);
+        public override void ReleaseTimestamps(nint timestamps) => card.ReleaseTimestamps(timestamps);
+        public override void Destroy() => card.Destroy();
+        public override void Dispose() => card.Dispose();
+
+        public override void Write(nint buffer, ulong offset, ReadOnlySpan<byte> bytes)
+        {
+            if (!Forgets) card.Write(buffer, offset, bytes);
+        }
+
+        public override void Submit(ReadOnlySpan<nint> recorded)
+        {
+            if (!Forgets) card.Submit(recorded);
+        }
+    }
+
+    /// <summary>What the run before has left behind is not taken for the answer of one that the card never did, and the run after that is right again.</summary>
+    [Fact]
+    public void A_card_that_says_it_has_done_what_it_has_not()
+    {
+        var program = Build.Load("""
+            [Table] public readonly partial record struct N(int X);
+            [Fact(Combine.Sum)] public readonly partial record struct Sum(int Key, int V);
+            [Stage(Reads = [typeof(N)])] public static class S { [Rule] static Facts<Sum> Add(Table<N> ns) => from n in ns.Rows select new Sum(n.X % 3, n.X); }
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(S)], Outputs = [typeof(Sum)])] public static partial class P;
+
+            public static class Host
+            {
+                public static string Of(int first, Device device)
+                {
+                    var input = new P.Input();
+                    for (var i = 0; i < 1_000; i++) input.N.Add(new(first + i));
+                    var result = P.Run(input, device);
+                    return result.Status == RunStatus.Done ? string.Join(" ", result.Output!.Sum.Select(s => $"{s.Key}:{s.V}")) : result.Status.ToString();
+                }
+            }
+            """).GetType("Host")!.GetMethod("Of")!;
+        using var library = WebGpuLibrary.Open(Devices.LibraryPath);
+        foreach (var card in library.Devices.Cast<GpuDevice>())
+        {
+            var open = (Func<ValueTask<GpuApi>>)typeof(GpuDevice).GetFields(BindingFlags.Instance | BindingFlags.NonPublic).First(f => f.FieldType == typeof(Func<ValueTask<GpuApi>>)).GetValue(card)!;
+            Forgetful? api = null;
+            using var device = new GpuDevice(card.Name, card.IsDedicated, async () => api = new(await open()), blocks: true);
+            string Run(int first) => (string)program.Invoke(null, [first, device])!;
+            var right = (string)program.Invoke(null, [7, Device.Scalar])!;
+            Assert.Equal((string)program.Invoke(null, [0, Device.Scalar])!, Run(0));
+            Assert.Equal(right, Run(7));
+            api!.Forgets = true;
+            Assert.Equal(nameof(RunStatus.DeviceLost), Run(100));
+            Assert.Equal(right, Run(7));
         }
     }
 }
