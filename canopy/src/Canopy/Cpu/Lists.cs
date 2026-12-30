@@ -213,6 +213,11 @@ static class Lists
         return members;
     }
 
+    /// <summary>The same for rows whose lists a column says, which are in order already more often than not.</summary>
+    /// <param name="values">What is kept of each row, or null for its number.</param>
+    public static int[] Make(int[] keys, int[]? values, int rows, int places, int[] starts, Func<int, int[]> makeMembers, Workers workers, Arrays arrays) =>
+        MakeSorted(keys, values, rows, places, starts, makeMembers, workers) ?? Make(new ByColumn(keys, values), rows, places, starts, makeMembers, workers, arrays);
+
     /// <summary>
     /// The same for rows that are in the order of their lists already, as the rows of many tables are: their lists are the rows one after another, so
     /// only where each begins has to be found. Null if they are not in order, or some are in a list before the first. One look through the rows says so,
