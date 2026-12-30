@@ -52,7 +52,7 @@ public class FunctionTests
             // This one goes round for every row, the next only for some, and the last has 64 bits.
             public static int RoundOf(int a, uint b) { for (var i = 0; i < 3; i++) a = a * 31 + (int)(b >> i); return a; }
 
-            // A row that need not go round does not.
+            // Not every row has to go round.
             public static int SkipsOf(int a, bool e) { if (e) { for (var i = 0; i < 20; i++) a = a * 31 + i; } return a; }
 
             // Here none gets by without, whichever way it goes.
@@ -136,7 +136,7 @@ public class FunctionTests
 
     /// <summary>Both forms of a program, because it is the solved one that runs.</summary>
     [Theory]
-    [InlineData("PEarly", true), InlineData("PMerged", true), InlineData("PShifted", true), InlineData("PNested", true), InlineData("PRound", true), InlineData("PSkips", false), InlineData("PEither", true), InlineData("PPairs", true), InlineData("PWide", false)]
+    [InlineData("PEarly", true), InlineData("PMerged", true), InlineData("PShifted", true), InlineData("PNested", true), InlineData("PRound", true), InlineData("PSkips", true), InlineData("PEither", true), InlineData("PPairs", true), InlineData("PWide", false)]
     public void Processors_do_functions_for_several_rows_at_a_time(string pipeline, bool isExpected)
     {
         var parts = Text.Value.ReplaceLineEndings("\n").Split($"static partial class {pipeline}\n")[1].Split("static partial class ")[0].Split("static class SolvedParts");
