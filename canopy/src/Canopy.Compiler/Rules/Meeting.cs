@@ -389,7 +389,7 @@ public static class Meeting
         from table in side.Relation.Declared
         where IsInOrder(table)
         from field in table.Columns.Rows
-        where field.Name == order.Name && table.Columns.IndexOf(field) == side.KeysOfSide
+        where field.Name == order.Name && (table.Columns.IndexOf(field) ?? -1) == side.KeysOfSide
         select new IsMetInOrder(side);
 
     static int MostKeys(Ref<Declared> table) => table.Combine == Combining.Union ? table.Columns.Count : table.Keys;
