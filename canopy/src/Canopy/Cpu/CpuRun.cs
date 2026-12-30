@@ -776,16 +776,26 @@ partial class CpuRun
             return;
         }
 
-        var room = arrays.RoomFor(kernel, 0, rows) / parts.Length;
-        var seen = folds != 0 && workers.Count > 1 && parts.Length > 1 ? new SeenTogether(rows, workers) : null;
+        // Where rows are folded, each part has a table and leaves a row for each of its keys, so there are no more of them than cores.
+        var many = folds != 0 ? Math.Min(parts.Length, workers.Count) : parts.Length;
+        var room = arrays.RoomFor(kernel, 0, rows) / many;
+        var seen = folds != 0 && workers.Count > 1 && many > 1 ? new SeenTogether(rows, workers) : null;
         // Rows that are put together say nothing by their order.
         var order = columns.Order = folds != 0 ? OrderFor(kernel, kinds, rows) : null;
-        shares.For(rows, (part, from, to) =>
+        CpuRows Empty(int all) =>
+            new(kinds, arrays, folds != 0 ? CpuRows.FoldingRoom : room) { IsShared = many > 1, IsSet = isSet, Folds = folds, Expected = folds != 0 ? room : 0, All = all, LookTwice = workers.Bounds.LookTwiceRows, Seen = seen };
+        if (folds != 0)
         {
-            var made = parts[part] = new(kinds, arrays, folds != 0 ? CpuRows.FoldingRoom : room) { IsShared = parts.Length > 1, IsSet = isSet, Folds = folds, Expected = folds != 0 ? room : 0, All = (to - from), LookTwice = workers.Bounds.LookTwiceRows, Seen = seen };
-            Run(kernel, from, to, made);
-            if (made.Folds != 0) made.FoldRest();
-        });
+            parts = shares.Share(rows, Math.Max(1, workers.Bounds.TurnRows / Math.Max(1, longest)), () => Empty(rows / many), (made, from, to) => Run(kernel, from, to, made), made =>
+            {
+                if (made.Folds != 0) made.FoldRest();
+            });
+        }
+        else
+        {
+            shares.For(rows, (part, from, to) => Run(kernel, from, to, parts[part] = Empty(to - from)));
+        }
+
         columns.Order = null;
         if (order is not null) Return(order);
         var total = 0L;
@@ -1174,9 +1184,10 @@ partial class CpuRun
         var (isCarried, isFolded, isWritten, isListed) = (along.Measure >= 0 || along.Class >= 0 || along.Totals != 0 || along.States is not [[]], false, false, false);
         foreach (var result in along.Results) (isFolded, isWritten, isListed) = (isFolded | result.Folds != 0, isWritten | result.Bytes >= 0, isListed | (result.Every < 0 && result.Bytes < 0));
 
-        // Where rows are only added up, each part leaves a row for each of its keys, so there are only two parts for each core, which still even out what
-        // they take: one for each took 39 ms and not 23 where keys repeat in the second half of the rows only.
-        var sharing = along.Class < 0 && along.Measure < 0 && isFolded ? workers with { Grain = Math.Max(workers.Grain, rows / (2 * workers.Count) + 1) } : workers;
+        // Where rows are only added up, each part leaves a row for each of its keys, so there are no more parts than cores. What they take is evened out as they go: with parts that nobody
+        // shares, one for each core took 39 ms and not 23 where keys repeat in the second half of the rows only.
+        var isShared = !isCarried && isFolded && !isWritten;
+        var sharing = isShared ? workers with { Grain = Math.Max(workers.Grain, rows / workers.Count + 1) } : workers;
         var parts = sharing.PartsOf(rows);
         if (along.Class < 0 && along.Measure >= 0 && parts > 1 && !PaysToDivide(along, rows, parts)) parts = 1;
         var dividing = sharing.In(parts > 1);
@@ -1252,7 +1263,12 @@ partial class CpuRun
                 Go(from, to, made[2 * part + 1] = Some(state));
                 known[part] = from;
             });
-        if (made[0] is null) dividing.For(rows, (part, from, to) =>
+        if (isShared) made = sharing.Share(rows, workers.Bounds.TurnRows, () => Some([]), (into, from, to) => Run(kernel, from, to, into), into =>
+        {
+            foreach (var result in into.Results)
+                if (result is { Folds: not 0 }) result.FoldRest();
+        });
+        else if (made[0] is null) dividing.For(rows, (part, from, to) =>
         {
             Go(from, known[part], made[halves * part] = Some(starts[part] ?? []));
             if (halves > 1) made[2 * part + 1] ??= Some([], true);
