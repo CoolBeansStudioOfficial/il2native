@@ -214,8 +214,6 @@ sealed class GpuDevice(string name, bool isDedicated, Func<ValueTask<GpuApi>> op
             session.Left = Left;
             session.SubmissionEnded = SubmissionEnded is { } told ? seconds => told(Name, seconds) : null;
             var result = await session.RunAsync(program, input, options, Bounds, AfterSubmit);
-
-
             (Submissions, Waits) = (session.Submissions, session.Waits);
             ready[program] = true;
             return result with { Preparation = opening + session.Preparing };
@@ -224,6 +222,9 @@ sealed class GpuDevice(string name, bool isDedicated, Func<ValueTask<GpuApi>> op
         {
             // Section 4.1 of CANOPY.md: memory that ran out is a run that needs more room, whoever has the rest.
             var asked = (long)(session?.Asked ?? 0);
+
+            // The card may not know itself that it was reset, so the next run does not ask it.
+            if (session is not null && !failure.IsOutOfMemory) session.IsLost = true;
             return failure.IsOutOfMemory
                 ? new(RunStatus.NeedsMoreRoom, $"The card had no memory left for the {asked} bytes asked for.", asked, []) { Next = asked > 0 ? options with { Tried = options.Tried.Refusing(asked) } : null }
                 : new(RunStatus.DeviceLost, failure.Message, 0, []);
@@ -321,7 +322,8 @@ sealed partial class GpuSession : IDisposable
         return views[windows] = result;
     }
 
-    public bool IsLost => api.Lost is not null;
+    /// <summary>Whether the device is gone, as it says itself or as a run has found.</summary>
+    public bool IsLost { get => field || api.Lost is not null; set; }
 
     /// <summary>Through how many bindings kernels see a heap of so many words.</summary>
     int WindowsOf(long room) => (int)((room + (1L << windowBits) - 1) >> windowBits);
