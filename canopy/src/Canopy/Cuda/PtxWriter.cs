@@ -84,7 +84,7 @@ sealed class PtxWriter
     PtxWriter(CudaText kernel, CudaCalls called) => (this.kernel, this.called) = (kernel, called);
 
     /// <summary>What a kernel begins with, before its number of threads. A module gives each of its kernels another name, and so what those call.</summary>
-    const string Threads = "// threads: ", Entry = ".visible .entry kernel(", Function = "function_";
+    const string Threads = "// threads: ", Entry = ".visible .entry kernel(", FarEntry = ".visible .entry far(", Function = "function_";
 
     static readonly CudaText Library = new(CudaLibrary.Text);
 
@@ -97,7 +97,8 @@ sealed class PtxWriter
 
     /// <summary>
     /// The constant by which a kernel says that its blocks may have only so many threads, with more rows for each, which it sees by <c>threads</c>. A block of fewer threads finds its place
-    /// on a processor of the card sooner, but takes longer for its rows. So it is for many rows only.
+    /// on a processor of the card sooner, but takes longer for its rows. So it is for many rows only. Each size is an entry of its own, in which <c>threads</c> is a constant: what only
+    /// the other one does needs no registers there.
     /// </summary>
     public const string FewerThreads = "FEWER_THREADS";
 
@@ -111,21 +112,23 @@ sealed class PtxWriter
     {
         var kernel = new CudaText(text, Library);
         var called = new CudaCalls(kernel);
-        return $"{Threads}{kernel.Threads}{(Said(kernel, FewerThreads) is { } fewer ? $" {fewer}" : "")}\n{string.Concat(called.Apart.Select(f => new PtxWriter(kernel, called).Write(f)))}{new PtxWriter(kernel, called).Write()}";
+        int[] sizes = Said(kernel, FewerThreads) is { } fewer ? [kernel.Threads, int.Parse(fewer, CultureInfo.InvariantCulture)] : [kernel.Threads];
+        var functions = string.Concat(called.Apart.Select(f => new PtxWriter(kernel, called).Write(f)));
+        return $"{Threads}{string.Join(' ', sizes)}\n{functions}{string.Concat(sizes.Select((size, i) => new PtxWriter(kernel, called).Write(i == 0 ? Entry : FarEntry, size)))}";
     }
 
     /// <summary>A module of some kernels, with a name for each, and how many threads its blocks have, usually and where rows are many.</summary>
     /// <param name="functions">What the kernels call that is not in them.</param>
-    public static (string Module, IReadOnlyList<(string Name, BlockSize Threads)> Kernels) Join(IReadOnlyList<string> kernels, string functions = "")
+    public static (string Module, IReadOnlyList<(string Name, string Far, BlockSize Threads)> Kernels) Join(IReadOnlyList<string> kernels, string functions = "")
     {
-        var (module, names) = (new StringBuilder(Header).Append(functions), new List<(string, BlockSize)>());
+        var (module, names) = (new StringBuilder(Header).Append(functions), new List<(string, string, BlockSize)>());
         if (kernels.Any(k => k.Contains(SetEnabled, StringComparison.Ordinal))) module.Append(LeavingOut);
         for (var i = 0; i < kernels.Count; i++)
         {
             var name = $"kernel{i}";
             int[] threads = [.. kernels[i][Threads.Length..kernels[i].IndexOf('\n')].Split(' ').Select(n => int.Parse(n, CultureInfo.InvariantCulture))];
-            names.Add((name, new(threads[0], threads[^1])));
-            module.Append(kernels[i].Replace(Entry, $".visible .entry {name}(").Replace(Function, $"{name}_"));
+            names.Add((name, threads.Length > 1 ? $"{name}_far" : name, new(threads[0], threads[^1])));
+            module.Append(kernels[i].Replace(Entry, $".visible .entry {name}(").Replace(FarEntry, $".visible .entry {name}_far(").Replace(Function, $"{name}_"));
         }
 
         return (module.ToString(), names);
@@ -175,7 +178,7 @@ sealed class PtxWriter
 
     void At(string label) => code.Append(label).Append(":\n");
 
-    string Write()
+    string Write(string entry, int size)
     {
         foreach (var item in kernel.Shared)
         {
@@ -202,7 +205,7 @@ sealed class PtxWriter
         if (Said(kernel, FewerThreads) is not null)
         {
             var threads = Word();
-            Line($"mov.u32 {threads}, %ntid.x");
+            Line($"mov.u32 {threads}, {size}");
             global.Add("threads", new Place.Registers(CudaType.UInt, [threads]));
         }
 
@@ -225,7 +228,7 @@ sealed class PtxWriter
         Write(kernel.Main, global);
         At(end);
         Line("ret");
-        var text = new StringBuilder($"{Entry}.param .u64 state, .param .u64 script, .param .u64 status, .param .u64 counter, .param .u64 handle, .param .u32 rule, .param .align 4 .b8 given[{4 * NumbersGiven}])\n{Limit()}{{\n");
+        var text = new StringBuilder($"{entry}.param .u64 state, .param .u64 script, .param .u64 status, .param .u64 counter, .param .u64 handle, .param .u32 rule, .param .align 4 .b8 given[{4 * NumbersGiven}])\n{Limit()}{{\n");
         return text.Append(Registers()).Append(memory).Append(code).Append("}\n").ToString();
 
         void Given(string parameter, CudaType type)

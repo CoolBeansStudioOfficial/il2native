@@ -141,7 +141,15 @@ sealed unsafe partial class CudaChecks : IDisposable
     /// <summary>What a module begins with whose kernels look first.</summary>
     public static string Beginning => Look;
 
+    // A kernel for blocks of two sizes has an entry for each, with variables of its own.
     string Added(string kernel)
+    {
+        const string Entry = "\n.visible .entry ";
+        var second = kernel.LastIndexOf(Entry, StringComparison.Ordinal);
+        return second > 0 && kernel.IndexOf(Entry, StringComparison.Ordinal) < second ? AddedToOne(kernel[..(second + 1)]) + AddedToOne(kernel[(second + 1)..]) : AddedToOne(kernel);
+    }
+
+    string AddedToOne(string kernel)
     {
         const int LinesBefore = 24;
         var near = Variables().Matches(kernel).Select(m => (Name: m.Groups[1].Value, Size: m.Groups[2].Value)).ToList();
