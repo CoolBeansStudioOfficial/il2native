@@ -150,7 +150,6 @@ public class MeetingTests
                 {
                     var (random, input) = (new System.Random(count), new Flow.Input());
                     var blocks = input.Block.AddRange([.. Enumerable.Range(0, count).Select(i => new Block(i))]);
-                    var numbers = Enumerable.Range(0, count).ToDictionary(i => blocks[i]);
                     List<(int From, int To)> edges = [.. Enumerable.Range(0, 2 * count).Select(_ => (random.Next(count), random.Next(count)))];
                     List<(int At, int Slot)> asked = [.. Enumerable.Range(0, 4 * count).Select(_ => (random.Next(count), random.Next(-5, 6)))];
                     List<(int At, int Slot, int What)> stored = [.. Enumerable.Range(0, 4 * count).Select(_ => (random.Next(count), random.Next(-5, 6), random.Next(100)))];
@@ -172,7 +171,7 @@ public class MeetingTests
                     {
                         var result = Flow.Run(input, device, options);
                         if (result.Status == RunStatus.Done)
-                            return (string.Join(",", sums.Select(s => $"{s.Key.Item1} {s.Key.Item2} {s.Value}")), string.Join(",", result.Output!.Given.Select(g => (To: numbers[g.To], g.Slot, g.Sum)).Order().Select(g => $"{g.To} {g.Slot} {g.Sum}")));
+                            return (string.Join(",", sums.Select(s => $"{s.Key.Item1} {s.Key.Item2} {s.Value}")), string.Join(",", result.Output!.Given.Select(g => (To: int.Parse(g.To.ToString().Split((char)35)[1]), g.Slot, g.Sum)).Order().Select(g => $"{g.To} {g.Slot} {g.Sum}")));
                         if (result.Next is null) return ("", $"{result.Status} {result.Problem}");
                         options = result.Next;
                     }

@@ -426,7 +426,6 @@ public class SpreadTests
                     {
                         var (random, input) = (new System.Random(count + (int)(10 * perNode)), new Spread.Input());
                         var nodes = input.Node.AddRange([.. Enumerable.Range(0, count).Select(i => new Node(i % 1_000 == 7))]);
-                        var numbers = Enumerable.Range(0, count).ToDictionary(i => nodes[i]);
                         var links = Enumerable.Range(0, (int)(count * perNode)).Select(_ => (From: random.Next(count), To: random.Next(count))).ToList();
                         foreach (var (from, to) in links) input.Link.Add(new(nodes[from], nodes[to]));
                         var after = links.ToLookup(l => l.From, l => l.To);
@@ -438,7 +437,7 @@ public class SpreadTests
                         var result = Spread.Run(input, device, options);
                         while (result.Status != RunStatus.Done && result.Next is { } more) result = Spread.Run(input, device, more);
                         if (result.Status != RunStatus.Done) return $"{count} nodes, {perNode} links each: {result.Status} {result.Problem}";
-                        if (!result.Output!.Got.Select(g => numbers[g.Node]).Order().SequenceEqual(expected)) wrong += $" {count} nodes with {perNode} links each;";
+                        if (!result.Output!.Got.Select(g => int.Parse(g.Node.ToString().Split((char)35)[1])).Order().SequenceEqual(expected)) wrong += $" {count} nodes with {perNode} links each;";
                         options = result.Next ?? options;
                     }
 
