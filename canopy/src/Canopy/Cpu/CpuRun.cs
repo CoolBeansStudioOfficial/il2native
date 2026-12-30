@@ -463,15 +463,16 @@ partial class CpuRun
         var rows = counts[mark.Rows];
         var kernel = program.Cpu[mark.Kernel];
         var factRows = mark.Swept >= 0 ? counts[mark.SweptRows] : 0;
-        if (mark.Swept >= 0 && rows > (long)workers.Bounds.SweptLinks * factRows)
+        var all = mark.Waiting >= 0 ? (int)Math.Min((long)rows + counts[mark.Waiting], int.MaxValue) : rows;
+        if (mark.Swept >= 0 && all > (long)workers.Bounds.SweptLinks * factRows)
         {
             columns.Frontier = Sweep();
             return;
         }
 
-        var parts = Over(false);
+        var parts = Over(rows, false);
 
-        // The lists are needed. A kernel of rows that could be gone over again may say what is so by bits alone.
+        // The lists are needed, so what waits is not gone over. A kernel of rows that could be gone over again may say what is so by bits alone.
         if (mark.Swept >= 0)
         {
             counts[mark.Left] = 1;
@@ -480,10 +481,10 @@ partial class CpuRun
 
         columns.Frontier = parts;
 
-        CpuSpread[] Over(bool onlyMarks)
+        CpuSpread[] Over(int count, bool onlyMarks)
         {
-            var made = new CpuSpread[workers.PartsOf(rows)];
-            workers.For(rows, (part, from, to) => Run(kernel, from, to, new("") { Spread = made[part] = new() { IsShared = made.Length > 1, OnlyMarks = onlyMarks } }));
+            var made = new CpuSpread[workers.PartsOf(count)];
+            workers.For(count, (part, from, to) => Run(kernel, from, to, new("") { Spread = made[part] = new() { IsShared = made.Length > 1, OnlyMarks = onlyMarks } }));
             return made;
         }
 
@@ -501,7 +502,7 @@ partial class CpuRun
             for (var pass = 0; pass < Passes; pass++)
             {
                 Array.Copy(bits, known, words);
-                Over(true);
+                Over(all, true);
                 found = New(bits, known);
                 if (!(found * Much > factRows || found > 0 && previous > found * Less)) break;
                 previous = found;

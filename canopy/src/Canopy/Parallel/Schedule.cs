@@ -451,7 +451,12 @@ public sealed record Count(int Kernel, int Rows, int[] Reads, int[] Counts, int 
 /// <param name="SweptRows">How many rows the fact could have.</param>
 /// <param name="Unspread">The bits from which the <see cref="Push"/> begins. Nothing is left there if running the kernel again found all that there is.</param>
 /// <param name="Left">A row count that gets zero in that case, so that the lists are not built, and something else if not.</param>
-public sealed record Mark(int Kernel, int Rows, int[] Reads, int[] Counts, int[] Marks, int Changed, int Swept = -1, int SweptRows = -1, int Unspread = -1, int Left = -1) : Command;
+/// <param name="Waiting">
+/// The rows of the rules that wait, which come after all others and are not among <paramref name="Rows"/>, or -1 if they are. A processor leaves them out where it builds the lists: once lists
+/// are there, going over all rows before finds nothing that they would not.
+/// </param>
+public sealed record Mark(
+    int Kernel, int Rows, int[] Reads, int[] Counts, int[] Marks, int Changed, int Swept = -1, int SweptRows = -1, int Unspread = -1, int Left = -1, int Waiting = -1) : Command;
 
 /// <summary>
 /// Makes all facts of a repeat at once, without rounds. A new fact is taken by whoever has nothing to do, and gives more. If a table turns out to

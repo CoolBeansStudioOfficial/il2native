@@ -194,6 +194,9 @@ static class Spread
 
     public static Label AllStarts(int repeat) => Made(Parameter.Total, Mark, repeat, 0);
 
+    /// <summary>The rows of the rules that wait, where a processor may go over them again and again. See <see cref="Parallel.Mark"/>.</summary>
+    public static Label AllAgain(int repeat) => Made(Parameter.Total, Mark, repeat, 1);
+
     static int Chunk(int rule) => rule / MostCounted;
 
     public static Label AllCounted(int repeat, int rule) => new(Parameter.Total, PlaceOf(Counts, repeat, Chunk(rule)), 0);
@@ -578,6 +581,7 @@ public static class SpreadDividing
         7 => one.Do != CommandKind.Mark ? Hand.Nothing() : one.In.IsSwept && one.In.Grows.At(0) is { } fact ? Hand.Count(RowsFor(fact)) : Hand.Number(-1),
         8 => one.Do != CommandKind.Mark ? Hand.Nothing() : one.In.IsSwept && !IsCpu(one.In) ? Hand.Column(Spread.NewOf(one.Of, false)) : Hand.Number(-1),
         9 => one.Do != CommandKind.Mark ? Hand.Nothing() : one.In.IsSwept ? Hand.NewCount() : Hand.Number(-1),
+        10 => one.Do != CommandKind.Mark ? Hand.Nothing() : one.In.IsSwept && IsCpu(one.In) ? Hand.Count(Spread.AllAgain(FirstOf(one.In))) : Hand.Number(-1),
         _ => Hand.Nothing(),
     };
 
@@ -586,6 +590,9 @@ public static class SpreadDividing
 
     /// <summary>The fact of a repeat that is searched for from many starts, which is then its only one.</summary>
     static Ref<GrownFact>? SearchedFact(Ref<SpreadRepeat> repeat) => repeat.Grows.At(0) is { } fact && WaitFinding.IsSearched(fact) ? fact : null;
+
+    /// <summary>Whether rows count as those of rules that wait, which a processor leaves out where it builds lists.</summary>
+    static bool IsAgain(Ref<SpreadCommand> one) => one.What == Spread.Starts && IsCpu(one.In) && one.Rule is { } rule && rule.MustWait;
 
     static Handed WithoutKernel(Ref<SpreadCommand> one, int number) => one.Do switch
     {
@@ -599,7 +606,7 @@ public static class SpreadDividing
         },
         CommandKind.Tally => number switch
         {
-            0 => Hand.Count(one.What == Spread.CountedRows && one.Rule is { } rule ? Spread.AllCounted(FirstOf(one.In), NumberOf(rule)) : Spread.AllStarts(FirstOf(one.In))),
+            0 => Hand.Count(one.What == Spread.CountedRows && one.Rule is { } rule ? Spread.AllCounted(FirstOf(one.In), NumberOf(rule)) : IsAgain(one) ? Spread.AllAgain(FirstOf(one.In)) : Spread.AllStarts(FirstOf(one.In))),
             1 => one.What == Spread.Earlier ? Hand.Said(Giving.Earlier) : Hand.Count(one.Rows), _ => Hand.Nothing(),
         },
         CommandKind.Loop => number switch { 0 => Hand.Number(0), 1 => Hand.Rounds(Parallel.Rounds.Waits), _ => Hand.Nothing() },
