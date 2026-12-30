@@ -52,7 +52,7 @@ sealed unsafe class CudaSession : IDisposable
     readonly ulong mostRoom;
     readonly bool leavesOut;
     readonly Dictionary<string, (nint Function, BlockSize Threads)> commands = [];
-    readonly Dictionary<ParallelProgram, (IReadOnlyList<(nint, int)> Kernels, IReadOnlyList<nint> Modules)> kernels = [];
+    readonly Dictionary<ParallelProgram, (IReadOnlyList<(nint, BlockSize)> Kernels, IReadOnlyList<nint> Modules)> kernels = [];
     readonly Dictionary<(ParallelProgram Program, bool Capture, bool IsLarge, bool IsAmple, bool IsFar, bool Carries, CudaBounds Bounds), Prepared> programs = [];
 
     readonly IReadOnlyList<nint> own;
