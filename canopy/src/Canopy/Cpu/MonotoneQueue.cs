@@ -130,20 +130,23 @@ sealed class MonotoneQueue(bool isLargest, int[][] words, int most = int.MaxValu
 
     void Place(int fact, long entry) => far[32 - BitOperations.LeadingZeroCount(RankOf(entry) ^ divided)].Add((fact, entry));
 
-    /// <summary>Everything that is still there, in no order.</summary>
-    public IEnumerable<(int Fact, long Entry)> Rest
+    /// <summary>Everything that is still there of each fact, in no order. All other cores wait for this, so it goes along the buckets that have anything and copies.</summary>
+    public List<long>[] Rest(int facts)
     {
-        get
-        {
-            for (var at = 0; at < Window; at++)
+        List<long>[] rest = [.. Enumerable.Range(0, facts).Select(_ => new List<long>(facts == 1 ? Count : 0))];
+        for (var word = 0; word < filled.Length; word++)
+            for (var left = filled[word]; left != 0; left &= left - 1)
             {
+                var at = 64 * word + BitOperations.TrailingZeroCount(left);
                 var rank = current + ((uint)at - current & (Window - 1));
-                for (var i = rank == current ? taken : 0; i < counts[at]; i++)
-                    yield return ((int)(near[at][i] >> 32), BestFirst.Entry((int)near[at][i], isLargest ? ~rank : rank));
+                var (value, bucket) = (isLargest ? ~rank : rank, near[at]);
+                for (var i = rank == current ? taken : 0; i < counts[at]; i++) rest[(int)(bucket[i] >> 32)].Add(BestFirst.Entry((int)bucket[i], value));
             }
 
-            foreach (var one in far.SelectMany(b => b)) yield return one;
-        }
+        foreach (var bucket in far)
+            foreach (var (fact, entry) in bucket)
+                rest[fact].Add(entry);
+        return rest;
     }
 
     /// <summary>Empties the bucket that has been gone through.</summary>
