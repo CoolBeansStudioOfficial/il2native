@@ -454,6 +454,8 @@ sealed unsafe class NativeGpu : GpuApi
 
     public override void Dispose()
     {
+        foreach (var one in staging)
+            if (one != 0) DestroyBuffer(one);
         native.QueueRelease(queue);
         native.DeviceDestroy(device);
         native.DeviceRelease(device);
