@@ -387,7 +387,7 @@ public enum Happening
     Reads = [
         typeof(AtOnceBody),
         typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(Seek), typeof(SideStep),
-        typeof(IsSearched), typeof(IsSharedSide), typeof(IsInForeign), typeof(SameSide), typeof(UnitedRepeat), typeof(GrownFact), typeof(IsLookedFor), typeof(StillGrows), typeof(FactRead),
+        typeof(IsSearched), typeof(IsMetInOrder), typeof(IsSharedSide), typeof(IsInForeign), typeof(SameSide), typeof(UnitedRepeat), typeof(GrownFact), typeof(IsLookedFor), typeof(StillGrows), typeof(FactRead),
         typeof(GrownOf), typeof(CutAt), typeof(SetSource)])]
 public static class Arrivals
 {
@@ -473,7 +473,7 @@ public static class Arrivals
         join step in steps.Rows on new { side.User, side.Number } equals new { step.User, step.Number }
         select new BodyTask(one.In, one.Body, one.Place, step.Step.Number + 1, (IsBucketed(side) && !IsChain(side)) || one.Do == Task.At ? Task.Define : Task.Run, step.Step, 0);
 
-    [Rule] static Facts<BucketsAt> OwnBuckets(Table<Seek> sides) => from side in sides.Rows where !side.IsSearched && !side.IsSharedSide select new BucketsAt(side, Times.Of(side.User.Number, 2 * side.Number));
+    [Rule] static Facts<BucketsAt> OwnBuckets(Table<Seek> sides) => from side in sides.Rows where side.IsMetInOrder || (!side.IsSearched && !side.IsSharedSide) select new BucketsAt(side, Times.Of(side.User.Number, 2 * side.Number));
 
     [Rule]
     static Facts<BucketsAt> OtherBuckets(Table<Seek> sides, Table<SameSide> same) =>
@@ -524,7 +524,7 @@ public static class NestingOfBodies
 [Stage(
     Reads = [
         typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(Keeps),
-        typeof(NextCame), typeof(BodyTask), typeof(Seek), typeof(SideKey), typeof(SideRows), typeof(FactRead), typeof(IsSearched), typeof(IsLookedFor), typeof(StillGrows), typeof(IsChainJoin), typeof(IsChainSide), typeof(WordsOfSide), typeof(BucketsAt), typeof(OrderKey), typeof(NeededTotal), typeof(GoesToGroup),
+        typeof(NextCame), typeof(BodyTask), typeof(Seek), typeof(SideKey), typeof(SideRows), typeof(FactRead), typeof(IsSearched), typeof(IsMetInOrder), typeof(IsLookedFor), typeof(StillGrows), typeof(IsChainJoin), typeof(IsChainSide), typeof(WordsOfSide), typeof(BucketsAt), typeof(OrderKey), typeof(NeededTotal), typeof(GoesToGroup),
         typeof(MetWith), typeof(IsMeeting), typeof(MetPlace), typeof(MetSides), typeof(MetOrder), typeof(OnlyCounted), typeof(KeepsLists), typeof(LoopBelow), typeof(ListVaries),
         typeof(HandedTo), typeof(TableColumn), typeof(NestedHanded), typeof(NestedHandedBefore), typeof(LastNestedHanded), typeof(GrownOf), typeof(GrownFact), typeof(IsOnlyGoneThrough), typeof(ReferenceList), typeof(IsInFlow), typeof(IsFlowTask), typeof(MetBefore), typeof(RootRow), typeof(SetSource), typeof(IsListSet), typeof(CutSet), typeof(SharedPairs), typeof(ReadsSharedPairs)])]
 public static class BodyTelling
@@ -700,7 +700,7 @@ public static class BodyTelling
     static Facts<Happens> Searches(Table<BodyTask> all, Table<Seek> sides) =>
         from one in all.Rows
         join side in sides.Rows on one.Node equals side.User
-        where FindsRows(one, side) && side.IsSearched && IsAsked(one, side)
+        where FindsRows(one, side) && side.IsSearched && IsAsked(one, side) && !MetJoins.Meets(one.Node)
         select new Happens(
             one.In, one.Body, new Moment(one.Place, one.Part, Finds + side.Number), Happening.Search, side.Number, Nowhere(), Of(one.Node, RoleOf(side, Marks.Start)), Of(one.Node, RoleOf(side, Marks.Count)), Marks.Kernel(), one.Node, null, Nowhere());
 
@@ -769,14 +769,36 @@ public static class BodyTelling
 
     // Lists that are met. Each begins where the rows of its key do in its bucket, which are in the order of their values.
 
-    static Label ValuesOf(Ref<Partition> target, int place) => new(Parameter.LookupValues, place + 1, 0);
+    static Label ValuesOf(Ref<Seek> side, int place) => side.IsSearched ? new(Parameter.ApplyWrites, place, (int)side.WordsOfSide + 1) : new(Parameter.LookupValues, place + 1, 0);
+
+    static Mark FirstMet(Ref<Seek> side) => Of(side.User, side.IsSearched ? RoleOf(side, Marks.Start) : Marks.MetFirst);
+
+    // Where a list is in its table as it is, its rows are searched for before any is given, also those of a join that comes later.
+    [Rule]
+    static Facts<Happens> SearchesFar(Table<BodyTask> all, Table<MetWith> met, Table<Seek> sides) =>
+        from one in all.Rows
+        where Arrivals.GoesOnRows(one.Do) && one.Node.IsMeeting
+        join other in met on one.Node equals other.Near
+        join side in sides.Rows on other.Far equals side.User
+        where side.Number == 0 && side.IsSearched
+        select new Happens(
+            one.In, one.Body, new Moment(one.Place, one.Part, Finds), Happening.Search, 0, Nowhere(), Of(other.Far, RoleOf(side, Marks.Start)), Of(other.Far, RoleOf(side, Marks.Count)), Marks.Kernel(), other.Far, null, Nowhere());
+
+    [Rule]
+    static Facts<Reckoning> EndsOfSearched(Table<BodyTask> all, Table<Seek> sides) =>
+        from one in all.Rows
+        where Arrivals.GoesOnRows(one.Do) && MetJoins.IsOfMeet(one.Node)
+        join side in sides.Rows on one.Node equals side.User
+        where side.Number == 0 && side.IsSearched
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, Marks.MetFirst + 1), Reckoned.Operation, (int)BinaryKind.Add, Nowhere(), Nowhere(), null, Of(one.Node, RoleOf(side, Marks.Start)), Of(one.Node, RoleOf(side, Marks.Count)), Marks.Kernel());
 
     [Rule]
     static Facts<Reckoning> BoundsOfMet(Table<BodyTask> all, Table<Seek> sides) =>
         from one in all.Rows
         where Arrivals.GoesOnRows(one.Do) && MetJoins.IsOfMeet(one.Node)
         join side in sides.Rows on one.Node equals side.User
-        where side.Number == 0
+        where side.Number == 0 && !side.IsSearched
         from place in side.BucketsAt
         from slot in one.In.Slots.Part(0, 2).Rows
         select new Reckoning(
@@ -791,7 +813,7 @@ public static class BodyTelling
         where side.Number == 0
         from place in side.BucketsAt
         select new Happens(
-            one.In, one.Body, new Moment(one.Place, one.Part, 1), Happening.MeetSide, 0, ValuesOf(one.In, place), Of(one.Node, Marks.MetFirst), Of(one.Node, Marks.MetFirst + 1), Of(one.Node, Marks.Member), one.Node, null,
+            one.In, one.Body, new Moment(one.Place, one.Part, 1), Happening.MeetSide, 0, ValuesOf(side, place), FirstMet(side), Of(one.Node, Marks.MetFirst + 1), Of(one.Node, Marks.Member), one.Node, null,
             Nowhere());
 
     [Rule]
@@ -803,7 +825,7 @@ public static class BodyTelling
         where side.Number == 0
         from place in side.BucketsAt
         select new Happens(
-            one.In, one.Body, new Moment(one.Place, one.Part, 1), Happening.MeetSide, (int)other.Far.MetPlace, ValuesOf(one.In, place), Of(other.Far, Marks.MetFirst), Of(other.Far, Marks.MetFirst + 1), Of(other.Far, Marks.Member), other.Far, null,
+            one.In, one.Body, new Moment(one.Place, one.Part, 1), Happening.MeetSide, (int)other.Far.MetPlace, ValuesOf(side, place), FirstMet(side), Of(other.Far, Marks.MetFirst + 1), Of(other.Far, Marks.Member), other.Far, null,
             Nowhere());
 
     [Rule]
@@ -830,7 +852,7 @@ public static class BodyTelling
         where side.Number == 0
         from place in side.BucketsAt
         select new Happens(
-            one.In, one.Body, new Moment(other.Place, other.Part, 1), Happening.KeepList, 256 * (int)one.Node.MetSides, ValuesOf(one.In, place), Of(one.Node, Marks.MetFirst), Of(one.Node, Marks.MetFirst + 1),
+            one.In, one.Body, new Moment(other.Place, other.Part, 1), Happening.KeepList, 256 * (int)one.Node.MetSides, ValuesOf(side, place), Of(one.Node, Marks.MetFirst), Of(one.Node, Marks.MetFirst + 1),
             Marks.Kernel(), one.Node, null, Nowhere());
 
     [Rule]
@@ -845,7 +867,7 @@ public static class BodyTelling
         where side.Number == 0
         from place in side.BucketsAt
         select new Happens(
-            one.In, one.Body, new Moment(other.Place, other.Part, 1), Happening.KeepList, 256 * (int)one.Node.MetSides + (int)far.Far.MetPlace, ValuesOf(one.In, place), Of(far.Far, Marks.MetFirst), Of(far.Far, Marks.MetFirst + 1),
+            one.In, one.Body, new Moment(other.Place, other.Part, 1), Happening.KeepList, 256 * (int)one.Node.MetSides + (int)far.Far.MetPlace, ValuesOf(side, place), Of(far.Far, Marks.MetFirst), Of(far.Far, Marks.MetFirst + 1),
             Marks.Kernel(), one.Node, null, Nowhere());
 
     [Rule]

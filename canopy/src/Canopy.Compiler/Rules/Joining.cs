@@ -34,6 +34,11 @@ public enum WalkPlace { Rule, Inner, Other }
 /// <summary>For a key of a join that is one word: a number that is the same for the same expression on the left side. Or -1 for others.</summary>
 [Table] public readonly partial record struct KeyShape(Ref<WalkStep> Join, int Key, int Shape);
 
+/// <summary>For a key of a join: which table its other rows are of, and what a list of them would cost that the join meets others with, if this were its last key.</summary>
+/// <param name="Table">The number of the table, or -1 if they are of none.</param>
+/// <param name="IsInTable">Whether the table has the rows of the join's other keys together and in the order of this one, so that no list has to be made.</param>
+[Table] public readonly partial record struct KeyList(Ref<WalkStep> Join, int Key, int Table, bool IsInTable);
+
 /// <summary>A variable, and where it is defined: by a step, or by the rows that all begins with.</summary>
 [Table] public readonly partial record struct WalkVariable(Ref<Walk> Of, Ref<WalkStep>? By);
 
@@ -132,6 +137,12 @@ public enum WalkPlace { Rule, Inner, Other }
 /// <summary>The number that <see cref="KeyShape"/> has for the key that is late.</summary>
 [Fact(Combine.Only)] public readonly partial record struct LateShape(Ref<WalkStep> Far, Ref<WalkStep> Near, int Shape);
 
+/// <summary>That the list that a far join would meet a near one with is in its table as it is.</summary>
+[Fact(Combine.Union)] public readonly partial record struct IsAtHandFor(Ref<WalkStep> Far, Ref<WalkStep> Near);
+
+/// <summary>That two joins of the same rows look for rows of the same table, so that lists made for one serve the other.</summary>
+[Fact(Combine.Union)] public readonly partial record struct SharesTable(Ref<WalkStep> Join, Ref<WalkStep> Other);
+
 /// <summary>Rows with a step that goes over more rows.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsDeep(Ref<Walk> Walk);
 
@@ -217,7 +228,7 @@ public enum TurnKind
 [Fact(Combine.Union)] public readonly partial record struct EarlyAmong(Ref<WalkStep> Join, int Key);
 
 [Stage(
-    Reads = [typeof(Walk), typeof(WalkStep), typeof(WalkVariable), typeof(StepUse), typeof(EndUse), typeof(KeyUse), typeof(JoinKey), typeof(KeyShape)],
+    Reads = [typeof(Walk), typeof(WalkStep), typeof(WalkVariable), typeof(StepUse), typeof(EndUse), typeof(KeyUse), typeof(JoinKey), typeof(KeyShape), typeof(KeyList)],
     Rules = [typeof(Homing), typeof(Containing), typeof(Ranking), typeof(Tabling), typeof(Fitting), typeof(MeetingJoins), typeof(Splitting), typeof(CircleWays), typeof(Recipes)])]
 public static class Joining
 {
@@ -440,6 +451,18 @@ static class Fitting
         where shape.Shape >= 0
         select new LateShape(one.Far, one.Near, shape.Shape);
 
+    [Rule]
+    static Facts<IsAtHandFor> AtHand(Table<LateOf> all, Table<KeyList> lists) =>
+        from one in all join list in lists.Rows on new { Join = one.Far, one.Key } equals new { list.Join, list.Key } where list.IsInTable select new IsAtHandFor(one.Far, one.Near);
+
+    [Rule]
+    static Facts<SharesTable> OfOneTable(Table<KeyList> lists, Table<KeyList> others) =>
+        from one in lists.Rows
+        where one.Key == 0 && one.Table >= 0
+        join other in others.Rows on new { one.Join.Of, one.Table, Key = 0 } equals new { other.Join.Of, other.Table, other.Key }
+        where one.Join != other.Join
+        select new SharesTable(one.Join, other.Join);
+
     [Rule] static Facts<IsDeep> Deep(Table<WalkStep> steps) => from step in steps.Rows where step.GoesOver select new IsDeep(step.Of);
 
     // Several late keys, a late key that uses more than the near join has found, one that is not of one word, or nothing to be found before.
@@ -494,11 +517,14 @@ static class MeetingJoins
         where !pair.Near.FitsSome && !pair.Near.HasBetween && pair.Far.FitWith.Contains(pair.Near)
         select new MeetsNear(pair.Far, pair.Near);
 
+    // Two lists pay by themselves: only what both have is gone over. A third one saves less, since what is left is few and is looked up one by one, so it is not made for that alone. A table of a
+    // million rows put in order for lists of a few cost a front end more than all that it saved.
     [Rule]
     static Facts<MeetsNear> Further(Table<MeetsNear> all, Table<NextJoin> pairs, Table<LateShape> shapes, Table<LateShape> others) =>
         from one in all
         join pair in pairs on one.Far equals pair.Near
         where !pair.Near.HasBetween && pair.Far.FitWith.Contains(one.Near)
+        where pair.Far.IsAtHandFor.Contains(one.Near) || pair.Far.SharesTable.Contains(one.Near) || pair.Far.SharesTable.Contains(one.Far)
         join shape in shapes on new { one.Far, one.Near } equals new { shape.Far, shape.Near }
         join other in others on new { pair.Far, one.Near } equals new { other.Far, other.Near }
         where shape.Shape == other.Shape
@@ -661,7 +687,7 @@ static class Tabling
 
 /// <summary>Puts the joins of rules in order.</summary>
 [Pipeline(
-    Inputs = [typeof(Walk), typeof(WalkStep), typeof(WalkVariable), typeof(StepUse), typeof(EndUse), typeof(KeyUse), typeof(JoinKey), typeof(KeyShape)],
+    Inputs = [typeof(Walk), typeof(WalkStep), typeof(WalkVariable), typeof(StepUse), typeof(EndUse), typeof(KeyUse), typeof(JoinKey), typeof(KeyShape), typeof(KeyList)],
     Stages = [typeof(Joining)],
     Outputs = [typeof(Met), typeof(KeepsWhatMeets), typeof(BuiltLine), typeof(PlainLine), typeof(TurnedLine), typeof(TurnedKey), typeof(WayTake)])]
 public static partial class JoinPlacing;

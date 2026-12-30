@@ -10,6 +10,7 @@ sealed class Joins
     Looked looked = null!;
     Walked walked = null!;
     Target target;
+    Seq<TableDeclaration> tables = null!;
 
     /// <summary>The expressions that keys have on the left side, by their numbers.</summary>
     readonly Dictionary<Expr, int> shapes = [];
@@ -125,7 +126,7 @@ sealed class Joins
 
     static List<(Rule Rule, IReadOnlyList<Rule> Turned)> Placed(IReadOnlyList<((Rule Rule, bool IsCounted, Seq<string>? Grows) Given, int Number)> rules, Looked looked, bool isFirstRound, Target target, Library contents)
     {
-        var joins = new Joins { looked = looked, target = target };
+        var joins = new Joins { looked = looked, target = target, tables = contents.Tables };
         var all = rules.Select(r =>
         {
             var (rule, isCounted, grows) = r.Given;
@@ -207,8 +208,10 @@ sealed class Joins
         if (step is Join { LeftKeys: var keys })
             for (var k = 0; k < keys.Count; k++) input.KeyUse.AddRange([.. VariablesOf(keys[k]).Where(variables.ContainsKey).Select(v => new KeyUse(place, k, variables[v]))]);
         var over = looked.GoesOver[step];
-        if (step is Join { LeftKeys: var all })
+        if (step is Join { LeftKeys: var all } looking)
         {
+            var (table, columns) = ColumnsOf(looking);
+            input.KeyList.AddRange([.. Enumerable.Range(0, all.Count).Select(k => new KeyList(place, k, table, IsInTable(looking, table, columns, k)))]);
             input.JoinKey.AddRange([.. Enumerable.Range(0, all.Count).Select(k => new JoinKey(place, k))]);
             input.KeyShape.AddRange([.. all.Select((key, k) => new KeyShape(place, k, looked.OneWord.Contains(key) ? Shape(key) : -1))]);
         }
@@ -228,6 +231,23 @@ sealed class Joins
         links.Add(link);
         return link;
     }
+
+    /// <summary>The number of the table that the other rows of a join are of, or -1, and for each of its keys which column of that it is, or -1.</summary>
+    (int Table, int[] Columns) ColumnsOf(Join join)
+    {
+        var rows = join.Right;
+        while (rows is Filter or Let or Present) rows = (Relation)Nodes.Children(rows).First();
+        if (rows is not Scan scan) return (-1, []);
+        var table = tables.Index().Where(t => t.Item.Name == scan.Table).Select(t => t.Index).DefaultIfEmpty(-1).First();
+        if (table < 0) return (-1, []);
+        return (table, [.. join.RightKeys.Select(key => key is ColumnOf { Row: Local row } column && row.Id == scan.Row.Id
+            ? tables[table].Columns.Index().Where(c => c.Item.Name == column.Name).Select(c => c.Index).DefaultIfEmpty(-1).First() : -1)]);
+    }
+
+    /// <summary>Whether a table has rows with the same values of all keys but one together, in the order of that one: facts are in the order of their columns.</summary>
+    bool IsInTable(Join join, int table, int[] columns, int last) =>
+        table >= 0 && join.Right is Scan && tables[table] is FactTable { Nesting: 0, Limit: 0 } fact && fact.Columns[0].Type is RefType && columns[last] == columns.Length - 1
+        && columns.Where((_, k) => k != last).Order().SequenceEqual(Enumerable.Range(0, columns.Length - 1));
 
     int Shape(Expr key) => shapes.TryGetValue(key, out var number) ? number : shapes[key] = shapes.Count;
 
