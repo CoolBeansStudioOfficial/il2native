@@ -494,17 +494,19 @@ partial class CpuRun
         // found has not been gone on with.
         CpuSpread[] Sweep()
         {
-            const int Passes = 17, Much = 64, Less = 8;
+            const int Passes = 17, Much = 64, Less = 8, More = 2;
             var bits = columns.Narrow(mark.Swept);
             var words = (factRows + 31) / 32;
             var known = arrays.Rent<int>(words);
-            var (previous, found) = (0L, 0L);
+            var (previous, found, spare) = (0L, 0L, More);
             for (var pass = 0; pass < Passes; pass++)
             {
                 Array.Copy(bits, known, words);
                 Over(all, true);
                 found = New(bits, known);
-                if (!(found * Much > factRows || found > 0 && previous > found * Less)) break;
+
+                // Where little is left, and less than before, the lists for it would cost as much as several passes, and one or two are mostly enough.
+                if (found == 0 || (found * Much <= factRows && previous <= found * Less && (previous <= found || spare-- == 0))) break;
                 previous = found;
             }
 
