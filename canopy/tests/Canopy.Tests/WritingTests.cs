@@ -8,7 +8,7 @@ public class WritingTests
     const int Texts = 260;
 
     /// <summary>Each row writes one of many texts, numbers, and the bytes of a name again and again, more than one kernel of a card stores.</summary>
-    static readonly string Source = $$"""
+    static string SourceOf(int parts) => $$"""
         using System.Linq;
 
         [Table] public readonly partial record struct Item(int Kind, long Number, bool IsLong, Range<byte> Name);
@@ -32,7 +32,7 @@ public class WritingTests
 
             static Write Part(Ref<Item> item, int at) => One(item.Kind + at) + Write.Signed(item.Number >> (at & 31)) + (item.IsLong ? Write.Bytes(item.Name) + Write.Byte((byte)at) : Write.Nothing);
 
-            public static Write All(Ref<Item> item) => {{string.Join(" + ", Enumerable.Range(0, 40).Select(i => $"Part(item, {i})"))}};
+            public static Write All(Ref<Item> item) => {{string.Join(" + ", Enumerable.Range(0, parts).Select(i => $"Part(item, {i})"))}};
         }
 
         [Pipeline(Inputs = [typeof(Item), typeof(byte)], Stages = [typeof(Writing)], Outputs = [])] public static partial class P;
@@ -57,7 +57,7 @@ public class WritingTests
         }
         """;
 
-    static readonly Lazy<System.Reflection.Assembly> Program = new(() => Build.Load(Source));
+    static readonly Lazy<System.Reflection.Assembly> Program = new(() => Build.Load(SourceOf(40)));
 
     [Theory]
     [InlineData(0), InlineData(1), InlineData(70), InlineData(900)]
@@ -75,16 +75,25 @@ public class WritingTests
             }
     }
 
-    /// <summary>Section 3.5: no kernel grows with all that a rule may write, neither in a solution nor without one.</summary>
+    /// <summary>
+    /// Section 3.5: no kernel grows with all that a rule may write, neither in a solution nor without one. A row that writes twice as much has more kernels and no longer ones. Those that drivers were timed
+    /// with, which took them no longer than smaller ones would have, had up to 1.2 million characters.
+    /// </summary>
     [Fact]
     public void Very_many_pieces_make_no_very_long_kernel()
     {
         const System.Reflection.BindingFlags Any = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        var twice = Build.Load(SourceOf(80));
         foreach (var form in new[] { "ParallelParts", "SolvedParts" })
         {
-            var program = (Canopy.Parallel.ParallelProgram)Program.Value.GetType("P")!.GetNestedType(form, Any)!.GetProperty("Program", Any)!.GetValue(null)!;
-            Assert.InRange(program.WebGpu.Max(k => k.Length), 1, 400_000);
-            Assert.InRange(program.Cuda.Max(k => k.Length), 1, 800_000);
+            Canopy.Parallel.ParallelProgram Of(System.Reflection.Assembly program) => (Canopy.Parallel.ParallelProgram)program.GetType("P")!.GetNestedType(form, Any)!.GetProperty("Program", Any)!.GetValue(null)!;
+            var (one, two) = (Of(Program.Value), Of(twice));
+            foreach (var (few, many) in new[] { (one.WebGpu, two.WebGpu), (one.Cuda, two.Cuda) })
+            {
+                Assert.True(many.Count > few.Count, $"{form}: {few.Count} and {many.Count} kernels");
+                Assert.InRange(many.Max(k => k.Length), 1, few.Max(k => k.Length) * 5 / 4);
+                Assert.InRange(many.Max(k => k.Length), 1, 1_300_000);
+            }
         }
     }
 }

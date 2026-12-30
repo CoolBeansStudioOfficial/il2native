@@ -21,17 +21,15 @@ public static class ByteWriting
 
     /// <summary>
     /// How many pieces one kernel of a card stores. The time to translate a kernel grows faster than the kernel: of the text of all kernels of a program, 415 pieces a row, NVIDIA's driver took 36 s for one
-    /// kernel with all of them and 22 s for one with two thirds of the text (RTX 4070 SUPER, 2026-12-29). Several are also translated at the same time. Rows with not so many pieces have one kernel for all,
-    /// because each kernel reads anew what it needs.
+    /// kernel with all of them and 22 s for one with two thirds of the text (RTX 4070 SUPER, 2026-12-29). Several are also translated at the same time. But each finds anew what it needs: with 16 pieces in
+    /// each, AMD's driver took 279 s for these kernels, NVIDIA's for CUDA 15.6 and through Vulkan 13.7, and with 48 they took 161, 12.6 and 10.9.
     /// </summary>
-    internal const int PiecesInKernel = 16;
-
-    const int MostInOne = 48;
+    internal const int PiecesInKernel = 48;
 
     /// <summary>The most kernels with pieces. The last of them has all that are left.</summary>
     internal const int MostKernels = 256;
 
-    static int KernelsFor(int pieces) => pieces <= MostInOne ? 1 : Math.Min((pieces + PiecesInKernel - 1) / PiecesInKernel, MostKernels);
+    static int KernelsFor(int pieces) => Math.Min((pieces + PiecesInKernel - 1) / PiecesInKernel, MostKernels);
 
     /// <summary>The pieces that one of the kernels stores: from which on, and up to which.</summary>
     internal static (int From, int To) PiecesOf(int kernel, int pieces) =>
