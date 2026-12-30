@@ -90,20 +90,24 @@ void On(Device device, int runs, bool isPaired, string note)
 void InTurn(int runs)
 {
     const string Solved = " solved", Unsolved = " unsolved";
-    Console.WriteLine("  solved and unsolved in turn, least:");
+    Console.WriteLine("  solved and unsolved in turn, least and middle:");
     foreach (var (name, solved) in ready.Where(r => r.Key.EndsWith(Solved, StringComparison.Ordinal)))
     {
         var program = name[..^Solved.Length];
         if (!ready.TryGetValue(program + Unsolved, out var unsolved)) continue;
-        var (one, other) = (double.MaxValue, double.MaxValue);
+        var (one, other) = (new List<double>(), new List<double>());
         for (var i = 0; i < 2 * Math.Max(runs, 9); i++)
         {
-            if (i % 2 == 0) one = Math.Min(one, solved());
-            other = Math.Min(other, unsolved());
-            if (i % 2 != 0) one = Math.Min(one, solved());
+            if (i % 2 == 0) one.Add(solved());
+            other.Add(unsolved());
+            if (i % 2 != 0) one.Add(solved());
         }
 
-        Console.WriteLine($"    {program,-26} {one,8:N2} and {other,8:N2} ms{(one > 1.02 * other ? "   SOLVED IS SLOWER" : "")}");
+        // The least of many times differs by a few percent even where both forms are the same code, so the middle one has to say the same.
+        one.Sort();
+        other.Sort();
+        var (middle, otherMiddle) = (one[one.Count / 2], other[other.Count / 2]);
+        Console.WriteLine($"    {program,-26} {one[0],8:N2} and {other[0],8:N2} ms, {middle,8:N2} and {otherMiddle,8:N2} ms{(one[0] > 1.02 * other[0] || middle > 1.02 * otherMiddle ? "   SOLVED IS SLOWER" : "")}");
     }
 }
 
@@ -133,7 +137,12 @@ void Begin(Device device)
 void Case<O>(string name, bool unsolved, long memory, Func<Device, RunOptions, RunResult<O>> run, Func<Device, RunOptions, IEnumerable<RunResult<O>>?, Estimate> estimate, Func<O, IEnumerable<int>> answer, Func<int[]> expected) where O : class
 {
     var options = new RunOptions { Unsolved = unsolved, Memory = memory == 0 ? null : memory };
-    cases.Add((device, runs, isPaired) => Time(name, device, options, run, estimate, runs, isPaired, answer, expected()));
+    cases.Add((device, runs, isPaired) =>
+    {
+        // The scalar run has one form only: the rules as they are written.
+        if (unsolved && device == Device.Scalar) return;
+        Time(name, device, options, run, estimate, runs, isPaired, answer, expected());
+    });
 }
 
 // The answer for every copy of the graph.
