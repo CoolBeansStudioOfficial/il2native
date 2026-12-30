@@ -375,15 +375,15 @@ public static class Meeting
 
     [Rule] static Facts<FirstKeyed> CountColumns(Table<IsKeyed> keyed) => from one in keyed where one.Column < one.Side.KeysOfSide select new FirstKeyed(one.Side, 1);
 
-    /// <summary>The near join of those whose lists are met with that of a join.</summary>
-    static Ref<Node>? NearOf(Ref<Node> join) => join.IsMeeting ? join : join.MetWith;
+    /// <summary>Whether the lists that are met with that of a join, and its own, are given anew each time. One that is no near join has one.</summary>
+    static bool GivesAnew(Ref<Node> join) => join.MetWith is { } near ? !near.KeepsLists : !join.KeepsLists;
 
     // Lists that stay are given where the loop around them begins, which is before anything is searched for.
     [Rule]
     static Facts<IsMetInOrder> MetAsItIs(Table<Seek> sides) =>
         from side in sides.Rows
         where MetJoins.IsOfMeet(side.User) && side.Number == 0 && side.Relation.Kind == NodeKind.Scan && !side.Relation.StillGrows && side.KeysOfSide > 0 && side.FirstKeyed == side.KeysOfSide
-        where NearOf(side.User) is { } near && !near.KeepsLists
+        where GivesAnew(side.User)
         from order in side.User.MetOrder
         where order.Kind == NodeKind.ColumnOf && order.First == side.Relation.First
         from table in side.Relation.Declared
