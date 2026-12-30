@@ -78,9 +78,13 @@ sealed record CpuBounds
     /// <summary>From how many rows on those with the same list are put together for a kernel that keeps a list for each row.</summary>
     public int TogetherRows { get; init; } = 1 << 10;
 
-    /// <summary>How many rows a core goes over before it moves what they made to its place: what they make and read stays in its second cache, also where two threads share that: of 10 M rows
-    /// of which half are kept, blocks of 8,192 took 0.76 ms on 16 threads, those of 32,768 took 1.27 and those of 131,072 took 2.39. For joins it is four times as many. Eight times as many are the fewest for which it does so.</summary>
-    public int TurnRows { get; init => field = Within(value, 1, "A block without rows never ends."); } = 1 << 13;
+    /// <summary>
+    /// How many rows a core goes over before it moves what they made to its place: what they make and read stays in its second cache, also where two threads share that. Measured warm with 16 threads on a
+    /// Ryzen 7800X3D, blocks of 8,192, 16,384, 32,768, 65,536 and 131,072: a filter that keeps half of 10 M rows 0.63, 0.52, 0.59, 0.97 and 1.47 ms, one that keeps 1 % of 1 M rows 0.061, 0.056, 0.075, 0.076
+    /// and 0.077, a rule that follows a reference from 1 M rows 0.31, 0.32, 0.37, 0.38 and 0.53. Code that .NET has not translated to the end yet needs a long start for each block, so of two sizes that are as
+    /// good the larger one is right. Four times as many rows are the fewest for which a core does so, and a kernel that looks at some rows to see how to go on has enough of them.
+    /// </summary>
+    public int TurnRows { get; init => field = Within(value, 1, "A block without rows never ends."); } = 1 << 14;
 
     /// <summary>From how many rows on a part of a kernel looks how many of 256 of them find a key, and below how many a filter says first which keys are not there.</summary>
     public int SampledRows { get; init; } = 1 << 14;
@@ -132,7 +136,7 @@ sealed record CpuBounds
             CloseShare = One(1 << 14, 1), SweptLinks = One(8, 0), SplitLinks = One(1 << 17, 1), ClaimChunkBits = bits, ClaimBatch = Math.Clamp(One(512, 16), 16, 1 << bits),
             ClaimFan = One(16, 1), GrownRows = One(1 << 10, 1), NearSlots = One(1 << 18, 0), LookTwiceRows = One(1 << 16, 1), BestFew = One(128, 1),
             PreferredFew = One(1024, 1), BestTogetherFacts = One(1024, 1), PushShare = One(256, 1), PushTurn = One(1 << 14, 1), ImproveShare = One(64, 1),
-            TogetherChunk = One(64, 1), CompositionFew = One(16, 0), NearBytes = One(Usual.NearBytes, 0), TogetherRows = One(1 << 10, 2), SampledRows = One(1 << 14, 1), TurnRows = One(1 << 13, 8), SeldomFound = isLowest ? 257 : random.Next(258),
+            TogetherChunk = One(64, 1), CompositionFew = One(16, 0), NearBytes = One(Usual.NearBytes, 0), TogetherRows = One(1 << 10, 2), SampledRows = One(1 << 14, 1), TurnRows = One(1 << 14, 8), SeldomFound = isLowest ? 257 : random.Next(258),
         };
     }
 }

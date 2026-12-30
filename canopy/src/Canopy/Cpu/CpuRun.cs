@@ -756,10 +756,9 @@ partial class CpuRun
         var shares = workers with { Grain = Math.Max(1, workers.Grain / Math.Max(1, longest)) };
         var parts = new CpuRows[shares.PartsOf(rows)];
         var (kernel, kinds) = (program.Cpu[produce.Kernel], Kinds(produce.Writes));
-        if (parts.Length > 1 && rows >= 8L * workers.Bounds.TurnRows && produce.Folds == 0 && !produce.IsSet)
+        if (parts.Length > 1 && rows >= 4L * workers.Bounds.TurnRows && produce.Folds == 0 && !produce.IsSet)
         {
-            // A kernel looks at some rows to see how to go on, so blocks have more of them than where rows are only kept.
-            var size = Math.Max(1, 4 * workers.Bounds.TurnRows / Math.Max(1, longest));
+            var size = Math.Max(1, workers.Bounds.TurnRows / Math.Max(1, longest));
             MakeInTurn(kernel, rows, size, [kinds], [0], most: rows, (from, to, mine) => Run(kernel, from, to, mine[0]), (_, count, made) =>
             {
                 counts[produce.Made] = count;
@@ -1182,7 +1181,7 @@ partial class CpuRun
             return;
         }
 
-        if (parts > 1 && rows >= 8L * workers.Bounds.TurnRows && along.Measure < 0 && along.Class < 0 && along.Totals == 0 && along.States is [[]] && along.Results.All(r => r.Bytes < 0 && r.Folds == 0))
+        if (parts > 1 && rows >= 4L * workers.Bounds.TurnRows && along.Measure < 0 && along.Class < 0 && along.Totals == 0 && along.States is [[]] && along.Results.All(r => r.Bytes < 0 && r.Folds == 0))
         {
             MakeInTurn(along, kernel, rows);
             return;
