@@ -161,7 +161,12 @@ public sealed class CpuSpread
         if (!IsShared && word < held) place = (int)word;
         else
             while (word < held && (uint)Interlocked.CompareExchange(ref place, (int)word, (int)held) is var now && now != held) held = now;
-        if (held == uint.MaxValue ? !IsFirst(bits, row) && !(word < held) : !(word < held)) return;
+        if (word < held)
+        {
+            if (held == uint.MaxValue) Set(bits, row);
+        }
+        else if (held != uint.MaxValue || !IsFirst(bits, row)) return;
+
         if (IsShared && held == uint.MaxValue) word = (uint)Volatile.Read(ref place);
         Wait(fact, row, word);
     }
@@ -174,9 +179,24 @@ public sealed class CpuSpread
         if (!IsShared && word > held) place = (int)word;
         else
             while (word > held && (uint)Interlocked.CompareExchange(ref place, (int)word, (int)held) is var now && now != held) held = now;
-        if (held == 0 ? !IsFirst(bits, row) && !(word > held) : !(word > held)) return;
+        if (word > held)
+        {
+            if (held == 0) Set(bits, row);
+        }
+        else if (held != 0 || !IsFirst(bits, row)) return;
+
         if (IsShared && held == 0) word = (uint)Volatile.Read(ref place);
         Wait(fact, row, word);
+    }
+
+    /// <summary>
+    /// Sets the bit of a row that got its first value here. No other core can have done that, so nobody asks. Several cores write to each line of the bits, and one that reads a line before
+    /// it writes there has it fetched twice.
+    /// </summary>
+    void Set(int[] bits, int row)
+    {
+        if (IsShared) Interlocked.Or(ref bits[row >> 5], 1 << row);
+        else IsFirst(bits, row);
     }
 
     /// <summary>Sets a row's bit, and says whether it had none.</summary>
