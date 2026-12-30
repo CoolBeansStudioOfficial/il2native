@@ -31,6 +31,9 @@ public readonly partial record struct PieceRow(
 /// </summary>
 [Fact(Combine.Any)] public readonly partial record struct SharesPlace(Ref<PieceRow> Of);
 
+/// <summary>That a piece is not alone at its place, whether others come before or after it. What it writes is known without looking anywhere then, even if it is a text.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsWithOthers(Ref<PieceRow> Of);
+
 /// <summary>How many bytes the place has that the last piece went to, or that nothing more fits.</summary>
 public enum PlaceFill { None, One, Two, Three, Four, Five, Six, Seven, Eight, Nine, Ten, Eleven, Full }
 
@@ -87,6 +90,14 @@ static class PieceFilling
         from step in all.SolveSequence(PlaceFill.None, (PieceRow piece, PlaceFill was) => After(piece.IsBeside, was, piece.Bytes))
         where Fits(step.Row.IsBeside, step.Before, step.Row.Bytes)
         select new SharesPlace(step.Row);
+
+    [Rule] static Facts<IsWithOthers> Later(Table<SharesPlace> all) => from one in all select new IsWithOthers(one.Of);
+
+    [Rule]
+    static Facts<IsWithOthers> Earlier(Table<SharesPlace> all, Table<PieceRow> pieces) =>
+        from one in all
+        join before in pieces.Rows on new { one.Of.In, one.Of.Choice, one.Of.Branch, Place = one.Of.Place - 1 } equals new { before.In, before.Choice, before.Branch, before.Place }
+        select new IsWithOthers(before);
 }
 
 // A call takes what the list that it names needs, which is found with the rest: a caller's places grow as those of what it calls do, and
@@ -128,7 +139,7 @@ static class Widening
 [Repeat(BoundedBy = "how deep calls go")]
 static class ReadingLists
 {
-    [Rule] static Facts<ListReads> Own(Table<PieceRow> all) => from one in all.Rows where one.Input is not null from input in one.Input select new ListReads(one.In, input);
+    [Rule] static Facts<ListReads> Own(Table<PieceRow> all) => from one in all.Rows where !one.IsWithOthers from input in one.Input select new ListReads(one.In, input);
 
     [Rule]
     static Facts<ListReads> Called(Table<ListReads> all, Table<PieceRow> pieces) =>
@@ -140,7 +151,7 @@ static class ReadingLists
 [Stage(Reads = [typeof(PieceRow), typeof(PieceList), typeof(Node), typeof(Declared)], Rules = [typeof(PieceFilling)])]
 public static class Fills;
 
-[Stage(Reads = [typeof(PieceRow), typeof(PieceList), typeof(Node), typeof(Declared), typeof(SharesPlace)], Rules = [typeof(Widening), typeof(ReadingLists)])]
+[Stage(Reads = [typeof(PieceRow), typeof(PieceList), typeof(Node), typeof(Declared), typeof(SharesPlace), typeof(IsWithOthers)], Rules = [typeof(Widening), typeof(ReadingLists)])]
 public static class Widths;
 
 [Stage(Reads = [typeof(PieceList), typeof(WritesBytes), typeof(Node), typeof(Declared), typeof(ListEnd), typeof(ListReads)])]
