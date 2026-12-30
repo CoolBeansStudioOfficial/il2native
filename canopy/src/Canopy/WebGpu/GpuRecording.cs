@@ -824,9 +824,9 @@ sealed class GpuRecording
             return ended.Where(c => !own.Contains(c));
         }
 
-        // Its loops keep what is known of them.
+        // Its loops keep what is known of them, and so do passes that come before a queue.
         loopRounds.Add(new(-1, 0));
-        foreach (var _ in skip.Body.OfType<Loop>().Where(IsCounted)) loopRounds.Add(new(-1, RoundsHere(0)));
+        foreach (var _ in skip.Body.Where(c => c is Mark { Swept: >= 0 } || (c is Loop loop && IsCounted(loop)))) loopRounds.Add(new(-1, RoundsHere(0)));
         foreach (var count in skip.Made) Add(Step.Subtract, Rows(count), Rows(Schedule.One), Rows(Schedule.One));
         Add(Step.Break, Rows(skip.Count));
         Add(Step.EndLoop, 1);
@@ -936,7 +936,11 @@ sealed class GpuRecording
 
         // Not to have looked is not to have found all. Where this is a part of a loop already, it is left to the queue.
         Add(Step.Scale, found, one, 1);
-        if (!isInLoop)
+        // Every pass that is recorded takes its time, also where links are too few for any. So where the run before had too few, none is recorded, and what is left to spread goes to the queue, which
+        // finds the same. Whether there are enough is found out all the same, for the run after this one.
+        var isWorthIt = !isInLoop && RoundsHere(1) > 0;
+        if (!isInLoop) loopRounds.Add(new(Scaled(isDense, 1), 0));
+        if (isWorthIt)
         {
             Place(total, one);
             Run(GpuCommands.Fill, one, [one, total, 0]);
