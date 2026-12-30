@@ -169,7 +169,9 @@ public sealed class CpuSpread
         else if (held != uint.MaxValue || !IsFirst(bits, row)) return;
 
         if (IsShared && held == uint.MaxValue) word = (uint)Volatile.Read(ref place);
-        if (Order is { } order && fact >= 0) order.Add(fact, row, word);
+        if (fact < 0) return;
+        if (Order is { } order) order.Add(fact, row, word);
+        else if (Queue is { } queue) queue.Add(fact, BestFirst.Entry(row, word));
         else Wait(fact, row, word);
     }
 
@@ -188,7 +190,9 @@ public sealed class CpuSpread
         else if (held != 0 || !IsFirst(bits, row)) return;
 
         if (IsShared && held == 0) word = (uint)Volatile.Read(ref place);
-        if (Order is { } order && fact >= 0) order.Add(fact, row, word);
+        if (fact < 0) return;
+        if (Order is { } order) order.Add(fact, row, word);
+        else if (Queue is { } queue) queue.Add(fact, BestFirst.Entry(row, word));
         else Wait(fact, row, word);
     }
 
