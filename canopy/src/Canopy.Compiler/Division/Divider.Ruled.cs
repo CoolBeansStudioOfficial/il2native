@@ -548,7 +548,7 @@ sealed partial class Divider
                 var (of, number) = (tasks[^1].Of, tasks[^1].Number);
                 var pieces = divided!.Pieces[of];
                 var written = new Dictionary<Slot, IReadOnlyList<Leaf>>(ReferenceEqualityComparer.Instance);
-                var (from, to) = ByteWriting.PiecesOf(number, pieces.Count);
+                var (from, to) = ByteWriting.PiecesOf(number, pieces.Count, target);
                 for (var i = from; i < to; i++)
                 {
                     var leaves = LeavesOf(w, pieces[i], written);

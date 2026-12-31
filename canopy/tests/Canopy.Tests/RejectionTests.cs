@@ -107,6 +107,8 @@ public class RejectionTests
     [InlineData("o", "static int F(object o) => 1;", "F(n.X)")]
     [InlineData("s", "static int F(int x) { var s = \"a\"; return x; }", "F(n.X)")]
     [InlineData("F", "static string F(int x) => \"a\";", "F(n.X).Length")]
+    [InlineData("Most(x)", "static int Most(int x) => x == 1 ? 16 : 48; static int F(int x) => (x + Most(x) - 1) / Most(x);", "F(n.X)")]
+    [InlineData("Most(x)", "static int Most(int x) => x == 1 ? 16 : 48; static int G(int x) => System.Math.Min((x + Most(x) - 1) / Most(x), 256); static int F(int x) => G(x) - 1;", "F(n.X)")]
     public void Types_that_rules_cannot_have(string at, string function, string call)
     {
         var errors = Build.Compile(Tables + $"[Stage(Reads = [typeof(N)])] static class S {{ {function} [Rule] static Facts<Low> R(Table<N> ns) => from n in ns.Rows select new Low(n, {call}); }} "

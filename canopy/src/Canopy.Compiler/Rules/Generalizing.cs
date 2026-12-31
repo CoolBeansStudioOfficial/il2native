@@ -102,6 +102,9 @@ public readonly record struct Length(int Parts, bool HasNames);
 /// <summary>How many parts all of those have.</summary>
 [Fact(Combine.Sum)] public readonly partial record struct WrittenParts(Ref<Owner> Rule, long Count);
 
+/// <summary>How many pieces of bytes the rule and those descriptions say, with the calls of others.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct WrittenPieces(Ref<Owner> Rule, long Count);
+
 [Stage(
     Reads = [typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(PartNumber), typeof(FirstPart), typeof(LastPart)],
     Rules = [typeof(WritingOn), typeof(ReadingOn), typeof(Understanding), typeof(Measuring), typeof(Stepping), typeof(Matching)])]
@@ -172,7 +175,16 @@ public static class Generalizing
 
     [Rule] static Facts<WrittenParts> Parts(Table<DescribedBy> all) => from one in all select new WrittenParts(one.Rule, one.Description.Nodes.Count);
 
-    [Rule] static Facts<IsNotGeneral> WritesTooMuch(Table<Owner> owners) => from rule in owners.Rows where IsOwn(rule) && rule.WrittenParts > MostWritten select new IsNotGeneral(rule);
+    static bool IsPiece(Ref<Node> node) => node.Kind is NodeKind.FixedPiece or NodeKind.LebPiece or NodeKind.RangePiece or NodeKind.TextPiece or NodeKind.CallPiece;
+
+    [Rule] static Facts<WrittenPieces> OwnPieces(Table<Node> nodes) => from node in nodes.Rows where IsPiece(node) && IsOwn(node.Owner) select new WrittenPieces(node.Owner, 1);
+
+    [Rule] static Facts<WrittenPieces> Pieces(Table<DescribedBy> all) => from one in all from node in one.Description.Nodes.Rows where IsPiece(node) select new WrittenPieces(one.Rule, 1);
+
+    // One kernel of a solution makes all pieces of a row, and through WebGPU none may make more than so many.
+    [Rule]
+    static Facts<IsNotGeneral> WritesTooMuch(Table<Owner> owners) =>
+        from rule in owners.Rows where IsOwn(rule) && (rule.WrittenParts > MostWritten || rule.WrittenPieces > ByteWriting.MostInWebGpu) select new IsNotGeneral(rule);
 
     [Rule] static Facts<IsNotGeneral> NotGeneral(Table<IsMisfit> all) => from one in all select new IsNotGeneral(one.Node.Owner);
 

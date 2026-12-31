@@ -24,16 +24,24 @@ public static class ByteWriting
     /// kernel with all of them and 22 s for one with two thirds of the text (RTX 4070 SUPER, 2026-12-29). Several are also translated at the same time. But each finds anew what it needs: with 16 pieces in
     /// each, AMD's driver took 279 s for these kernels, NVIDIA's for CUDA 15.6 and through Vulkan 13.7, and with 48 they took 161, 12.6 and 10.9.
     /// </summary>
-    internal const int PiecesInKernel = 48;
+    const int MostInCuda = 48;
+
+    /// <summary>
+    /// The same for WebGPU. NVIDIA's driver mixes up values of a kernel that makes many pieces in many steps: with 30 and with 48 pieces, names were written from the wrong place on an RTX 5070, while
+    /// CUDA, other cards and one kernel for each 16 were right.
+    /// </summary>
+    internal const int MostInWebGpu = 16;
+
+    static int PiecesInKernel(Target target) => target == Target.WebGpu ? MostInWebGpu : MostInCuda;
 
     /// <summary>The most kernels with pieces. The last of them has all that are left.</summary>
     internal const int MostKernels = 256;
 
-    static int KernelsFor(int pieces) => Math.Min((pieces + PiecesInKernel - 1) / PiecesInKernel, MostKernels);
+    static int KernelsFor(int pieces, Target target) => Math.Min(target == Target.WebGpu ? (pieces + MostInWebGpu - 1) / MostInWebGpu : (pieces + MostInCuda - 1) / MostInCuda, MostKernels);
 
     /// <summary>The pieces that one of the kernels stores: from which on, and up to which.</summary>
-    internal static (int From, int To) PiecesOf(int kernel, int pieces) =>
-        (kernel * PiecesInKernel, kernel == KernelsFor(pieces) - 1 ? pieces : (kernel + 1) * PiecesInKernel);
+    internal static (int From, int To) PiecesOf(int kernel, int pieces, Target target) =>
+        (kernel * PiecesInKernel(target), kernel == KernelsFor(pieces, target) - 1 ? pieces : (kernel + 1) * PiecesInKernel(target));
 
     [Rule]
     static Facts<WritingBytes> Outputs(Table<DividedRule> rules) =>
@@ -64,7 +72,7 @@ public static class ByteWriting
         from one in all.Rows
         where !IsAlong(one)
         join piece in pieces.Rows on one.Output equals piece.Output
-        from slot in one.In.Slots.Part(1, KernelsFor(piece.Number) - 1).Rows
+        from slot in one.In.Slots.Part(1, KernelsFor(piece.Number, one.In.Target) - 1).Rows
         select new MorePiecesOf(one, slot.Number);
 
     static Label BodyOf(Ref<MorePiecesOf> more) => new(Parameter.UpdateKernel, more.Of.Place + more.Number, 0);

@@ -217,7 +217,7 @@ sealed class ProgramReader
         };
 
         /// <summary>
-        /// The first thing that C# finds wrong in the functions that a rule calls, or that these call. C# itself says nothing of it as long as a
+        /// The first thing that Canopy or C# finds wrong in the functions that a rule calls, or that these call. C# itself says nothing of it as long as a
         /// declaration is missing, and it is missing because of this.
         /// </summary>
         Diagnostic? WrongInWhatItCalls(SyntaxNode rule)
@@ -226,6 +226,8 @@ sealed class ProgramReader
             while (next.TryDequeue(out var one))
             {
                 var semantics = model.Semantics(one.SyntaxTree);
+                if (one != rule && model.Problems.FirstOrDefault(p => p.Severity == DiagnosticSeverity.Error && p.Location.SourceTree == one.SyntaxTree && one.Span.IntersectsWith(p.Location.SourceSpan)) is { } own)
+                    return own;
                 if (one != rule && semantics.GetDiagnostics(one.Span, model.Cancel).FirstOrDefault(p => p.Severity == DiagnosticSeverity.Error) is { } wrong) return wrong;
                 foreach (var call in one.DescendantNodes().OfType<InvocationExpressionSyntax>())
                     if (semantics.GetSymbolInfo(call, model.Cancel).Symbol is IMethodSymbol { DeclaringSyntaxReferences: [{ } at, ..] } && at.GetSyntax(model.Cancel) is { } function && seen.Add(function))
@@ -257,7 +259,7 @@ sealed class ProgramReader
                         && model.Semantics(tree).GetDiagnostics(within?.Span ?? spot.SourceSpan, model.Cancel).FirstOrDefault(p => p.Severity == DiagnosticSeverity.Error) is { } csharp)
                         (place, said) = (csharp.Location, $"C# reports {csharp.Id} there: {csharp.GetMessage()}");
                     else if (within is not null && WrongInWhatItCalls(within) is { } called)
-                        (place, said) = (called.Location, $"C# reports {called.Id} there: {called.GetMessage()}");
+                        (place, said) = (called.Location, model.Problems.Contains(called) ? $"{called.Id}: {called.GetMessage()}" : $"C# reports {called.Id} there: {called.GetMessage()}");
                     else if (rank == 0)
                     {
                         // What is wrong may be a declaration that the rule uses. Then that is the cause.
