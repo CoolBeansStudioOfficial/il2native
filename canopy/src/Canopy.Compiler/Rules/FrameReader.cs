@@ -35,7 +35,7 @@ static class Roles
         Role.Flow => ("column control, number facts, number sources, number uses, number begun, number rules", "room, size, numbers, usual", "counts, awaits, improves"),
         Role.Part => ("rows rows", "", ""),
         Role.Fact => ("column known, column words, rows rows, column next, column other", "", "awaited, valued, least"),
-        Role.Use => ("column start, column members, number target, number to", "", "own, marks, itself"),
+        Role.Use => ("column start, column members, number target, number to", "", "own, marks, itself, numbered"),
         Role.Result => ("", "", "writes, stacked"),
         Role.Write => ("number column", "", ""),
         Role.State => ("column known", "first, next", ""),

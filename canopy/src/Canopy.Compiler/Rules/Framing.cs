@@ -173,8 +173,8 @@ public enum Traits
     /// <summary>For a fact: something waits for it, it has a value, and the least is the best.</summary>
     Awaited = 8, Valued = 16, Least = 32,
 
-    /// <summary>For what waits: it waits for the row with its own number and not for a list, it is only marked and has no body, and what is marked is the row itself.</summary>
-    Own = 8, Marks = 16, Itself = 32,
+    /// <summary>For what waits: it waits for the row with its own number and not for a list, it is only marked and has no body, and what is marked is the row itself. Its body may ask which row it is at.</summary>
+    Own = 8, Marks = 16, Itself = 32, Numbered = 64,
 
     /// <summary>For a state: it stands for many, which a loop goes through.</summary>
     Many = 8,

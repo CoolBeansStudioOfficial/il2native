@@ -79,7 +79,18 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth) : TargetKernels
         Fill UseOf(Waiting use) => new(Role.Use, use.Start, use.Members, use.Target, use.Target >= 0 ? spreads[use.Target].Fact : 0)
         {
             Lines = use.Target >= 0 ? [] : writers[use].Lines.Code,
+            Traits = If(use.Target < 0 && writers[use].Lines.Code.Any(l => l.Operands.Any(o => IsOfRow(o.Text))), Traits.Numbered),
         };
+
+        // Whether something says which row it is at. If nothing does, as where all columns are in the order of the list, no loop reads that number for each link.
+        static bool IsOfRow(string text)
+        {
+            for (var at = text.IndexOf('i'); at >= 0; at = text.IndexOf('i', at + 1))
+                if ((at == 0 || !IsOfName(text[at - 1])) && (at + 1 == text.Length || !IsOfName(text[at + 1]))) return true;
+            return false;
+        }
+
+        static bool IsOfName(char one) => char.IsLetterOrDigit(one) || one == '_';
     }
 
     /// <summary>
