@@ -184,7 +184,7 @@ sealed class BestTogether
             var at = (int)level;
             if (at >= first && at <= last)
             {
-                if (active.Count == all.Chunk) Share();
+                if (active.Count == all.Chunk) MakeRoom();
                 active.Entries[active.Count++] = entry;
                 return;
             }
@@ -243,6 +243,23 @@ sealed class BestTogether
             free = list.Next!;
             (list.Count, list.Read, list.Next) = (0, 0, null);
             return list;
+        }
+
+        /// <summary>
+        /// Makes room in the chunk that it goes through. If most of it is done, the rest moves to its beginning: a chunk for others with a few entries would cost more than those do, and
+        /// mostly come back to this core.
+        /// </summary>
+        void MakeRoom()
+        {
+            var waiting = active.Count - active.Read;
+            if (waiting > active.Read)
+            {
+                Share();
+                return;
+            }
+
+            Array.Copy(active.Entries, active.Read, active.Entries, 0, waiting);
+            (active.Read, active.Count) = (0, waiting);
         }
 
         void Share()
