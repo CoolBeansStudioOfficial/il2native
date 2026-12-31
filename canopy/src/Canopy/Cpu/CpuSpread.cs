@@ -138,7 +138,8 @@ public sealed class CpuSpread
     {
         if ((uint)row >= (uint)rows) return;
         var held = (uint)Volatile.Read(ref words[row]);
-        if (word < held || held == uint.MaxValue) Smaller(bits, fact, row, words, word);
+        if (word < held && isPlain && fact >= 0) Better(fact, row, words, word, held, isSmallest: true);
+        else if (word < held || held == uint.MaxValue) Smaller(bits, fact, row, words, word);
     }
 
     /// <summary>The same if it is larger.</summary>
@@ -147,7 +148,37 @@ public sealed class CpuSpread
     {
         if ((uint)row >= (uint)rows) return;
         var held = (uint)Volatile.Read(ref words[row]);
-        if (word > held || held == 0) Larger(bits, fact, row, words, word);
+        if (word > held && isPlain && fact >= 0) Better(fact, row, words, word, held, isSmallest: false);
+        else if (word > held || held == 0) Larger(bits, fact, row, words, word);
+    }
+
+    // Whether a better value is only written and waits in order, as rows get no bits. That is nearly all that a search does, a few million times in some milliseconds. With the
+    // questions that Smaller asks for all other cases, searches on 16 threads took 8 to 10 % longer (2026-12-31).
+    bool isPlain;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    void Better(int fact, int row, int[] words, uint word, uint held, bool isSmallest)
+    {
+        ref var place = ref words[row];
+        if (Order is not { } order)
+        {
+            place = (int)word;
+            Queue!.Add(fact, BestFirst.Entry(row, word));
+            return;
+        }
+
+        do
+        {
+            var now = (uint)Interlocked.CompareExchange(ref place, (int)word, (int)held);
+            if (now == held)
+            {
+                order.Add(fact, row, word);
+                return;
+            }
+
+            held = now;
+        }
+        while (isSmallest ? word < held : word > held);
     }
 
     // Only whoever finds no value there gives the row its bit, so that a better value reads and writes nothing else. A row may also have just the value that says
@@ -208,7 +239,7 @@ public sealed class CpuSpread
     }
 
     /// <summary>Whether rows get no bits for the values that they get, because nobody asks for them before the end. Then all get them at once, see <see cref="MarkAll"/>.</summary>
-    internal bool IsUnmarked { get; init; }
+    internal bool IsUnmarked { get; init => (field, isPlain) = (value, value); }
 
     /// <summary>Gives a bit to each row that has a value other than the one which says that there is none.</summary>
     internal static void MarkAll(int[] bits, int[] words, int rows, bool isSmallest, Workers workers)
