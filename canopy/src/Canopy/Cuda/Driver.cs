@@ -92,6 +92,9 @@ static unsafe partial class Driver
     [LibraryImport(Name, EntryPoint = "cuModuleUnload")]
     public static partial int ModuleUnload(nint module);
 
+    [LibraryImport(Name, EntryPoint = "cuFuncGetAttribute")]
+    public static partial int FunctionGetAttribute(int* value, int attribute, nint function);
+
     [LibraryImport(Name, EntryPoint = "cuModuleGetFunction")]
     public static partial int ModuleGetFunction(nint* function, nint module, byte* name);
 

@@ -772,7 +772,7 @@ static class CudaFrames
     static string Finishing(StateForm form)
     {
         var maps = new MapText(form switch { StateForm.Word or >= StateForm.One => "uint", StateForm.Wide => "ulong", _ => "" });
-        return (form >= StateForm.DelayedLittle ? $"const uint {PtxWriter.MostRegisters} = 40u;\n" : "") + Columns + Called + maps.Maps + maps.Advancing + Making + (form >= StateForm.One ? Counting(form switch { >= StateForm.DelayedLittle or StateForm.DelayedMany => 8, StateForm.Delayed => 4, StateForm.DelayedFew => 2, _ => 0 }, form switch { StateForm.DelayedOne => 12, StateForm.DelayedRow => 16, _ => 0 }) : Arrive + $$"""
+        return (form >= StateForm.DelayedLittle ? $"const uint {PtxWriter.MostRegisters} = 40u;\n" : "") + Columns + Called + maps.Maps + maps.Advancing + Making + (form >= StateForm.One ? Counting(form switch { >= StateForm.DelayedLittle or StateForm.DelayedMany => 8, StateForm.Delayed => 4, StateForm.DelayedFew => 2, _ => 0 }, form switch { StateForm.DelayedOne => [16, 12], StateForm.DelayedRow => [16], _ => [] }) : Arrive + $$"""
             kernel(256) {
                 if (is_idle()) { return; }
                 var rows = (uint)§rows§;
@@ -816,11 +816,11 @@ static class CudaFrames
     /// result, and each is waited for by a thread of a warp of its own, as long as there are so many: threads of one warp would wait one after another.
     /// </summary>
     /// <param name="delayed">How many rows a lane has of a tile if what they make waits in registers, or zero if each row is looked at again.</param>
-    /// <param name="many">How many a lane has where rows are many, or zero if it is the same number then.</param>
-    static string Counting(int delayed, int many)
+    /// <param name="many">How many a lane has where rows are many, if that is another number. A second one is for cards that have to keep something in memory with the first.</param>
+    static string Counting(int delayed, int[] many)
     {
         var usual = delayed > 0 ? delayed : Fold.CudaRowsInLane;
-        return (many > 0 ? $"const uint {PtxWriter.ThreadsForMany} = 256u;\n" : "") + $$"""
+        return (many.Length > 0 ? $"const uint {PtxWriter.Ways} = {many.Length + 1}u;\n" : "") + $$"""
         §for total§
         shared uint sums§total§[8];
         shared ulong start§total§;
@@ -833,7 +833,7 @@ static class CudaFrames
             var rows = (uint)§rows§;
             var epoch = epoch_of(arg(0u));
             find_columns();
-            {{(many > 0 ? $"if (is_many != 0u) {{\n{Tiles(many)}}} else {{\n{Tiles(usual)}}}" : Tiles(usual))}}
+            {{string.Concat(many.Select((each, i) => $"if (way == {i + 1}u) {{\n{Tiles(each)}}} else "))}}{ {{Tiles(usual)}} }
         }
         """;
 
@@ -913,8 +913,8 @@ static class CudaFrames
 /// How a map says where each state goes: a number for each, or four bits for each of one number with 32 bits or 64. If there is one state, and rows
 /// are only counted, there is nothing to say. If moreover what they make fits in registers, a lane has many, some or few rows of a tile. If it is little,
 /// the kernel has few registers, so that more tiles are gone over at a time: a filter of 100 M rows with a value for each took 2.00 ms and not 2.13 on an
-/// RTX 4070 SUPER with 48, and 2.22 with 32 (2026-12-28). If it is one word, each thread has 12 rows and not 8 where
-/// rows are many, and 16 if it is nothing but the row itself: with 16, 3 M rows with a value took 30.9 us and not 29.6, and rows alone 27.6 and not 29.8 (2026-12-31). A compiler takes as many registers as it may, so it may have 40, of which one more block has room. For 10,000 rows twice as many for each take 1 to 2 us longer (2026-12-31), and where each thread waits for what it reads at another row, 8 % for 10 M.
+/// RTX 4070 SUPER with 48, and 2.22 with 32 (2026-12-28). If it is one word or none, each thread has 16 rows and not 8 where
+/// rows are many. With a word for each, 40 registers are too few for that on some cards and not on others: 10 M rows took an RTX 4070 SUPER 192 us with 16 and 186 with 12, and an RTX 5070 Laptop 237 and 248 (2026-12-31). A compiler takes as many registers as it may, so it may have 40, of which one more block has room. For 10,000 rows twice as many for each take 1 to 2 us longer (2026-12-31), and where each thread waits for what it reads at another row, 8 % for 10 M.
 /// </summary>
 enum StateForm { Each, Word, Wide, One, DelayedMany, Delayed, DelayedFew, DelayedLittle, DelayedOne, DelayedRow }
 

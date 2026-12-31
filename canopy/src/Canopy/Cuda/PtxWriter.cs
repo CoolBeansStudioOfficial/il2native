@@ -81,10 +81,15 @@ sealed class PtxWriter
     /// <summary>The functions that are called, and not written wherever they are used.</summary>
     readonly CudaCalls called;
 
+    /// <summary>What a kernel calls the number of its way, and that number.</summary>
+    const string Way = "way";
+
+    int way;
+
     PtxWriter(CudaText kernel, CudaCalls called) => (this.kernel, this.called) = (kernel, called);
 
     /// <summary>What a kernel begins with, before its number of threads. A module gives each of its kernels another name, and so what those call.</summary>
-    const string Threads = "// threads: ", Entry = ".visible .entry kernel(", FarEntry = ".visible .entry far(", Function = "function_";
+    const string Threads = "// threads: ", Entry = ".visible .entry kernel(", FarEntry = ".visible .entry far(", SpareEntry = ".visible .entry spare(", Function = "function_";
 
     static readonly CudaText Library = new(CudaLibrary.Text);
 
@@ -96,10 +101,11 @@ sealed class PtxWriter
     public const string MostRegisters = "MOST_REGISTERS";
 
     /// <summary>
-    /// The constant by which a kernel says that it goes another way where rows are many, and how many threads its blocks have then. It sees by <c>is_many</c> which way to go. Each way is an entry
-    /// of its own, in which that is a constant: what only the other one does needs no registers there.
+    /// The constant by which a kernel says that it has several ways: a second one where rows are many, and maybe a third one for these that needs fewer registers. It sees by <c>way</c> which to
+    /// go, from zero on. Each is an entry of its own, which has nothing of what only the others do. The third is taken if the driver says that the second has to keep more in memory. Whether it
+    /// has to is another matter for each card, and nothing that Canopy knows.
     /// </summary>
-    public const string ThreadsForMany = "THREADS_FOR_MANY";
+    public const string Ways = "WAYS";
 
     /// <summary>A number that a kernel says, or null.</summary>
     static string? Said(CudaText kernel, string constant) => kernel.Constants.TryGetValue(constant, out var said) && said is CudaExpr.Literal number ? number.Value.TrimEnd('u') : null;
@@ -111,26 +117,28 @@ sealed class PtxWriter
     {
         var kernel = new CudaText(text, Library);
         var called = new CudaCalls(kernel);
-        int[] sizes = Said(kernel, ThreadsForMany) is { } threads ? [kernel.Threads, int.Parse(threads, CultureInfo.InvariantCulture)] : [kernel.Threads];
         var functions = string.Concat(called.Apart.Select(f => new PtxWriter(kernel, called).Write(f)));
-        List<string> entries = sizes.Length > 1 ? [Entry, FarEntry] : [Entry];
-        return $"{Threads}{string.Join(' ', sizes)}\n{functions}{string.Concat(entries.Select(e => new PtxWriter(kernel, called).WriteEntry(e)))}";
+        var ways = Said(kernel, Ways) is { } said ? int.Parse(said, CultureInfo.InvariantCulture) : 1;
+        string[] entries = [Entry, FarEntry, SpareEntry];
+        return $"{Threads}{kernel.Threads}\n{functions}{string.Concat(entries.Take(ways).Select((e, way) => new PtxWriter(kernel, called).WriteEntry(e, way)))}";
     }
 
     /// <summary>
-    /// A module of some kernels, with a name for each, and how many threads its blocks have, usually and where rows are many.
+    /// A module of some kernels, with the names of its entries for each: the usual one, the one for many rows, and the one for many rows with fewer registers if there is one. And how many threads its blocks have.
     /// </summary>
     /// <param name="functions">What the kernels call that is not in them.</param>
-    public static (string Module, IReadOnlyList<(string Name, string Far, BlockSize Threads)> Kernels) Join(IReadOnlyList<string> kernels, string functions = "")
+    public static (string Module, IReadOnlyList<(string Name, string Far, string? Spare, int Threads)> Kernels) Join(IReadOnlyList<string> kernels, string functions = "")
     {
-        var (module, names) = (new StringBuilder(Header).Append(functions), new List<(string, string, BlockSize)>());
+        var (module, names) = (new StringBuilder(Header).Append(functions), new List<(string, string, string?, int)>());
         if (kernels.Any(k => k.Contains(SetEnabled, StringComparison.Ordinal))) module.Append(LeavingOut);
         for (var i = 0; i < kernels.Count; i++)
         {
             var name = $"kernel{i}";
-            int[] threads = [.. kernels[i][Threads.Length..kernels[i].IndexOf('\n')].Split(' ').Select(n => int.Parse(n, CultureInfo.InvariantCulture))];
-            names.Add((name, threads.Length > 1 ? $"{name}_far" : name, new(threads[0], threads[^1])));
-            module.Append(kernels[i].Replace(Entry, $".visible .entry {name}(").Replace(FarEntry, $".visible .entry {name}_far(").Replace(Function, $"{name}_"));
+            var threads = int.Parse(kernels[i].AsSpan(Threads.Length, kernels[i].IndexOf('\n') - Threads.Length), CultureInfo.InvariantCulture);
+            names.Add((name, Has(FarEntry) ? $"{name}_far" : name, Has(SpareEntry) ? $"{name}_spare" : null, threads));
+            module.Append(kernels[i].Replace(Entry, $".visible .entry {name}(").Replace(FarEntry, $".visible .entry {name}_far(").Replace(SpareEntry, $".visible .entry {name}_spare(").Replace(Function, $"{name}_"));
+
+            bool Has(string entry) => kernels[i].Contains(entry, StringComparison.Ordinal);
         }
 
         return (module.ToString(), names);
@@ -180,7 +188,7 @@ sealed class PtxWriter
 
     void At(string label) => code.Append(label).Append(":\n");
 
-    string WriteEntry(string entry)
+    string WriteEntry(string entry, int number)
     {
         foreach (var item in kernel.Shared)
         {
@@ -204,13 +212,7 @@ sealed class PtxWriter
         global.Add("tid", new Place.Registers(CudaType.UInt, [thread]));
         global.Add("lane", new Place.Registers(CudaType.UInt, [lane]));
         global.Add("warp", new Place.Registers(CudaType.UInt, [warp]));
-        if (Said(kernel, ThreadsForMany) is not null)
-        {
-            var isMany = Word();
-            Line($"mov.u32 {isMany}, {(entry == Entry ? 0 : 1)}");
-            global.Add("is_many", new Place.Registers(CudaType.UInt, [isMany]));
-        }
-
+        way = number;
         var (block, blocks) = (Word(), Word());
         Line($"mov.u32 {block}, %ctaid.x");
         Line($"mov.u32 {blocks}, %nctaid.x");
@@ -584,6 +586,12 @@ sealed class PtxWriter
             }
 
             case CudaStatement.Do run: Evaluate(run.Value, scope); break;
+
+            // Which way an entry goes is known when it is written.
+            case CudaStatement.If { Condition: CudaExpr.Binary { Operator: "==", Left: CudaExpr.Name { Text: Way }, Right: CudaExpr.Literal number } } either:
+                if (int.Parse(number.Value.TrimEnd('u'), CultureInfo.InvariantCulture) == way) Write(either.Then, new(scope));
+                else if (either.Else is not null) Write(either.Else, new(scope));
+                break;
 
             case CudaStatement.If choice:
             {
@@ -1173,6 +1181,3 @@ sealed class PtxWriter
         return result is null ? Nothing : Load(result);
     }
 }
-
-/// <summary>How many threads the blocks of a kernel have, usually and where rows are many.</summary>
-readonly record struct BlockSize(int Usual, int Far);
