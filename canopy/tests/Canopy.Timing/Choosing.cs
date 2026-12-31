@@ -197,19 +197,26 @@ static class Choosing
     /// <summary>The sources of the programs and of what fills their inputs, as one project.</summary>
     static CSharpCompilation Programs(string root)
     {
+#if FRONT
         var repository = Path.GetFullPath(Path.Combine(root, ".."));
+#endif
         string[] files =
         [
             Path.Combine(root, "tests", "Canopy.Examples", "Calls.cs"),
             Path.Combine(root, "tests", "Canopy.Examples", "Specification.cs"),
+#if FRONT
             .. Directory.GetFiles(Path.Combine(repository, "src", "IL2Native.Front"), "*.cs"),
             Path.Combine(repository, "tests", "IL2Native.Front.Tests", "Assemblies.cs"),
+#endif
             Path.Combine(root, "tests", "Canopy.Tests", "CallGraph.cs"),
             Path.Combine(root, "tests", "Canopy.Tests", "CallGraphRuns.cs"),
             Path.Combine(root, "tests", "Canopy.Timing", "Timed.cs"),
             Path.Combine(root, "tests", "Canopy.Timing", "Once.cs"),
         ];
         var parsing = new CSharpParseOptions(LanguageVersion.CSharp14);
+#if FRONT
+        parsing = parsing.WithPreprocessorSymbols("FRONT");
+#endif
         return Project(files.Select(f => CSharpSyntaxTree.ParseText(File.ReadAllText(f), parsing, f)));
     }
 

@@ -2,10 +2,12 @@ using Canopy;
 using Canopy.Examples;
 using Canopy.Examples.Calls;
 using CanopyTests;
+#if FRONT
 using IL2Native.Front;
 using IL2Native.Tests;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+#endif
 
 /// <summary>
 /// The programs that choosing times. Choosing compiles this file again in its own process, with the programs and what fills their inputs,
@@ -16,21 +18,28 @@ public static class Timed
     /// <summary>The name of each program and of the class of its pipeline.</summary>
     public static readonly (string Name, string Pipeline)[] Programs =
     [
-        ("front", "FrontEnd"), ("reachability", "Reachable"), ("ownership in rounds", "OwnedInRounds"), ("ownership by tree", "OwnedByTree"),
+#if FRONT
+        ("front", "FrontEnd"),
+#endif
+        ("reachability", "Reachable"), ("ownership in rounds", "OwnedInRounds"), ("ownership by tree", "OwnedByTree"),
         ("the specification's example", "Specification"), ("encoded operations", "Encoded"),
     ];
 
     static readonly Lazy<CallGraphRuns> Graph = new(() => new CallGraphRuns());
+#if FRONT
     static readonly Lazy<Assemblies> Front = new(() => new Assemblies([typeof(Compilation).Assembly.Location, typeof(CSharpCompilation).Assembly.Location]));
+#endif
 
     /// <summary>A program on a device, as what runs it once and says how many milliseconds that took. The input is filled before.</summary>
     public static Func<double> On(string program, Device device)
     {
         switch (program)
         {
+#if FRONT
             case "front":
                 var front = Front.Value.Input;
                 return Once.Of(options => FrontEnd.Run(front, device, options), program, device);
+#endif
             case "reachability":
                 var reachable = Graph.Value.Reachable(1);
                 return Once.Of(options => Reachable.Run(reachable, device, options), program, device);

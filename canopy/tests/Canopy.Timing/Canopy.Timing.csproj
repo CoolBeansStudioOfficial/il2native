@@ -3,14 +3,17 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <IsPackable>false</IsPackable>
+    <!-- IL2Native's own rules are timed too where they lie beside Canopy. Nothing else here needs them. -->
+    <Front>$(MSBuildThisFileDirectory)../../../src/IL2Native.Front/IL2Native.Front.csproj</Front>
+    <DefineConstants Condition="Exists('$(Front)')">$(DefineConstants);FRONT</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
     <ProjectReference Include="../../src/Canopy/Canopy.csproj" />
     <ProjectReference Include="../../src/Canopy.Compiler/Canopy.Compiler.csproj" />
     <ProjectReference Include="../Canopy.Examples/Canopy.Examples.csproj" />
-    <ProjectReference Include="../../../src/IL2Native.Front/IL2Native.Front.csproj" />
-    <Compile Include="../../../tests/IL2Native.Front.Tests/Assemblies.cs" />
+    <ProjectReference Include="$(Front)" Condition="Exists('$(Front)')" />
+    <Compile Include="../../../tests/IL2Native.Front.Tests/Assemblies.cs" Condition="Exists('$(Front)')" />
     <Compile Include="../Canopy.Tests/CallGraph.cs;../Canopy.Tests/CallGraphRuns.cs;../Canopy.Tests/Devices.cs" />
     <AssemblyMetadata Include="WebGpu" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../../.local/dawn/webgpu_dawn.dll'))" />
   </ItemGroup>
