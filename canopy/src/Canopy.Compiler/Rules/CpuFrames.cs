@@ -154,7 +154,9 @@ static class CpuFrames
                                 §if marks§
                                 o.Spread.Reach(c§#target§, n§#target§, §to§, §if itself§row§else§§members§[at]§end§);
                                 §else§
+                                §if numbered§
                                 var i = §if itself§row§else§§members§[at]§end§;
+                                §end§
                                 §lines§
                                 §end§
                             }

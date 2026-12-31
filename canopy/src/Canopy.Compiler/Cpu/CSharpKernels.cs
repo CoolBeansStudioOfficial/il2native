@@ -79,6 +79,8 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth) : TargetKernels
         Fill UseOf(Waiting use) => new(Role.Use, use.Start, use.Members, use.Target, use.Target >= 0 ? spreads[use.Target].Fact : 0)
         {
             Lines = use.Target >= 0 ? [] : writers[use].Lines.Code,
+            // Where all columns are in the order of the list, nothing asks which row it is at, and no loop reads that for each link.
+            Traits = If(use.Target < 0 && writers[use].Lines.Code.Any(l => l.Operands.Any(o => o.By == OperandForm.Row)), Traits.Numbered),
         };
     }
 
