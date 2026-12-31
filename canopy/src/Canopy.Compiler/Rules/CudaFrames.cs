@@ -884,11 +884,10 @@ static class CudaFrames
 
             """);
 
-        // Whether a row has a result is asked once, and not again for each of its columns: most rows of a filter may have none.
         static string Put(int each) => CudaLibrary.Each(each, j => $$"""
             {
                 §for total§var mask§total§ = ballot((has§total§ & {{1u << j}}u) != 0u); var place§total§ = carried.a§total§ + popc(mask§total§ & ((1u << lane) - 1u)); carried.a§total§ += popc(mask§total§); §end§
-                §for total§if ((has§total§ & {{1u << j}}u) != 0u) { §for delayed§if (§by§u == §total§u && place§by§ < §size column§) { §column§[place§by§] = §if itself§row + {{32 * j}}u§else§k{{j}}_§delayed§§end§; } §end§} §end§
+                §for delayed§if ((has§by§ & {{1u << j}}u) != 0u && place§by§ < §size column§) { §column§[place§by§] = §if itself§row + {{32 * j}}u§else§k{{j}}_§delayed§§end§; } §end§
             }
 
             """);
