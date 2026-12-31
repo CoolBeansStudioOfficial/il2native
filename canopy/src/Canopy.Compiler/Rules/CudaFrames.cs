@@ -772,7 +772,7 @@ static class CudaFrames
     static string Finishing(StateForm form)
     {
         var maps = new MapText(form switch { StateForm.Word or >= StateForm.One => "uint", StateForm.Wide => "ulong", _ => "" });
-        return (form is StateForm.DelayedLittle or StateForm.DelayedOne ? $"const uint {PtxWriter.MostRegisters} = 48u;\n" : "") + Columns + Called + maps.Maps + maps.Advancing + Making + (form >= StateForm.One ? Counting(form switch { StateForm.DelayedOne => 16, StateForm.DelayedLittle or StateForm.DelayedMany => 8, StateForm.Delayed => 4, StateForm.DelayedFew => 2, _ => 0 }, form == StateForm.DelayedOne ? 128 : 0) : Arrive + $$"""
+        return (form is StateForm.DelayedLittle or StateForm.DelayedOne ? $"const uint {PtxWriter.MostRegisters} = 40u;\nconst uint {PtxWriter.MostRegistersFar} = 48u;\n" : "") + Columns + Called + maps.Maps + maps.Advancing + Making + (form >= StateForm.One ? Counting(form switch { StateForm.DelayedOne => 16, StateForm.DelayedLittle or StateForm.DelayedMany => 8, StateForm.Delayed => 4, StateForm.DelayedFew => 2, _ => 0 }, form == StateForm.DelayedOne ? 128 : 0) : Arrive + $$"""
             kernel(256) {
                 if (is_idle()) { return; }
                 var rows = (uint)§rows§;
@@ -917,7 +917,7 @@ static class CudaFrames
 /// are only counted, there is nothing to say. If moreover what they make fits in registers, a lane has many, some or few rows of a tile. If it is little,
 /// the kernel has few registers, so that more tiles are gone over at a time: a filter of 100 M rows with a value for each took 2.00 ms and not 2.13 on an
 /// RTX 4070 SUPER with 48, and 2.22 with 32 (2026-12-28). If it is one word, blocks of half as many threads have twice as many rows for each where
-/// rows are many, which took 1.84. For 10,000 rows such blocks take 1 to 2 us longer (2026-12-30), and where each thread waits for what it reads at another row, 8 % for 10 M.
+/// rows are many, which took 1.84. A compiler takes as many registers as it may, so the other blocks may have 40, which are enough for them, and of which one more block has room. For 10,000 rows such blocks take 1 to 2 us longer (2026-12-30), and where each thread waits for what it reads at another row, 8 % for 10 M.
 /// </summary>
 enum StateForm { Each, Word, Wide, One, DelayedMany, Delayed, DelayedFew, DelayedLittle, DelayedOne }
 

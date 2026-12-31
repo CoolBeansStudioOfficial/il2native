@@ -95,6 +95,9 @@ sealed class PtxWriter
     /// </summary>
     public const string MostRegisters = "MOST_REGISTERS";
 
+    /// <summary>The same for the entry with fewer threads in a block, whose threads have more rows, if it is another number.</summary>
+    public const string MostRegistersFar = "MOST_REGISTERS_FAR";
+
     /// <summary>
     /// The constant by which a kernel says that its blocks may have only so many threads, with more rows for each, which it sees by <c>threads</c>. A block of fewer threads finds its place
     /// on a processor of the card sooner, but takes longer for its rows. So it is for many rows only. Each size is an entry of its own, in which <c>threads</c> is a constant: what only
@@ -105,7 +108,7 @@ sealed class PtxWriter
     /// <summary>A number that a kernel says, or null.</summary>
     static string? Said(CudaText kernel, string constant) => kernel.Constants.TryGetValue(constant, out var said) && said is CudaExpr.Literal number ? number.Value.TrimEnd('u') : null;
 
-    string Limit() => Said(kernel, MostRegisters) is { } most ? $".maxnreg {most}\n" : "";
+    string Limit(string entry) => ((entry == FarEntry ? Said(kernel, MostRegistersFar) : null) ?? Said(kernel, MostRegisters)) is { } most ? $".maxnreg {most}\n" : "";
 
     /// <summary>Writes a kernel, which may use everything in <see cref="CudaLibrary"/>.</summary>
     public static string Write(string text)
@@ -228,7 +231,7 @@ sealed class PtxWriter
         Write(kernel.Main, global);
         At(end);
         Line("ret");
-        var text = new StringBuilder($"{entry}.param .u64 state, .param .u64 script, .param .u64 status, .param .u64 counter, .param .u64 handle, .param .u32 rule, .param .align 4 .b8 given[{4 * NumbersGiven}])\n{Limit()}{{\n");
+        var text = new StringBuilder($"{entry}.param .u64 state, .param .u64 script, .param .u64 status, .param .u64 counter, .param .u64 handle, .param .u32 rule, .param .align 4 .b8 given[{4 * NumbersGiven}])\n{Limit(entry)}{{\n");
         return text.Append(Registers()).Append(memory).Append(code).Append("}\n").ToString();
 
         void Given(string parameter, CudaType type)
