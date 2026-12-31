@@ -28,6 +28,12 @@ sealed record CudaBounds
     } = CudaSorting.RowsInBlock;
 
     /// <summary>
+    /// Above how many rows kernels that can have fewer threads in a block do, with more rows for each. On an RTX 5070 Laptop filters took 7 to 16 % longer with those for 300,000 rows,
+    /// and 5 to 13 % less for 1,000,000 (2026-12-31).
+    /// </summary>
+    public int ManyRows { get; init => field = Math.Max(value, 0); } = 3 << 18;
+
+    /// <summary>
     /// Above how many rows what is written to places in any order is first put together by regions of them. Fewer places than that are in the card's cache anyway.
     /// </summary>
     public int FarRows { get; init => field = Math.Max(value, CudaSorting.RowsInBlock); } = 1 << 22;
@@ -69,7 +75,7 @@ sealed record CudaBounds
             HashRows = (uint)One(1 << 22, 0), CloseAfter = !isLowest && random.Next(4) == 0 ? int.MaxValue : One(CudaClosing.After, 0),
             ComponentsFew = One(CudaComponents.Few, 0), SortBlockRows = Math.Min(CudaSorting.RowsInBlock, One(CudaSorting.RowsInBlock, 0)),
             CarriesOutFew = !isLowest && random.Next(2) == 0, SlotsFrom = isLowest || random.Next(3) == 0 ? 70_000 : 0, LongestKernel = !isLowest && random.Next(3) == 0 ? 1_000_000UL : 200_000_000,
-            FarRows = One(1 << 22, CudaSorting.RowsInBlock), CarryRows = One(1 << 22, CudaSorting.RowsInBlock), PushesAlways = !isLowest && random.Next(4) == 0, RoundsAtOnce = One(4, 1), FlowRows = One(4096, 64), AmpleTimes = random.Next(2) == 0 ? 2 : int.MaxValue,
+            FarRows = One(1 << 22, CudaSorting.RowsInBlock), ManyRows = One(3 << 18, 0), CarryRows = One(1 << 22, CudaSorting.RowsInBlock), PushesAlways = !isLowest && random.Next(4) == 0, RoundsAtOnce = One(4, 1), FlowRows = One(4096, 64), AmpleTimes = random.Next(2) == 0 ? 2 : int.MaxValue,
         };
     }
 }

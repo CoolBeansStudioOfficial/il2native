@@ -72,15 +72,16 @@ sealed class CudaRecording
     readonly bool isFar;
 
     /// <summary>Whether rows may be so many that kernels which can have fewer threads in a block do.</summary>
-    public bool IsFar => isFar;
+    public bool IsMany { get; }
 
     /// <summary>Whether there may be so many that the next bits of long keys move along with them.</summary>
     readonly bool carries;
 
     /// <param name="isLarge">Whether tables may be so large that rows are grouped by a hash table.</param>
     /// <param name="isAmple">Whether there is room for as many rows of each counted result as it could have, so that no pass needs another one for that.</param>
-    public CudaRecording(Schedule schedule, bool capture, bool isLarge, bool isAmple, bool isFar, bool carries, CudaBounds bounds)
+    public CudaRecording(Schedule schedule, bool capture, bool isLarge, bool isAmple, bool isFar, bool isMany, bool carries, CudaBounds bounds)
     {
+        IsMany = isMany;
         (this.schedule, this.bounds, this.isAmple, this.isFar, this.carries) = (schedule, bounds, isAmple, isFar, carries);
         (Blocks, Longest, Allowed) = (NewCount(), NewCount(), NewCount());
         var levels = Levels.Of(Skip.FoundIn(isLarge ? Grouping.FoundIn(schedule.Commands) : schedule.Commands, schedule.Inputs.Select(t => t.Rows)));
