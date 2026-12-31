@@ -135,6 +135,9 @@ sealed class BestTogether
         int first = int.MaxValue, last = -1, lowest = int.MaxValue, highest = -1, shift = all.shift;
         List active = new(all.Chunk), free = null!;
 
+        // What it has found for these levels since the chunk that it goes through was full.
+        List coming = new(all.Chunk);
+
         // Chunks of the level it is at that are full, for itself and for others.
         readonly Lock gate = new();
         List? shared;
@@ -184,8 +187,8 @@ sealed class BestTogether
             var at = (int)level;
             if (at >= first && at <= last)
             {
-                if (active.Count == all.Chunk) MakeRoom();
-                active.Entries[active.Count++] = entry;
+                if (active.Count == all.Chunk) AddFull(entry);
+                else active.Entries[active.Count++] = entry;
                 return;
             }
 
@@ -246,26 +249,29 @@ sealed class BestTogether
         }
 
         /// <summary>
-        /// Makes room in the chunk that it goes through. If most of it is done, the rest moves to its beginning: a chunk for others with a few entries would cost more than those do, and
-        /// mostly come back to this core.
+        /// Adds to the levels it is at when the chunk that it goes through is full. If most of that is done, the rest moves to its beginning. Otherwise what comes waits in a chunk of
+        /// its own, which is for others only once it is full: a chunk with a few entries would cost more than those do, and mostly come back to this core.
         /// </summary>
-        void MakeRoom()
+        void AddFull(ulong entry)
         {
             var waiting = active.Count - active.Read;
-            if (waiting > active.Read)
+            if (waiting <= active.Read)
             {
-                Share();
+                Array.Copy(active.Entries, active.Read, active.Entries, 0, waiting);
+                active.Entries[waiting] = entry;
+                (active.Read, active.Count) = (0, waiting + 1);
                 return;
             }
 
-            Array.Copy(active.Entries, active.Read, active.Entries, 0, waiting);
-            (active.Read, active.Count) = (0, waiting);
+            if (coming.Count == all.Chunk) Share();
+            coming.Entries[coming.Count++] = entry;
         }
 
+        /// <summary>Lets others have what came.</summary>
         void Share()
         {
-            var full = active;
-            active = Fresh();
+            var full = coming;
+            coming = Fresh();
             lock (gate)
             {
                 full.Next = shared;
@@ -292,7 +298,7 @@ sealed class BestTogether
             if (!isSampled && samples == Samples) Widen();
             while (true)
             {
-                if (lowest < first && (active.Count > 0 || Volatile.Read(ref advertised) != long.MaxValue)) Better();
+                if (lowest < first && (active.Count > 0 || coming.Count > 0 || Volatile.Read(ref advertised) != long.MaxValue)) Better();
                 if (active.Count == 0 && !Refill())
                 {
                     (fact, row) = (0, 0);
@@ -351,6 +357,12 @@ sealed class BestTogether
                 free = held;
             }
 
+            if (coming.Count > 0)
+            {
+                Keep(coming, worse);
+                coming = Fresh();
+            }
+
             while (mine is not null)
             {
                 var next = mine.Next;
@@ -379,6 +391,12 @@ sealed class BestTogether
 
             // What is of the levels it is at has gone into the chunk that it goes through, which must not be put aside.
             if (active.Count > 0) return true;
+            if (coming.Count > 0)
+            {
+                (active, coming) = (coming, active);
+                return true;
+            }
+
             if (Volatile.Read(ref advertised) != long.MaxValue && Give() is { } own)
             {
                 Use(own);
