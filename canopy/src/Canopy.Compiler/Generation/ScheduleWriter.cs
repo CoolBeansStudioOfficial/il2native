@@ -8,7 +8,7 @@ using Canopy.Parallel;
 namespace Canopy.Compiler.Generation;
 
 /// <summary>Puts what parallel back ends need to run a pipeline into the tables that Canopy's own rules read.</summary>
-sealed partial class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
+sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
 {
     readonly Range<PartOf> parts = input.PartOf.AddRange([.. Enum.GetValues<SchedulePart>().Select(p => new PartOf(p))]);
 
@@ -148,7 +148,7 @@ sealed partial class ScheduleWriter(ProgramWriting.Input input, FlatTables table
         foreach (var (kind, number, text) in MethodsOf(divided.Cpu))
         {
             // Functions have numbers of their own in each form, so a kernel that calls one may mean another.
-            if (kind == 'K' && !CallsFunction().IsMatch(text) && known.TryGetValue(Unnumbered(text, number), out var same)) numbers[number] = -1 - same;
+            if (kind == 'K' && !CallsFunction.IsMatch(text) && known.TryGetValue(Unnumbered(text, number), out var same)) numbers[number] = -1 - same;
             else own.Append(text);
         }
 
@@ -164,18 +164,17 @@ sealed partial class ScheduleWriter(ProgramWriting.Input input, FlatTables table
         // What is before the first one, if anything, is of no kind.
         static IEnumerable<(char Kind, int Number, string Text)> MethodsOf(string all)
         {
-            var begins = MethodBegins().Matches(all).ToList();
+            var begins = MethodBegins.Matches(all).ToList();
             if (begins.Count == 0 || begins[0].Index > 0) yield return (' ', 0, all[..(begins.Count == 0 ? all.Length : begins[0].Index)]);
             for (var i = 0; i < begins.Count; i++)
                 yield return (begins[i].Groups[1].Value[0], int.Parse(begins[i].Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture), all[begins[i].Index..(i + 1 < begins.Count ? begins[i + 1].Index : all.Length)]);
         }
     }
 
-    [GeneratedRegex(@"^[ ]*(?:internal )?static [^\n]*?\b([KF])(\d+)\(", RegexOptions.Multiline)]
-    private static partial Regex MethodBegins();
+    // Written by hand and not by a generator: when Canopy builds itself, its own is the only one.
+    static readonly Regex MethodBegins = new(@"^[ ]*(?:internal )?static [^\n]*?\b([KF])(\d+)\(", RegexOptions.Multiline | RegexOptions.CultureInvariant);
 
-    [GeneratedRegex(@"\bF\d+\(")]
-    private static partial Regex CallsFunction();
+    static readonly Regex CallsFunction = new(@"\bF\d+\(", RegexOptions.CultureInvariant);
 
     Range<PlacedTable> Places(IReadOnlyList<TableLayout> layouts, Func<string, bool> isOutput) => input.PlacedTable.AddRange(
         [.. layouts.Select(t => new PlacedTable(tables.TableOf(t.Table.Name), isOutput(t.Table.Name), t.Rows, Numbers(t.Columns.SelectMany(c => c)), t.UnknownRows, Numbers(t.Unknown)))]);
