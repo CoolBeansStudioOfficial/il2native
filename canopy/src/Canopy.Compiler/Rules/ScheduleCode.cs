@@ -6,7 +6,7 @@ namespace Canopy.Compiler.Rules;
 
 /// <param name="Name">What the class is called.</param>
 /// <param name="Depth">How deep it is in others.</param>
-/// <param name="Kernels">A number for each kernel of the CPU.</param>
+/// <param name="Kernels">A number for each kernel of the CPU. One below zero is a kernel of the unsolved form: -1 the first, -2 the second.</param>
 /// <param name="Assumes">What it takes for granted.</param>
 /// <param name="Methods">The kernels of the CPU, as they are in the class.</param>
 /// <param name="Parts">All parts of a schedule, which are the same for every one.</param>
@@ -248,7 +248,7 @@ public static class ScheduleCode
         : piece.Command is { } command ? OfCommand(piece, command)
         : piece.Use is { } use ? Texts.Indent(piece.In.Depth + 2) + OfUse(piece, use)
         : piece.Tiling is { } tiling ? (piece.Item > 0 ? Write.Text(", new(") : Write.Text("new(")) + Number(tiling.Owner) + Write.Text(", ") + Number(tiling.Column) + Write.Text(", ") + Number(tiling.Table) + Write.Text(")")
-        : piece.Value is { } kernel ? (piece.Item > 0 ? Write.Text(", K") : Write.Text("K")) + Number(kernel.Value)
+        : piece.Value is { } kernel ? (piece.Item > 0 ? Write.Text(", ") : Write.Text("")) + (kernel.Value < 0 ? Write.Text("ParallelParts.K") + Number(-1 - kernel.Value) : Write.Text("K") + Number(kernel.Value))
         : piece.Section switch
         {
             Section.Cpu => OfSchedule(piece, piece.In.Cpu),

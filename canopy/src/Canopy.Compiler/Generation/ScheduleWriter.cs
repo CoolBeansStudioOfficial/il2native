@@ -2,12 +2,13 @@ using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Reading;
 using Canopy.Compiler.Rules;
+using System.Text.RegularExpressions;
 using Canopy.Parallel;
 
 namespace Canopy.Compiler.Generation;
 
 /// <summary>Puts what parallel back ends need to run a pipeline into the tables that Canopy's own rules read.</summary>
-sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
+sealed partial class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
 {
     readonly Range<PartOf> parts = input.PartOf.AddRange([.. Enum.GetValues<SchedulePart>().Select(p => new PartOf(p))]);
 
@@ -38,16 +39,21 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
     };
 
     /// <param name="depth">How deep the class is in others.</param>
-    public Ref<ProgramParts> Add(Divisions divided, string name, int depth)
+    /// <param name="beside">
+    /// The unsolved form, for a solution. A kernel for processors that both have is only there, and the solution uses it: a second one is as fast or up to 5 % slower or faster, by nothing but
+    /// where it lies in memory.
+    /// </param>
+    public Ref<ProgramParts> Add(Divisions divided, string name, int depth, Divisions? beside = null)
     {
         var (plan, unsolved, cpu, webGpu, cuda) = (divided.Plan, divided.Unsolved, divided.Cpu(), divided.WebGpu(), divided.Cuda());
         var onCards = divided.ForCards ?? plan;
-        Sizes.Add((plan.Name, Target.Cpu, cpu.Kernels, cpu.Cpu.Length));
+        var (kernels, methods) = Shared(cpu, beside?.Cpu());
+        Sizes.Add((plan.Name, Target.Cpu, kernels.Count(k => k >= 0), methods.Length));
         foreach (var (target, of) in new[] { (Target.WebGpu, webGpu), (Target.Cuda, cuda) }) Sizes.Add((plan.Name, target, of.Card.Count, of.Card.Sum(k => (long)k.Length)));
         return input.ProgramParts.Add(new(
-            tables.Bytes(name), depth, Divided(cpu, plan), Divided(webGpu, onCards), Divided(cuda, onCards), Numbers(Enumerable.Range(0, cpu.Kernels)),
+            tables.Bytes(name), depth, Divided(cpu, plan), Divided(webGpu, onCards), Divided(cuda, onCards), Numbers(kernels),
             input.AssumedTiling.AddRange([.. plan.Assumes.Union(onCards.Assumes).Select(Assumed)]),
-            Uses(plan.Inputs), Uses(cpu.Facts.Select(f => f.Table.Name)), tables.Bytes(cpu.Cpu), parts));
+            Uses(plan.Inputs), Uses(cpu.Facts.Select(f => f.Table.Name)), tables.Bytes(methods), parts));
 
         Range<TableUse> Uses(IEnumerable<string> names) => input.TableUse.AddRange([.. names.Select(n => new TableUse(tables.TableOf(n)))]);
 
@@ -127,6 +133,49 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
                 _ => "",
             };
     }
+
+    /// <summary>
+    /// The number of each kernel for processors, or below zero that of the other form's kernel which says the same, and the methods without those.
+    /// </summary>
+    static (IReadOnlyList<int> Numbers, string Methods) Shared(DividedPipeline divided, DividedPipeline? other)
+    {
+        var numbers = Enumerable.Range(0, divided.Kernels).ToArray();
+        if (other is null || divided.Kernels == 0) return (numbers, divided.Cpu);
+        var known = new Dictionary<string, int>();
+        foreach (var (kind, number, text) in MethodsOf(other.Cpu))
+            if (kind == 'K') known.TryAdd(Unnumbered(text, number), number);
+        var own = new System.Text.StringBuilder();
+        foreach (var (kind, number, text) in MethodsOf(divided.Cpu))
+        {
+            // Functions have numbers of their own in each form, so a kernel that calls one may mean another.
+            if (kind == 'K' && !CallsFunction().IsMatch(text) && known.TryGetValue(Unnumbered(text, number), out var same)) numbers[number] = -1 - same;
+            else own.Append(text);
+        }
+
+        return (numbers, own.ToString());
+
+        static string Unnumbered(string text, int number)
+        {
+            var name = $" K{number}(";
+            var at = text.IndexOf(name, StringComparison.Ordinal);
+            return text.Remove(at, name.Length).Trim();
+        }
+
+        // What is before the first one, if anything, is of no kind.
+        static IEnumerable<(char Kind, int Number, string Text)> MethodsOf(string all)
+        {
+            var begins = MethodBegins().Matches(all).ToList();
+            if (begins.Count == 0 || begins[0].Index > 0) yield return (' ', 0, all[..(begins.Count == 0 ? all.Length : begins[0].Index)]);
+            for (var i = 0; i < begins.Count; i++)
+                yield return (begins[i].Groups[1].Value[0], int.Parse(begins[i].Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture), all[begins[i].Index..(i + 1 < begins.Count ? begins[i + 1].Index : all.Length)]);
+        }
+    }
+
+    [GeneratedRegex(@"^[ ]*(?:internal )?static [^\n]*?\b([KF])(\d+)\(", RegexOptions.Multiline)]
+    private static partial Regex MethodBegins();
+
+    [GeneratedRegex(@"\bF\d+\(")]
+    private static partial Regex CallsFunction();
 
     Range<PlacedTable> Places(IReadOnlyList<TableLayout> layouts, Func<string, bool> isOutput) => input.PlacedTable.AddRange(
         [.. layouts.Select(t => new PlacedTable(tables.TableOf(t.Table.Name), isOutput(t.Table.Name), t.Rows, Numbers(t.Columns.SelectMany(c => c)), t.UnknownRows, Numbers(t.Unknown)))]);

@@ -23,8 +23,9 @@ static class CpuFrames
     /// <summary>What tells apart what several divisions have.</summary>
     const string Ending = "\0";
 
+    // The class of the solution uses those of the other form that are the same.
     const string Kernel = """
-        static void K§number§(global::Canopy.Cpu.CpuColumns c, int from, int to, global::Canopy.Cpu.CpuRows o)
+        internal static void K§number§(global::Canopy.Cpu.CpuColumns c, int from, int to, global::Canopy.Cpu.CpuRows o)
         {
                 unchecked
                 {

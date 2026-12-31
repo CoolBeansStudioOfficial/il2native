@@ -77,7 +77,7 @@ static class PipelineWriter
             input.Pipe.Add(new(
                 tables.Bytes(pipeline.Namespace), tables.Bytes(pipeline.Name),
                 Uses(plan.Inputs), Uses(plan.Outputs), input.StepOf.AddRange(steps), tables.Bytes(PackedText.Pack(PlanText.Write(NumberedAlone(pipeline.Plan)))),
-                schedules.Add(unsolved, "ParallelParts", depth), solution is null ? null : schedules.Add(solution, "SolvedParts", depth), parts));
+                schedules.Add(unsolved, "ParallelParts", depth), solution is null ? null : schedules.Add(solution, "SolvedParts", depth, beside: unsolved), parts));
             Report(at, (solution ?? unsolved).Plan);
         }
 

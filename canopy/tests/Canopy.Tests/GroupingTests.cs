@@ -153,7 +153,7 @@ public class GroupingTests
         }
     }
 
-    // Solving changes nothing of one rule alone, so on processors both forms are the same command with the same kernel: neither can be slower. It folds rows, whether a rule leaves some out or not.
+    // Solving changes nothing of one rule alone, so on processors both forms are the same command with one kernel for both: neither can be slower. It folds rows, whether a rule leaves some out or not.
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
@@ -212,9 +212,8 @@ public class GroupingTests
         Assert.DoesNotContain("Canopy.Parallel.Along(", text);
         var produces = text.Split('\n').Where(l => l.Contains("Canopy.Parallel.Produce(")).Select(l => l.Trim()).ToList();
         foreach (var folds in (int[])[1, 2, 4]) Assert.Equal(2, produces.Count(l => l.Contains($"Folds: {folds})")));
-        var kernels = text.Split("static void K0(").Skip(1).Select(t => t[..t.IndexOf("#pragma warning restore", StringComparison.Ordinal)]).ToList();
-        Assert.Equal(6, kernels.Count);
-        Assert.All(kernels.GroupBy(k => k), same => Assert.Equal(2, same.Count()));
+        Assert.Equal(3, text.Split("static void K0(").Length - 1);
+        Assert.Equal(3, text.Split("[ParallelParts.K0]").Length - 1);
         var assembly = Build.Load(Source);
         foreach (var (name, fill) in (( string, string)[])[("Group", "Grouped"), ("Distinct", "Distinctly"), ("Low", "Lowest")])
             foreach (var kind in (int[])[0, 1, 2, 3, 4, 5, 6, 7])
