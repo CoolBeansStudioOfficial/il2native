@@ -64,9 +64,11 @@ public class ColumnNameTests
     public void Kernels_name_only_their_commands_columns_in_examples() => Require(CommandProgramTests.Programs.Select(p => p.Pipeline));
 
     [Fact]
+    [Trait("Takes", "Long")]
     public void Kernels_name_only_their_commands_columns_in_the_compiler() => Require(PipelinesOf(ItselfTests.Next.Value.Compiler));
 
     [Fact]
+    [Trait("Takes", "Long")]
     public void Kernels_name_only_their_commands_columns_in_random_programs() => Require(
         Enumerable.Range(0, 60).SelectMany(seed => new[] { false, true }.SelectMany(flat => PipelinesOf(Assembly.Load(RandomPrograms.Image(seed, flat))))));
 }

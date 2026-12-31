@@ -149,6 +149,7 @@ public class KnownTests
 
     /// <summary>What every example says is known holds in what scalar execution makes of it, on the inputs that the tests have for it.</summary>
     [Fact]
+    [Trait("Takes", "Long")]
     public void Every_claim_of_every_example_holds()
     {
         // The largest inputs would take the plan's definition very long, and have no rules that the others do not.
@@ -177,6 +178,7 @@ public class KnownTests
     [InlineData(2)]
     [InlineData(3)]
     [InlineData(4)]
+    [Trait("Takes", "Long")]
     public void Claims_about_random_combined_facts_hold(int seed)
     {
         var program = Build.Load(Combined(seed, 24));
@@ -294,6 +296,7 @@ public class KnownTests
     }
 
     [Fact]
+    [Trait("Takes", "Long")]
     public void Every_claim_holds_and_every_device_gives_the_same()
     {
         var pipeline = Program.Value.GetType("P")!;

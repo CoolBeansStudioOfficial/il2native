@@ -15,6 +15,7 @@ public class SeveralSumTests
     [InlineData(2)]
     [InlineData(3)]
     [InlineData(4)]
+    [Trait("Takes", "Long")]
     public void Facts_of_several_rules_are_the_same_on_every_device(int seed)
     {
         var program = Build.Load(Program(new Random(seed)));
@@ -81,6 +82,7 @@ public class SeveralSumTests
     /// took a wrong carry for one in four of them when it was found by a comparison.
     /// </summary>
     [Fact]
+    [Trait("Takes", "Long")]
     public void A_carry_is_right_where_a_pass_widens_and_adds()
     {
         var program = Build.Load("""

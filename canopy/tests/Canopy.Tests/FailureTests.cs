@@ -84,6 +84,7 @@ public class FailureTests
     }
 
     [Fact]
+    [Trait("Takes", "Long")]
     public void A_broken_promise()
     {
         var assembly = Build.Load(Broken);

@@ -270,6 +270,7 @@ public class RoundTests
 
     /// <summary>So long that following one link after another is given up on every graphics card.</summary>
     [Fact]
+    [Trait("Takes", "Long")]
     public void Long_ways_through_several_facts_agree()
     {
         var type = Program.Value.GetType("TurnRun")!;
@@ -430,6 +431,7 @@ public class RoundTests
     /// what is looked up is itself found by looking something up.
     /// </summary>
     [Fact]
+    [Trait("Takes", "Long")]
     public void Rules_that_join_a_growing_fact_several_times_agree()
     {
         var program = Build.Load("""
@@ -634,6 +636,7 @@ public class RoundTests
     /// One of them puts the rows into buckets for both, and the other has to find them there.
     /// </summary>
     [Fact]
+    [Trait("Takes", "Long")]
     public void Rules_that_share_what_one_of_them_looks_up_agree()
     {
         var program = Build.Load("""
@@ -689,6 +692,7 @@ public class RoundTests
     /// each round, every one must be found, and once.
     /// </summary>
     [Fact]
+    [Trait("Takes", "Long")]
     public void Rows_are_found_however_many_come_at_a_time()
     {
         var program = Build.Load("""
@@ -836,6 +840,7 @@ public class RoundTests
     [InlineData("a circle")]
     [InlineData("anywhere")]
     [InlineData("at the ends of all numbers")]
+    [Trait("Takes", "Long")]
     public void Closures_of_every_shape_agree(string shape)
     {
         var random = new Random(5);
@@ -935,6 +940,7 @@ public class RoundTests
     [InlineData("sparse")]
     [InlineData("dense but small")]
     [InlineData("sparse and too large for bits")]
+    [Trait("Takes", "Long")]
     public void Closures_along_links_agree_on_dense_and_sparse_graphs(string shape)
     {
         var random = new Random(9);
@@ -1048,6 +1054,7 @@ public class RoundTests
     [InlineData(1000)]
     [InlineData(2000)]
     [Trait("Needs", "Cards")]
+    [Trait("Takes", "Long")]
     public void More_facts_at_once_than_a_table_has_places_are_found(int ends)
     {
         (int From, int To)[] edges = [.. Enumerable.Range(0, ends).SelectMany(i => new[] { (i, 1_000_000), (1_000_000, 2_000_000 + i) })];
@@ -1079,6 +1086,7 @@ public class RoundTests
     [InlineData("very many through one")]
     [InlineData("values far apart, some negative")]
     [Trait("Needs", "Cards")]
+    [Trait("Takes", "Long")]
     public void Closures_as_bits_agree(string shape)
     {
         var random = new Random(11);
@@ -1118,6 +1126,7 @@ public class RoundTests
     /// memory, with circles in them, whose values lie among each other.
     /// </summary>
     [Fact]
+    [Trait("Takes", "Long")]
     public void Closures_of_many_parts_agree_as_bits_on_cores()
     {
         var random = new Random(5);
@@ -1207,6 +1216,7 @@ public class RoundTests
     [InlineData("a circle")]
     [InlineData("anywhere")]
     [InlineData("a few")]
+    [Trait("Takes", "Long")]
     public void Values_that_improve_agree(string shape)
     {
         var random = new Random(3);
@@ -1365,6 +1375,7 @@ public class RoundTests
     /// show all of it.
     /// </summary>
     [Fact]
+    [Trait("Takes", "Long")]
     public void Ways_joined_with_ways_take_the_shortest()
     {
         var program = Build.Load("""

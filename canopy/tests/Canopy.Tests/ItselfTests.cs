@@ -181,6 +181,7 @@ public class ItselfTests
         """;
 
     [Fact]
+    [Trait("Takes", "Long")]
     public void Canopy_builds_itself()
     {
         // This Canopy builds the next one, and that one writes the same.
@@ -193,6 +194,7 @@ public class ItselfTests
 
     /// <summary>What the plans of the compiler's own rules say is known holds in what scalar execution makes of them, as they build a program.</summary>
     [Fact]
+    [Trait("Takes", "Long")]
     public void What_is_known_of_the_rules_of_the_compiler_holds()
     {
         var assembly = Next.Value.Compiler;
@@ -232,6 +234,7 @@ public class ItselfTests
     /// <summary>The compiler's own rules, which are programs that somebody needs, translate a program on each card as they do on one core.</summary>
     [Fact]
     [Trait("Needs", "Cards")]
+    [Trait("Takes", "Long")]
     public void Its_rules_agree_on_cards()
     {
         if (Environment.GetEnvironmentVariable("CANOPY_CARDS") == "no") return;

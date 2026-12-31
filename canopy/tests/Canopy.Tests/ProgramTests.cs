@@ -137,6 +137,7 @@ public class ProgramTests
     /// that moves every state on at once. Rows over several parts, whose states meet early, late or never, give what one row after another does.
     /// </summary>
     [Fact]
+    [Trait("Takes", "Long")]
     public void Machines_that_a_table_drives_agree()
     {
         var program = Build.Load("""
@@ -287,6 +288,7 @@ public class ProgramTests
     [InlineData(32)]
     [InlineData(33)]
     [InlineData(64)]
+    [Trait("Takes", "Long")]
     public void Machines_of_many_states_that_a_table_drives_agree(int count)
     {
         var states = string.Join(", ", Enumerable.Range(0, count).Select(i => "S" + i));

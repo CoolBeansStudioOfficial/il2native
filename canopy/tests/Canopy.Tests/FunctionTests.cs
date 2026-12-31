@@ -130,6 +130,7 @@ public class FunctionTests
 
     [Theory]
     [InlineData(0), InlineData(1), InlineData(7), InlineData(1_003), InlineData(40_000)]
+    [Trait("Takes", "Long")]
     public void Functions_give_what_they_do_in_CSharp(int rows)
     {
         foreach (var isUnsolved in (bool[])[false, true])

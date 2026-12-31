@@ -213,6 +213,7 @@ public partial class CommandTests
 
     /// <summary>Bits of which hardly any, some, most or all are set.</summary>
     [Theory, MemberData(nameof(Sizes))]
+    [Trait("Takes", "Long")]
     public void Unpack(int size)
     {
         foreach (var share in (double[])[0, 0.001, 0.05, 0.3, 0.9, 1])
@@ -258,6 +259,7 @@ public partial class CommandTests
     /// <param name="sweptRows">Up to how many rows, as a power of two, nothing is cleared between the passes.</param>
     [Theory, InlineData(nameof(HeapLeft.Ones), 28), InlineData(nameof(HeapLeft.One), 28), InlineData(nameof(HeapLeft.Random), 28), InlineData(nameof(HeapLeft.Random), 0)]
     [Trait("Needs", "Cards")]
+    [Trait("Takes", "Long")]
     public void Sort_in_one_sweep(string left, int sweptRows) => Devices.WithOwn(library =>
     {
         if (library is null) return;
@@ -287,6 +289,7 @@ public partial class CommandTests
     });
 
     [Theory, MemberData(nameof(Sizes)), InlineData(3), InlineData(256), InlineData(300), InlineData(3071), InlineData(3072), InlineData(3073), InlineData(5000), InlineData(1_000_000)]
+    [Trait("Takes", "Long")]
     public void Sort(int size) => SortOn(size, null);
 
     static void SortOn(int size, IEnumerable<Device>? devices)
@@ -547,6 +550,7 @@ public partial class CommandTests
 
     /// <summary>The best rows of groups by one word or several, where few values make many rows equal, or none are.</summary>
     [Theory, MemberData(nameof(Sizes)), InlineData(1_000_000)]
+    [Trait("Takes", "Long")]
     public void Best_of_groups(int size)
     {
         var random = new Random(size);
@@ -596,6 +600,7 @@ public partial class CommandTests
     [InlineData(500_000, 0)]
     [InlineData(1_000, 2_500_000)]
     [InlineData(4_000_000, 0)]
+    [Trait("Takes", "Long")]
     public void Groups_of_many_rows(int groups, int alone)
     {
         ManyGroups((1 << 22) + 1, groups, alone, library => Devices.On(library).Where(d => d is not Canopy.WebGpu.GpuDevice), 1L << 30);
@@ -726,6 +731,7 @@ public partial class CommandTests
 
     /// <summary>Places that are in order already, that all lie far from the first one, and that are all in one stretch but for one.</summary>
     [Theory, MemberData(nameof(Sizes))]
+    [Trait("Takes", "Long")]
     public void Places_in_a_part(int size)
     {
         var random = new Random(size);

@@ -14,6 +14,7 @@ public class BrowserTests
     /// <summary>The examples and random programs give scalar's bytes in a browser too. Canopy.Browser says what it compares.</summary>
     [Fact]
     [Trait("Needs", "Cards")]
+    [Trait("Takes", "Long")]
     public async Task A_browser_gives_the_same_bytes_as_scalar()
     {
         var edge = Edge();

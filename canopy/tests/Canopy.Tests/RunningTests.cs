@@ -109,6 +109,7 @@ public class RunningTests
     /// </summary>
     [Theory, InlineData(1), InlineData(2), InlineData(3), InlineData(4), InlineData(5), InlineData(8), InlineData(9), InlineData(17), InlineData(33), InlineData(1023), InlineData(1024)]
     [Trait("Needs", "Cards")]
+    [Trait("Takes", "Long")]
     public void Loops_that_end_after_so_many_rounds_carry_what_they_found(int links) => OnCards(devices =>
     {
         var input = new Canopy.Examples.Calls.OwnedByTree.Input();
@@ -219,6 +220,7 @@ public class RunningTests
     /// </summary>
     [Fact]
     [Trait("Needs", "Cards")]
+    [Trait("Takes", "Long")]
     public void What_a_card_refuses_is_said_to_the_next_run_until_it_fits_or_cannot()
     {
         var run = Build.Load(Pairs).GetType("Host")!.GetMethod("Until")!;
@@ -248,6 +250,7 @@ public class RunningTests
     /// </summary>
     [Fact]
     [Trait("Needs", "Cards")]
+    [Trait("Takes", "Long")]
     public void A_run_told_what_it_needs_is_done_at_once()
     {
         var host = Build.Load(Pairs).GetType("Host")!;

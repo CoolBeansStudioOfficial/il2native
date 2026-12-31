@@ -105,6 +105,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
     [InlineData(false, 1)]
     [InlineData(true, 0)]
     [InlineData(true, 1)]
+    [Trait("Takes", "Long")]
     public void Random_programs_solved_for_random_outputs(bool flat, int part)
     {
         var (facts, factsLeft, steps, stepsLeft) = (0, 0, 0, 0);
@@ -216,6 +217,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    [Trait("Takes", "Long")]
     public void Programs_with_a_kernel_for_each_step_agree(bool flat)
     {
         for (var seed = 6000; seed < 6005; seed++)

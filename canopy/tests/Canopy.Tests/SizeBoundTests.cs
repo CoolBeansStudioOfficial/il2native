@@ -23,6 +23,7 @@ public class SizeBoundTests
 
     /// <summary>The commands for a node have places for drives below 64. Reads that are equal are one, so a rule that reads a fact 66 times has few.</summary>
     [Fact]
+    [Trait("Takes", "Long")]
     public void A_rule_that_reads_a_growing_fact_very_often()
     {
         const int reads = 66;

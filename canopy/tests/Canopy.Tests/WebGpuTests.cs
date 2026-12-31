@@ -214,6 +214,7 @@ public class WebGpuTests
     [InlineData(true, true, false, true)]
     [InlineData(true, true, true, false)]
     [InlineData(false, false, false, false)]
+    [Trait("Takes", "Long")]
     public void Cards_without_what_is_optional_agree(bool subgroups, bool timestamps, bool threads, bool timedWait)
     {
         using var library = timedWait ? WebGpuLibrary.Open(Devices.LibraryPath, isChecked: true) : WebGpuLibrary.OpenWithoutTimedWait(Devices.LibraryPath);

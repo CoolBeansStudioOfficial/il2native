@@ -164,6 +164,7 @@ public class ShortestTests
 
     [Theory]
     [MemberData(nameof(Ways))]
+    [Trait("Takes", "Long")]
     public void Only_detours_are_left_out(string name, string rules, bool isDetour)
     {
         Agree(name, Start + rules + End, solved =>
@@ -231,6 +232,7 @@ public class ShortestTests
     [Theory]
     [InlineData(0, 40)]
     [InlineData(1000, 40)]
+    [Trait("Takes", "Long")]
     public void Random_detours_agree(int from, int count) => Parallel.For(from, from + count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, seed => Agree($"program {seed}", Random(seed), _ => { }));
 
     /// <summary>A test of many parts is taken apart and written again in order, however many they are.</summary>

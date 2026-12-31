@@ -27,7 +27,8 @@ A run keeps nothing for the next one. What a run says in `Next` is passed to the
 ## Building and testing it
 
 Canopy's own rules are written in Canopy, so an older one in `seed` builds it. `tools/build-itself.ps1` has the result build itself again
-and compares the bytes. `tools/check.ps1` runs every test on every device, and then that.
+and compares the bytes. `tools/check.ps1` checks a change in minutes, and with
+`-Release` runs every test on every device, the random programs, and then that.
 
 ## Known limits
 

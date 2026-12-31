@@ -69,6 +69,7 @@ public class SlotTests
     [InlineData(70_000, 100)]
     [InlineData(70_001, 100)]
     [Trait("Needs", "Cards")]
+    [Trait("Takes", "Long")]
     public void Closures_find_their_places_however_high_they_are(int from_, int people)
     {
         var assembly = Build.Load(Closure);
@@ -111,6 +112,7 @@ public class SlotTests
     /// <summary>A run that keeps every table gives hundreds of columns to the host, more than one preparation of a card has room for.</summary>
     [Fact]
     [Trait("Needs", "Cards")]
+    [Trait("Takes", "Long")]
     public void Hundreds_of_tables_come_back()
     {
         const int Facts = 200;

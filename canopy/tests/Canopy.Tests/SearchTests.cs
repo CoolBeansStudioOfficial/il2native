@@ -134,6 +134,7 @@ public class SearchTests
 
     [Theory]
     [MemberData(nameof(SpreadTests.Shapes), MemberType = typeof(SpreadTests))]
+    [Trait("Takes", "Long")]
     public void Searches_through_joins_are_right(string shape)
     {
         foreach (var pipeline in new[] { "FarRun", "WideRun" })
@@ -147,6 +148,7 @@ public class SearchTests
     // Few starts, on which all cores go together, and more than there are cores, of which each core takes one after another.
     [Theory]
     [MemberData(nameof(SpreadTests.Shapes), MemberType = typeof(SpreadTests))]
+    [Trait("Takes", "Long")]
     public void Searches_from_many_starts_are_right(string shape)
     {
         foreach (var pipeline in new[] { "SeveralRun", "RoomRun" })
@@ -165,6 +167,7 @@ public class SearchTests
     [Theory]
     [InlineData("SeveralRun")]
     [InlineData("RoomRun")]
+    [Trait("Takes", "Long")]
     public void Searches_go_on_when_kernels_must_end_soon(string pipeline)
     {
         var type = Program.Value.GetType(pipeline)!;

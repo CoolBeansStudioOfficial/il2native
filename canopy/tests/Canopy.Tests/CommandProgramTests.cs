@@ -260,16 +260,19 @@ public class CommandProgramTests
 
     /// <summary>A row of workgroups takes 2^21 rows of a card, and the CPU divides what it has into blocks of up to 2^16 rows.</summary>
     [Theory, MemberData(nameof(WithKernels))]
+    [Trait("Takes", "Long")]
     public void Agrees_past_the_largest_limits(string name) =>
         Check(name, [65537], [Device.SingleCore, Device.Cores, .. Devices.Parallel.Where(d => d.Backend != Backend.Cpu)]);
 
     [Theory, MemberData(nameof(Names))]
+    [Trait("Takes", "Long")]
     public void Agrees_at_sizes_around_the_limits_of_devices(string name) =>
         Check(name, Cheap.Contains(name) ? [.. Sizes, 65537] : [.. Sizes.Where(s => s <= (Small.FirstOrDefault(p => p.Name == name) is (not null, var most) ? most : int.MaxValue))], null);
 
     /// <summary>A heap that kernels see through many bindings, and sorting by digits from the first row.</summary>
     [Theory, MemberData(nameof(Names))]
     [Trait("Needs", "Cards")]
+    [Trait("Takes", "Long")]
     public void Agrees_with_many_bindings(string name) => Devices.WithOwn(library =>
     {
         if (library is null) return;
@@ -280,6 +283,7 @@ public class CommandProgramTests
     /// <summary>No run depends on what the heap of a card holds when it begins, whatever a run before may have left there.</summary>
     [Theory, MemberData(nameof(Names))]
     [Trait("Needs", "Cards")]
+    [Trait("Takes", "Long")]
     public void Agrees_whatever_the_heap_held(string name) => Devices.WithOwn(library =>
     {
         if (library is null) return;

@@ -172,6 +172,7 @@ public class ExampleTests
     [InlineData(7)]
     [InlineData(70)]
     [InlineData(600)]
+    [Trait("Takes", "Long")]
     public void Every_part_of_the_language_means_the_same_on_every_device(int size)
     {
         for (var seed = 0; seed < 2; seed++)

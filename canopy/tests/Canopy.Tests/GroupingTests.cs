@@ -158,6 +158,7 @@ public class GroupingTests
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(70_000)]
+    [Trait("Takes", "Long")]
     public void One_rule_alone_is_the_same_in_both_forms_and_folds_its_rows(int rows)
     {
         const string Source = """
@@ -597,6 +598,7 @@ public class GroupingTests
     /// <summary>All rows of a table become one, for several rows at once where their numbers allow it. Rows are left over behind the last vector, and numbers are the least and the largest there are.</summary>
     [Theory]
     [InlineData(0), InlineData(1), InlineData(7), InlineData(8), InlineData(9), InlineData(31), InlineData(1_000), InlineData(100_003)]
+    [Trait("Takes", "Long")]
     public void Totals_of_a_table_are_those_of_plain_loops(int rows)
     {
         var host = Build.Load(Plain).GetType("Host")!;
@@ -680,6 +682,7 @@ public class GroupingTests
     /// </summary>
     [Theory]
     [InlineData(0), InlineData(1), InlineData(130), InlineData(5_000), InlineData(70_000)]
+    [Trait("Takes", "Long")]
     public void Rows_that_are_kept_are_those_of_plain_loops(int rows)
     {
         var host = Build.Load(Keeps).GetType("Host")!;
@@ -755,6 +758,7 @@ public class GroupingTests
     /// </summary>
     [Theory]
     [InlineData(0, 5, 1), InlineData(5, 0, 1), InlineData(100, 50, 1), InlineData(3_000, 900, 3), InlineData(50_000, 1_000, 1), InlineData(50_000, 20_000, 1), InlineData(50_000, 20_000, 4)]
+    [Trait("Takes", "Long")]
     public void What_a_join_needs_is_beside_the_key(int rows, int others, int times)
     {
         var host = Build.Load(Besides).GetType("Host")!;
@@ -789,6 +793,7 @@ public class GroupingTests
     /// <summary>All rows of a join become one, whose key is written in the rule: a processor keeps the total at hand.</summary>
     [Theory]
     [InlineData(0, 5, 1, false), InlineData(0, 5, 1, true), InlineData(5, 0, 1, false), InlineData(5, 0, 1, true), InlineData(1, 1, 1, false), InlineData(1, 1, 1, true), InlineData(100, 50, 1, false), InlineData(100, 50, 1, true), InlineData(3_000, 900, 3, false), InlineData(3_000, 900, 3, true), InlineData(50_000, 1_000, 1, false), InlineData(50_000, 1_000, 1, true), InlineData(50_000, 20_000, 1, false), InlineData(50_000, 20_000, 1, true), InlineData(50_000, 20_000, 4, false), InlineData(50_000, 20_000, 4, true)]
+    [Trait("Takes", "Long")]
     public void A_join_that_becomes_one_row_is_that_of_plain_loops(int rows, int others, int times, bool isPair)
     {
         var host = Build.Load(isPair ? TotalsOfPairs : Totals).GetType("Host")!;

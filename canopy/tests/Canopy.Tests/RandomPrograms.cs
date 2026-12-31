@@ -178,33 +178,33 @@ public abstract class RandomPrograms
         }
     }
 
-    public class Tight { [Fact] public void Agree() => RunTight(3000, 6); }
+    public class Tight { [Fact, Trait("Takes", "Long")] public void Agree() => RunTight(3000, 6); }
 
-    public class FlatA { [Fact] public void Agree() => RunFlat(1000); }
-    public class FlatB { [Fact] public void Agree() => RunFlat(1100); }
-    public class FlatC { [Fact] public void Agree() => RunFlat(1200); }
-    public class FlatD { [Fact] public void Agree() => RunFlat(1300); }
-    public class FlatE { [Fact] public void Agree() => RunFlat(1400); }
-    public class FlatF { [Fact] public void Agree() => RunFlat(1500); }
-    public class FlatG { [Fact] public void Agree() => RunFlat(1600); }
-    public class FlatH { [Fact] public void Agree() => RunFlat(1700); }
+    public class FlatA { [Fact, Trait("Takes", "Long")] public void Agree() => RunFlat(1000); }
+    public class FlatB { [Fact, Trait("Takes", "Long")] public void Agree() => RunFlat(1100); }
+    public class FlatC { [Fact, Trait("Takes", "Long")] public void Agree() => RunFlat(1200); }
+    public class FlatD { [Fact, Trait("Takes", "Long")] public void Agree() => RunFlat(1300); }
+    public class FlatE { [Fact, Trait("Takes", "Long")] public void Agree() => RunFlat(1400); }
+    public class FlatF { [Fact, Trait("Takes", "Long")] public void Agree() => RunFlat(1500); }
+    public class FlatG { [Fact, Trait("Takes", "Long")] public void Agree() => RunFlat(1600); }
+    public class FlatH { [Fact, Trait("Takes", "Long")] public void Agree() => RunFlat(1700); }
 
-    public class FurtherA { [Fact] public void Agree() => RunFurther(2000); }
-    public class FurtherB { [Fact] public void Agree() => RunFurther(2100); }
-    public class FurtherC { [Fact] public void Agree() => RunFurther(2200); }
-    public class FurtherD { [Fact] public void Agree() => RunFurther(2300); }
+    public class FurtherA { [Fact, Trait("Takes", "Long")] public void Agree() => RunFurther(2000); }
+    public class FurtherB { [Fact, Trait("Takes", "Long")] public void Agree() => RunFurther(2100); }
+    public class FurtherC { [Fact, Trait("Takes", "Long")] public void Agree() => RunFurther(2200); }
+    public class FurtherD { [Fact, Trait("Takes", "Long")] public void Agree() => RunFurther(2300); }
 
     /// <summary>A rule of a repeat looks in several tables that grow. Once kernels on CUDA read the places of such a table as numbers of 32 bits, and never found an empty one.</summary>
-    public class LookingInTables { [Fact] public void Agree() => RunSomeFlat(220000, 1); }
+    public class LookingInTables { [Fact, Trait("Takes", "Long")] public void Agree() => RunSomeFlat(220000, 1); }
 
-    public class A { [Fact] public void Agree() => Run(0); }
-    public class B { [Fact] public void Agree() => Run(100); }
-    public class C { [Fact] public void Agree() => Run(200); }
-    public class D { [Fact] public void Agree() => Run(300); }
-    public class E { [Fact] public void Agree() => Run(400); }
-    public class F { [Fact] public void Agree() => Run(500); }
-    public class G { [Fact] public void Agree() => Run(600); }
-    public class H { [Fact] public void Agree() => Run(700); }
+    public class A { [Fact, Trait("Takes", "Long")] public void Agree() => Run(0); }
+    public class B { [Fact, Trait("Takes", "Long")] public void Agree() => Run(100); }
+    public class C { [Fact, Trait("Takes", "Long")] public void Agree() => Run(200); }
+    public class D { [Fact, Trait("Takes", "Long")] public void Agree() => Run(300); }
+    public class E { [Fact, Trait("Takes", "Long")] public void Agree() => Run(400); }
+    public class F { [Fact, Trait("Takes", "Long")] public void Agree() => Run(500); }
+    public class G { [Fact, Trait("Takes", "Long")] public void Agree() => Run(600); }
+    public class H { [Fact, Trait("Takes", "Long")] public void Agree() => Run(700); }
 
     /// <summary>A program as an assembly, for tests that load it elsewhere.</summary>
     public static byte[] Image(int seed, bool flat) => Build.Image(new Writer(new Random(seed), flat).Program());

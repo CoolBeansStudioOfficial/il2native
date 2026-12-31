@@ -52,6 +52,7 @@ public class SetTests
 
     [Theory]
     [MemberData(nameof(Forms))]
+    [Trait("Takes", "Long")]
     public void A_choice_between_the_sets_of_two_facts_agrees(string name, string rules)
     {
         var assembly = Build.Load(Start + $$"""

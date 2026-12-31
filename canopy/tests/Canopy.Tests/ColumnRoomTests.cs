@@ -45,6 +45,7 @@ public class ColumnRoomTests
         """));
 
     [Fact]
+    [Trait("Takes", "Long")]
     public void Facts_that_grow_unevenly_are_all_kept()
     {
         var program = Uneven.Value;

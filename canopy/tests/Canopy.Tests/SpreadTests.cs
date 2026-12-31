@@ -359,6 +359,7 @@ public class SpreadTests
 
     [Theory]
     [MemberData(nameof(Shapes))]
+    [Trait("Takes", "Long")]
     public void Values_spread_alike_along_every_shape(string shape)
     {
         foreach (var pipeline in new[] { "FarRun", "WideRun", "BothRun", "TurnRun", "GroupRun", "ReachRun", "GetRun" })

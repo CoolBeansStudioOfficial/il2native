@@ -86,6 +86,7 @@ public class TermTests
     [Theory]
     [InlineData(12, 60)]
     [InlineData(300, 4)]
+    [Trait("Takes", "Long")]
     public void Every_expression_gets_its_simplest_form(int size, int seeds)
     {
         var (type, host) = (Program.Value.GetType("Terms")!, Program.Value.GetType("Host")!);

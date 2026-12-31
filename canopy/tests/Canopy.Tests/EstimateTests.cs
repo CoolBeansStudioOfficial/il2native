@@ -14,6 +14,7 @@ public class EstimateTests
     }
 
     [Fact]
+    [Trait("Takes", "Long")]
     public void Every_device_has_an_estimate_and_earlier_runs_make_it_exact()
     {
         foreach (var device in Devices.Parallel.Append(Device.Scalar))

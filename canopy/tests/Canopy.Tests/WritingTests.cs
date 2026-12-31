@@ -68,6 +68,7 @@ public class WritingTests
 
     [Theory]
     [InlineData(0), InlineData(1), InlineData(70), InlineData(900)]
+    [Trait("Takes", "Long")]
     public void Rows_with_very_many_pieces_are_written_the_same_everywhere(int rows)
     {
         var of = Program.Value.GetType("Host")!.GetMethod("Of")!;
@@ -87,6 +88,7 @@ public class WritingTests
     /// with, which took them no longer than smaller ones would have, had up to 1.2 million characters.
     /// </summary>
     [Fact]
+    [Trait("Takes", "Long")]
     public void Very_many_pieces_make_no_very_long_kernel()
     {
         const System.Reflection.BindingFlags Any = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;

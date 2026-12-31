@@ -175,12 +175,14 @@ public class JoinTests
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(2)]
+    [Trait("Takes", "Long")]
     public void Random_joins_agree(int part) => Agree(Program, 10 * part);
 
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(2)]
+    [Trait("Takes", "Long")]
     public void Joins_of_patterns_agree(int part) => Agree(Pattern, 100 + 10 * part);
 
     /// <summary>Rules that add something up for each pair of what two joined rows say: a number, something of either row, or something of both.</summary>
@@ -202,6 +204,7 @@ public class JoinTests
     }
 
     [Theory, InlineData(0), InlineData(1), InlineData(2)]
+    [Trait("Takes", "Long")]
     public void Totals_of_pairs_agree(int part) => Agree(Totals, 500 + 10 * part);
 
     static void Agree(Func<Random, int, string> program, int first)
@@ -341,6 +344,7 @@ public class JoinTests
     [InlineData(1000, 700, 12)]
     [InlineData(3000, 20, 3000)]
     [InlineData(6000, 900, 700)]
+    [Trait("Takes", "Long")]
     public void Pairs_that_several_keys_lead_to_are_there_once(int size, int ends, int middles)
     {
         var assembly = Build.Load("""
@@ -699,6 +703,7 @@ public class JoinTests
     /// Every row meets every other, and few pairs are kept. With 30,000 rows there are 900 million pairs, for which no card here has memory. So nothing may be stored for each.
     /// </summary>
     [Theory, InlineData(300), InlineData(5_000), InlineData(30_000)]
+    [Trait("Takes", "Long")]
     public void Many_pairs_of_which_few_are_kept_are_found(int rows)
     {
         var program = Build.Load(ManyPairs);

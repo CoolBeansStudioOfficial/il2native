@@ -59,6 +59,7 @@ public class NumberTests
     /// </summary>
     /// <summary>C# lets a function change what it was given, which a kernel may have only as something that it cannot.</summary>
     [Fact]
+    [Trait("Takes", "Long")]
     public void A_function_may_change_its_parameters()
     {
         var program = Build.Load("""
@@ -118,6 +119,7 @@ public class NumberTests
     /// another gives it parameters of its own.
     /// </summary>
     [Fact]
+    [Trait("Takes", "Long")]
     public void A_long_function_may_call_another()
     {
         var steps = string.Concat(Enumerable.Range(1, 400).Select(i => $"x = (x ^ (x << {i % 7 + 1})) + y * {i}; "));

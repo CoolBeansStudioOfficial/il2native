@@ -57,6 +57,7 @@ public partial class CommandTests
 
     /// <summary>One more row than a row of workgroups takes, for the commands that <see cref="CommandTests"/> has at smaller sizes.</summary>
     [Fact]
+    [Trait("Takes", "Long")]
     public void Past_a_dispatch()
     {
         foreach (var command in (Action<int>[])[Keep, Expand, Moves, Places, Groups, Puts_rows_into_lists, Loop, WriteBytes, Sort])
@@ -264,6 +265,7 @@ public partial class CommandTests
     [InlineData(GrownCombine.Largest, false)]
     [InlineData(GrownCombine.Largest, true)]
     [InlineData(GrownCombine.Only, false)]
+    [Trait("Takes", "Long")]
     public void Settled_facts(GrownCombine combine, bool isWide)
     {
         foreach (var size in Limits)
@@ -371,6 +373,7 @@ public partial class CommandTests
     /// <param name="fromKind">Whether one side adds nothing of its own, numbers of 32 bits, or of 64.</param>
     [Theory]
     [InlineData(0, 0, true), InlineData(0, 0, false), InlineData(1, 0, true), InlineData(0, 1, false), InlineData(1, 1, true), InlineData(2, 0, true), InlineData(0, 2, true), InlineData(2, 1, false)]
+    [Trait("Takes", "Long")]
     public void Composed_totals(int fromKind, int toKind, bool isWide)
     {
         foreach (var size in Limits)

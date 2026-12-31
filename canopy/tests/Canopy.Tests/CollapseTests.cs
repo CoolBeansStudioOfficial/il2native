@@ -55,6 +55,7 @@ public class CollapseTests
     [InlineData("comb")]
     [InlineData("groups along a chain")]
     [InlineData("groups along a chain in any order")]
+    [Trait("Takes", "Long")]
     public void Large_graphs_agree(string shape)
     {
         const int Nodes = 100_000;

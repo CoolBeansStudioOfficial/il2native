@@ -1,9 +1,11 @@
-# What section 7 of CANOPY.md asks of every change, in one go: every test, on WebGPU cards of more than one vendor, on an NVIDIA
-# card through CUDA and on the CPU, with the random programs, and then Canopy building itself. It fails if anything fails, and if
-# one of these devices is not there.
+# Checks a change in minutes: every test that is not long, on WebGPU cards of more than one vendor, on an NVIDIA card through CUDA and on the
+# CPU. With -Release it is what a release needs, which takes more than an hour: every test, the random programs, and Canopy building itself.
+# It fails if anything fails, and if one of these devices is not there.
 param(
-    # How many classes of tests run side by side. Each opens the cards, so more need more of their memory.
-    [int]$At = 2
+    [switch]$Release,
+
+    # How many classes of tests run side by side. Each opens the cards, and the long ones need much of their memory.
+    [int]$At = $(if ($Release) { 2 } else { 6 })
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,6 +31,12 @@ if ($LASTEXITCODE -ne 0) { throw 'A device is missing: WebGPU cards of two vendo
 if (@($found -match '^\s+Passed ').Count -ne 2) { throw 'The two tests that look for the devices did not both run.' }
 
 # In quotes, because PowerShell takes the two dashes for its own when a function is given them, and what follows was a second project then.
+if (-not $Release) {
+    Invoke-Dotnet test $tests --no-build --nologo --filter 'Takes!=Long' '--' "xUnit.MaxParallelThreads=$At"
+    Write-Output 'Checked: every test that is not long, on every device. A release needs -Release.'
+    return
+}
+
 Invoke-Dotnet test $tests --no-build --nologo '--' "xUnit.MaxParallelThreads=$At"
 
 & "$PSScriptRoot\build-itself.ps1"
