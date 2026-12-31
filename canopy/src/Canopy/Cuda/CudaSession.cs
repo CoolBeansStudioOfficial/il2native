@@ -163,7 +163,21 @@ sealed unsafe class CudaSession : IDisposable
             nint module;
             fixed (byte* data = image) Check(Driver.ModuleLoad(&module, data, 0, null, null));
             modules.Add(module);
-            foreach (var ((usual, far, threads), number) in kernels.Zip(numbers)) made[number] = (Of(module, usual), Of(module, far), threads);
+            foreach (var ((usual, far, threads, roomy), number) in kernels.Zip(numbers))
+            {
+                // A block with few registers leaves room for another one, unless something has to be kept in memory for that.
+                var narrow = Of(module, far);
+                made[number] = (Of(module, usual), roomy is not null && Of(module, roomy) is var other && KeptInMemory(narrow) > KeptInMemory(other) ? other : narrow, threads);
+            }
+
+            static int KeptInMemory(nint function)
+            {
+                const int LocalBytes = 3;
+                int bytes;
+                Check(Driver.FunctionGetAttribute(&bytes, LocalBytes, function));
+                return bytes;
+            }
+
 
             static nint Of(nint module, string called)
             {
