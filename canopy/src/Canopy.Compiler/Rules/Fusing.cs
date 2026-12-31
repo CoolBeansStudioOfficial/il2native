@@ -19,7 +19,7 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That a rule computes a fact that other steps make for others too.</summary>
 [Table] public readonly partial record struct Again(int Number, int Rule, int Fact);
 
-/// <summary>That the general form of a step's rule still says what it said before anything was solved, and carries nothing from row to row.</summary>
+/// <summary>That a step's rule reads what it read before anything was solved, and carries nothing from row to row.</summary>
 /// <param name="IsOfEvery">Whether every row has a result, which is about the row itself.</param>
 [Table] public readonly partial record struct Unchanged(Ref<Equation> Step, bool IsOfEvery);
 
