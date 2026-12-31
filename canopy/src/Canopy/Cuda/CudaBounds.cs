@@ -28,7 +28,7 @@ sealed record CudaBounds
     } = CudaSorting.RowsInBlock;
 
     /// <summary>
-    /// Above how many rows kernels that can have fewer threads in a block do, with more rows for each. On an RTX 5070 Laptop filters took 7 to 16 % longer with those for 300,000 rows,
+    /// Above how many rows kernels that go another way for many do. On an RTX 5070 Laptop filters took 3 to 11 % longer that way for 300,000 rows,
     /// and 5 to 13 % less for 1,000,000 (2026-12-31).
     /// </summary>
     public int ManyRows { get; init => field = Math.Max(value, 0); } = 3 << 18;

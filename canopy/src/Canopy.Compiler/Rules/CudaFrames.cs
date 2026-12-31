@@ -772,7 +772,7 @@ static class CudaFrames
     static string Finishing(StateForm form)
     {
         var maps = new MapText(form switch { StateForm.Word or >= StateForm.One => "uint", StateForm.Wide => "ulong", _ => "" });
-        return (form is StateForm.DelayedLittle or StateForm.DelayedOne ? $"const uint {PtxWriter.MostRegisters} = 40u;\nconst uint {PtxWriter.MostRegistersFar} = 48u;\n" : "") + Columns + Called + maps.Maps + maps.Advancing + Making + (form >= StateForm.One ? Counting(form switch { StateForm.DelayedOne => 16, StateForm.DelayedLittle or StateForm.DelayedMany => 8, StateForm.Delayed => 4, StateForm.DelayedFew => 2, _ => 0 }, form == StateForm.DelayedOne ? 128 : 0) : Arrive + $$"""
+        return (form is StateForm.DelayedLittle or StateForm.DelayedOne ? $"const uint {PtxWriter.MostRegisters} = 40u;\nconst uint {PtxWriter.MostRegistersFar} = 48u;\n" : "") + Columns + Called + maps.Maps + maps.Advancing + Making + (form >= StateForm.One ? Counting(form switch { StateForm.DelayedOne => 16, StateForm.DelayedLittle or StateForm.DelayedMany => 8, StateForm.Delayed => 4, StateForm.DelayedFew => 2, _ => 0 }, form == StateForm.DelayedOne) : Arrive + $$"""
             kernel(256) {
                 if (is_idle()) { return; }
                 var rows = (uint)§rows§;
@@ -816,14 +816,11 @@ static class CudaFrames
     /// result, and each is waited for by a thread of a warp of its own, as long as there are so many: threads of one warp would wait one after another.
     /// </summary>
     /// <param name="delayed">How many rows a lane has of a tile if what they make waits in registers, or zero if each row is looked at again.</param>
-    /// <param name="fewer">How many threads a block has where rows are many, if it is not always 256. The rows of a lane are more then, so that a tile has as many.</param>
-    static string Counting(int delayed, int fewer = 0)
+    /// <param name="isTwice">Whether a lane has so many only where rows are many, and half of them otherwise.</param>
+    static string Counting(int delayed, bool isTwice = false)
     {
         var most = delayed > 0 ? delayed : Fold.CudaRowsInLane;
-
-        // The rows of a lane in a block of 256 threads.
-        var usual = fewer > 0 ? most * fewer / 256 : most;
-        return (fewer > 0 ? $"const uint {PtxWriter.FewerThreads} = {fewer}u;\n" : "") + $$"""
+        return (isTwice ? $"const uint {PtxWriter.ThreadsForMany} = 256u;\n" : "") + $$"""
         §for total§
         shared uint sums§total§[8];
         shared ulong start§total§;
@@ -836,16 +833,16 @@ static class CudaFrames
             var rows = (uint)§rows§;
             var epoch = epoch_of(arg(0u));
             find_columns();
-            {{(fewer > 0 ? $"if (threads == {fewer}u) {{\n{Tiles(most, fewer)}}} else {{\n{Tiles(usual, 256)}}}" : Tiles(usual, 256))}}
+            {{(isTwice ? $"if (is_many != 0u) {{\n{Tiles(most)}}} else {{\n{Tiles(most / 2)}}}" : Tiles(most))}}
         }
         """;
 
-        // Each size of blocks has a loop of its own. One loop for both took 5 % longer for a million rows.
-        string Tiles(int each, int threads) => $$"""
+        // Each number of rows has a loop of its own. One loop for both took 5 % longer for a million rows.
+        string Tiles(int each) => $$"""
             while (true) {
-                var tile = next_tile(rows, {{threads * each}}u);
+                var tile = next_tile(rows, {{256 * each}}u);
                 if (tile == none) { break; }
-                var first = tile * {{threads * each}}u;
+                var first = tile * {{256 * each}}u;
                 var row = first + warp * {{32 * each}}u + lane;
                 var lines = row - lane < rows ? min((rows - (row - lane) + 31u) / 32u, {{each}}u) : 0u;
                 §for total§uint has§total§ = 0u; uint sum§total§ = 0u; §end§
@@ -857,14 +854,14 @@ static class CudaFrames
                 §for total§
                 uint all§total§ = 0u;
                 carried.a§total§ = 0u;
-                for (uint i = 0u; i < {{threads / 32}}u; i++) {
+                for (uint i = 0u; i < 8u; i++) {
                     if (i == warp) { carried.a§total§ = all§total§; }
                     all§total§ += sums§total§[i];
                 }
-                if (tid == §total§u % {{threads / 32}}u * 32u + §total§u / {{threads / 32}}u) { start§total§ = chained(status + §total§u, epoch, tile, (ulong)all§total§, §threads§u); }
+                if (tid == §total§u % 8u * 32u + §total§u / 8u) { start§total§ = chained(status + §total§u, epoch, tile, (ulong)all§total§, §threads§u); }
                 §end§
                 sync();
-                if (tid == 0u && first + {{threads * each}}u >= rows) {
+                if (tid == 0u && first + {{256 * each}}u >= rows) {
                     §for counted§state[arg(§script§u)] = start§by§ + all§by§; §end§
                 }
                 §for total§carried.a§total§ += (uint)start§total§; §end§
@@ -916,8 +913,8 @@ static class CudaFrames
 /// How a map says where each state goes: a number for each, or four bits for each of one number with 32 bits or 64. If there is one state, and rows
 /// are only counted, there is nothing to say. If moreover what they make fits in registers, a lane has many, some or few rows of a tile. If it is little,
 /// the kernel has few registers, so that more tiles are gone over at a time: a filter of 100 M rows with a value for each took 2.00 ms and not 2.13 on an
-/// RTX 4070 SUPER with 48, and 2.22 with 32 (2026-12-28). If it is one word, blocks of half as many threads have twice as many rows for each where
-/// rows are many, which took 1.84. A compiler takes as many registers as it may, so the other blocks may have 40, which are enough for them, and of which one more block has room. For 10,000 rows such blocks take 1 to 2 us longer (2026-12-30), and where each thread waits for what it reads at another row, 8 % for 10 M.
+/// RTX 4070 SUPER with 48, and 2.22 with 32 (2026-12-28). If it is one word, each thread has twice as many rows where
+/// rows are many. A compiler takes as many registers as it may, so it may have 40, of which one more block has room. For 10,000 rows twice as many for each take 1 to 2 us longer (2026-12-31), and where each thread waits for what it reads at another row, 8 % for 10 M.
 /// </summary>
 enum StateForm { Each, Word, Wide, One, DelayedMany, Delayed, DelayedFew, DelayedLittle, DelayedOne }
 

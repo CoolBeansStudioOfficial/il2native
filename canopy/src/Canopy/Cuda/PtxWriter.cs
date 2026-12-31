@@ -96,17 +96,16 @@ sealed class PtxWriter
     public const string MostRegisters = "MOST_REGISTERS";
 
     /// <summary>
-    /// How many a thread may have in blocks of fewer threads if the first number is not enough there, so that something would be kept in memory: its threads have more rows. The kernel has an entry for each, and
+    /// How many a thread may have where rows are many if the first number is not enough there, so that something would be kept in memory: its threads have more rows. The kernel has an entry for each, and
     /// the driver says of the first what it keeps in memory. Which cards need more is nothing that Canopy knows.
     /// </summary>
     public const string MostRegistersFar = "MOST_REGISTERS_FAR";
 
     /// <summary>
-    /// The constant by which a kernel says that its blocks may have only so many threads, with more rows for each, which it sees by <c>threads</c>. A block of fewer threads finds its place
-    /// on a processor of the card sooner, but takes longer for its rows. So it is for many rows only. Each size is an entry of its own, in which <c>threads</c> is a constant: what only
-    /// the other one does needs no registers there.
+    /// The constant by which a kernel says that it goes another way where rows are many, and how many threads its blocks have then. It sees by <c>is_many</c> which way to go. Each way is an entry
+    /// of its own, in which that is a constant: what only the other one does needs no registers there.
     /// </summary>
-    public const string FewerThreads = "FEWER_THREADS";
+    public const string ThreadsForMany = "THREADS_FOR_MANY";
 
     /// <summary>A number that a kernel says, or null.</summary>
     static string? Said(CudaText kernel, string constant) => kernel.Constants.TryGetValue(constant, out var said) && said is CudaExpr.Literal number ? number.Value.TrimEnd('u') : null;
@@ -118,11 +117,11 @@ sealed class PtxWriter
     {
         var kernel = new CudaText(text, Library);
         var called = new CudaCalls(kernel);
-        int[] sizes = Said(kernel, FewerThreads) is { } fewer ? [kernel.Threads, int.Parse(fewer, CultureInfo.InvariantCulture)] : [kernel.Threads];
+        int[] sizes = Said(kernel, ThreadsForMany) is { } threads ? [kernel.Threads, int.Parse(threads, CultureInfo.InvariantCulture)] : [kernel.Threads];
         var functions = string.Concat(called.Apart.Select(f => new PtxWriter(kernel, called).Write(f)));
-        List<(string Entry, int Size)> entries = [.. sizes.Select((size, i) => (i == 0 ? Entry : FarEntry, size))];
-        if (sizes.Length > 1 && Said(kernel, MostRegistersFar) is not null) entries.Add((RoomyEntry, sizes[1]));
-        return $"{Threads}{string.Join(' ', sizes)}\n{functions}{string.Concat(entries.Select(e => new PtxWriter(kernel, called).Write(e.Entry, e.Size)))}";
+        List<string> entries = sizes.Length > 1 ? [Entry, FarEntry] : [Entry];
+        if (sizes.Length > 1 && Said(kernel, MostRegistersFar) is not null) entries.Add(RoomyEntry);
+        return $"{Threads}{string.Join(' ', sizes)}\n{functions}{string.Concat(entries.Select(e => new PtxWriter(kernel, called).Write(e)))}";
     }
 
     /// <summary>
@@ -188,7 +187,7 @@ sealed class PtxWriter
 
     void At(string label) => code.Append(label).Append(":\n");
 
-    string Write(string entry, int size)
+    string Write(string entry)
     {
         foreach (var item in kernel.Shared)
         {
@@ -212,11 +211,11 @@ sealed class PtxWriter
         global.Add("tid", new Place.Registers(CudaType.UInt, [thread]));
         global.Add("lane", new Place.Registers(CudaType.UInt, [lane]));
         global.Add("warp", new Place.Registers(CudaType.UInt, [warp]));
-        if (Said(kernel, FewerThreads) is not null)
+        if (Said(kernel, ThreadsForMany) is not null)
         {
-            var threads = Word();
-            Line($"mov.u32 {threads}, {size}");
-            global.Add("threads", new Place.Registers(CudaType.UInt, [threads]));
+            var isMany = Word();
+            Line($"mov.u32 {isMany}, {(entry == Entry ? 0 : 1)}");
+            global.Add("is_many", new Place.Registers(CudaType.UInt, [isMany]));
         }
 
         var (block, blocks) = (Word(), Word());

@@ -303,7 +303,7 @@ sealed unsafe class CudaSession : IDisposable
     /// <param name="isLarge">Whether there are so many rows that its graph has more ways to group them. Few would wait for the kernels of those.</param>
     /// <param name="isAmple">Whether all counted results have room for as many rows as they could have.</param>
     /// <param name="isFar">Whether there may be so many rows that places in any order are written by regions.</param>
-    /// <param name="isMany">Whether rows may be so many that kernels which can have fewer threads in a block do.</param>
+    /// <param name="isMany">Whether rows may be so many that kernels which go another way for many do.</param>
     /// <param name="carries">Whether there may be so many that the next bits of long keys move along with them.</param>
     Prepared Prepare(ParallelProgram program, bool capture, bool isLarge, bool isAmple, bool isFar, bool isMany, bool carries, CudaBounds bounds)
     {

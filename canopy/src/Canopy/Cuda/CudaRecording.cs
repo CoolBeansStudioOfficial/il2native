@@ -71,7 +71,7 @@ sealed class CudaRecording
     /// <summary>Whether there may be so many rows that what is written to places in any order is written by regions of them.</summary>
     readonly bool isFar;
 
-    /// <summary>Whether rows may be so many that kernels which can have fewer threads in a block do.</summary>
+    /// <summary>Whether rows may be so many that kernels which go another way for many do.</summary>
     public bool IsMany { get; }
 
     /// <summary>Whether there may be so many that the next bits of long keys move along with them.</summary>
