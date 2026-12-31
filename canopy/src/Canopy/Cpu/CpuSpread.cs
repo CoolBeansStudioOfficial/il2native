@@ -202,8 +202,37 @@ public sealed class CpuSpread
     /// </summary>
     void Set(int[] bits, int row)
     {
+        if (IsUnmarked) return;
         if (IsShared) Interlocked.Or(ref bits[row >> 5], 1 << row);
         else IsFirst(bits, row);
+    }
+
+    /// <summary>Whether rows get no bits for the values that they get, because nobody asks for them before the end. Then all get them at once, see <see cref="MarkAll"/>.</summary>
+    internal bool IsUnmarked { get; init; }
+
+    /// <summary>Gives a bit to each row that has a value other than the one which says that there is none.</summary>
+    internal static void MarkAll(int[] bits, int[] words, int rows, bool isSmallest, Workers workers)
+    {
+        var none = isSmallest ? -1 : 0;
+        workers.For((rows + 31) / 32, (_, from, to) =>
+        {
+            for (var w = from; w < to; w++)
+            {
+                var (at, set) = (32 * w, 0u);
+                if (System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated && at + 32 <= rows)
+                {
+                    var without = System.Runtime.Intrinsics.Vector256.Create(none);
+                    for (var i = 0; i < 4; i++)
+                        set |= (~System.Runtime.Intrinsics.Vector256.ExtractMostSignificantBits(System.Runtime.Intrinsics.Vector256.Equals(System.Runtime.Intrinsics.Vector256.LoadUnsafe(ref words[at + 8 * i]), without)) & 255u) << 8 * i;
+                }
+                else
+                {
+                    for (var i = at; i < Math.Min(at + 32, rows); i++) set |= words[i] != none ? 1u << i : 0;
+                }
+
+                bits[w] |= (int)set;
+            }
+        });
     }
 
     /// <summary>Sets a row's bit, and says whether it had none.</summary>

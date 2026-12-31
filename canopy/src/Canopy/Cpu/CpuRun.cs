@@ -554,6 +554,9 @@ partial class CpuRun
     /// Lets facts spread until nothing is new. One core goes on alone while there is little to do. When there is more, all
     /// cores take some of it, and hand back what is left after a while, so none has to wait long for another.
     /// </summary>
+    /// <summary>The searches for values that have run.</summary>
+    readonly HashSet<Push> spreadOnce = new(ReferenceEqualityComparer.Instance);
+
     void Execute(Push push)
     {
         if (push.Searches >= 0)
@@ -564,7 +567,13 @@ partial class CpuRun
 
         if (push.Spreads.Any(s => s.Words >= 0))
         {
-            Improve(push);
+            // A row with a value has the fact, so its bit is only needed by who asks for it while values spread. Without such the rows get theirs at the end, all at once: that goes over all rows,
+            // so it is for the first time in a run, when as many had to be cleared. On one core searches took 2 to 3 % less (2026-12-30).
+            var isUnmarked = push.Spreads.All(f => f.Words < 0 || !push.Reads.Contains(f.Known)) && spreadOnce.Add(push);
+            Improve(push, isUnmarked);
+            if (!isUnmarked) return;
+            foreach (var f in push.Spreads)
+                if (f.Words >= 0) CpuSpread.MarkAll(columns.Narrow(f.Known), columns.Narrow(f.Words), counts[f.Rows], f.IsSmallest, workers);
             return;
         }
 
@@ -616,7 +625,8 @@ partial class CpuRun
     /// together without rounds (<see cref="BestTogether"/>). Where better values may still come of worse ones, what a round
     /// finds waits for the next one.
     /// </summary>
-    void Improve(Push push)
+    /// <param name="isUnmarked">See <see cref="CpuSpread.IsUnmarked"/>.</param>
+    void Improve(Push push, bool isUnmarked)
     {
         var Share = workers.Bounds.ImproveShare;
         var kernel = program.Cpu[push.Kernel];
@@ -637,7 +647,7 @@ partial class CpuRun
         });
         if (isOrdered && (workers.Count == 1 || found.Sum(f => f.Found.Sum(l => (long)l.Count)) <= ManyInOrder))
         {
-            found = [new() { Found = ImproveInOrder(push, words, isLargest, found) }];
+            found = [new() { Found = ImproveInOrder(push, words, isLargest, found, isUnmarked) }];
             if (found[0].Found.All(f => f.Count == 0))
             {
                 columns.Frontier = [];
@@ -653,7 +663,7 @@ partial class CpuRun
             {
                 try
                 {
-                    kernel(columns, 0, 0, new("") { Spread = new() { IsShared = true, Left = int.MaxValue, Order = together.Join(i) } });
+                    kernel(columns, 0, 0, new("") { Spread = new() { IsUnmarked = isUnmarked, IsShared = true, Left = int.MaxValue, Order = together.Join(i) } });
                 }
                 catch
                 {
@@ -716,13 +726,13 @@ partial class CpuRun
     /// much waits that several cores are faster, although they do some of it more than once.
     /// </summary>
     /// <returns>What is left for them.</returns>
-    List<long>[] ImproveInOrder(Push push, int[][] words, bool isLargest, IReadOnlyList<CpuSpread> first)
+    List<long>[] ImproveInOrder(Push push, int[][] words, bool isLargest, IReadOnlyList<CpuSpread> first, bool isUnmarked)
     {
         var waiting = new MonotoneQueue(isLargest, words, workers.Count == 1 ? int.MaxValue : ManyInOrder);
         foreach (var part in first)
             for (var f = 0; f < words.Length; f++)
                 foreach (var entry in part.Found[f]) waiting.Add(f, entry);
-        program.Cpu[push.Kernel](columns, 0, 0, new("") { Spread = new() { Left = int.MaxValue, Queue = waiting } });
+        program.Cpu[push.Kernel](columns, 0, 0, new("") { Spread = new() { IsUnmarked = isUnmarked, Left = int.MaxValue, Queue = waiting } });
         counts[push.Rounds] += waiting.Turns;
         return waiting.Rest(words.Length);
     }
