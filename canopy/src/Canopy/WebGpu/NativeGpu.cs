@@ -29,8 +29,8 @@ sealed unsafe class NativeGpu : GpuApi
     readonly bool hasSubgroups, hasTimes, sweepsDigits, hasWideSubgroups, isIntegrated;
     readonly string identity;
 
-    /// <summary>Whether a kernel of this device has been translated, see <see cref="Pipelines"/>.</summary>
-    bool translated;
+    /// <summary>Whether the driver has translated a kernel for this device that it did not know, see <see cref="Pipelines"/>.</summary>
+    bool isSetUp;
 
     /// <summary>Under which name the folder of kernels says how those of this device are kept: 1 if each by itself, or 0.</summary>
     readonly string wayKept;
@@ -53,7 +53,6 @@ sealed unsafe class NativeGpu : GpuApi
         opened.ReleasePipelineLayout(layout);
         opened.ReleaseLayout(first);
         opened.ReleaseLayout(second);
-        opened.translated = nothing != 0;
         var isSmall = handedOut <= MostForNothing;
         cache.Remember(opened.wayKept, [isSmall ? (byte)1 : (byte)0]);
         if (isSmall) return opened;
@@ -216,24 +215,25 @@ sealed unsafe class NativeGpu : GpuApi
     /// Has the driver translate kernels, over all cores if the library lets threads use the device together. Asked for
     /// later answers it would do so itself, but Dawn gives that few threads.
     ///
-    /// The first kernel of a device is translated alone, before any other is asked for. NVIDIA's Vulkan driver (610.71) sets
+    /// One kernel is translated alone before several are at the same time. NVIDIA's Vulkan driver (610.71 and 617.42) sets
     /// up a part of itself (nvrtum64.dll) for each device when it translates the device's first kernel, and does not lock all
     /// of that: a second thread that does it at the same time clears the pointer that the first one goes through, and the
-    /// process ends with a read of address 8. That also holds for the threads of Dawn's that answer later.
+    /// process ends with a read of address 8. That also holds for the threads of Dawn's that answer later. It has to be a kernel that
+    /// the driver has never seen: one that it has kept on disk it only reads, and sets up nothing. So was the first one of every device, which had the same text each time.
     /// </summary>
     public override ValueTask<nint[]> Pipelines(IReadOnlyList<string> texts, nint layout)
     {
         var made = new nint[texts.Count];
         signals.Error = null;
-        if (!translated && texts.Count > 0)
+        if (!isSetUp && texts.Count > 1)
         {
-            made[0] = Now(texts[0], layout);
+            SetUp(layout);
             ThrowIfLost();
-            translated = made[0] != 0 && signals.Error is null;
+            signals.Error = null;
         }
 
-        // If the first one could not be made, the driver may not be set up yet, and threads must still not come together.
-        if (takesThreads && translated)
+        // If that one could not be made, the driver may not be set up yet, and threads must still not come together.
+        if (takesThreads && (isSetUp || texts.Count == 1))
         {
             // Some take a hundred times as long as others, so threads take one at a time.
             var each = Partitioner.Create(Enumerable.Range(0, texts.Count).Where(i => made[i] == 0), EnumerablePartitionerOptions.NoBuffering);
@@ -244,7 +244,7 @@ sealed unsafe class NativeGpu : GpuApi
 
         // Asked for later answers, the library says which kernel it rejects.
         foreach (var pipeline in made.Where(m => m != 0)) native.PipelineRelease(pipeline);
-        var oneByOne = !translated;
+        var oneByOne = !isSetUp;
         var completions = library.Complete(texts.Count, handle =>
         {
             var futures = new ulong[texts.Count];
@@ -256,12 +256,23 @@ sealed unsafe class NativeGpu : GpuApi
 
             if (!oneByOne) foreach (var future in futures) library.Wait(future);
         });
-        translated |= completions.Any(c => c.Status == Native.Success);
         ThrowIfLost();
         for (var i = 0; i < texts.Count; i++)
             if (completions[i].Status != Native.Success)
                 throw new InvalidOperationException($"A kernel was rejected. {signals.Error} {completions[i].Message}\n{texts[i]}");
         return new(completions.Select(c => c.Handle).ToArray());
+    }
+
+    /// <summary>Has the driver translate a kernel that it cannot know, so that all of it is there that translating needs. Nothing of that is kept.</summary>
+    void SetUp(nint layout)
+    {
+        nint made = 0;
+        var text = GpuCommands.UnusedNew((uint)HashCode.Combine(Environment.ProcessId, System.Diagnostics.Stopwatch.GetTimestamp()));
+        void Make() => made = Now(text, layout);
+        if (library.Cache is { } cache) cache.Try(Make);
+        else Make();
+        if (made != 0) native.PipelineRelease(made);
+        isSetUp = made != 0 && signals.Error is null;
     }
 
     /// <summary>Has one kernel translated on this thread, and gives 0 if it could not be made.</summary>

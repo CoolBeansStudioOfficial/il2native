@@ -1326,6 +1326,9 @@ static class GpuCommands
     /// <summary>In the place of a kernel of a program that the card cannot take, and that no run of it takes.</summary>
     public const string Unused = "@compute @workgroup_size(1) fn main() {}";
 
+    /// <summary>A kernel that does nothing either, but that nobody has seen before if the number is a new one.</summary>
+    public static string UnusedNew(uint number) => $"var<workgroup> held: u32;\n@compute @workgroup_size(1) fn main(@builtin(num_workgroups) groups: vec3<u32>) {{ held = groups.x ^ {number}u; if (held == 0u) {{ held = groups.y; }} }}";
+
     public static bool NeedsSubgroups(string kernel) => kernel.AsSpan().TrimStart().StartsWith(Subgroups, StringComparison.Ordinal);
 
     /// <summary>Kernels that sort by a digit.</summary>
