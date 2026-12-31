@@ -3,13 +3,10 @@ using System.Runtime.InteropServices;
 
 namespace Canopy.WebGpu;
 
-/// <summary>
-/// An implementation of <c>webgpu.h</c>, such as Dawn, and the graphics cards it can use. The host says where the
-/// library is, because Canopy does not search the machine. A host ships the library with itself, so that its users need
-/// nothing: <c>webgpu_dawn.dll</c> on Windows, <c>libwebgpu_dawn.so</c> on Linux, which <c>tools/dawn</c> makes from Dawn's
-/// releases. The driver of the graphics card is all that must be on the machine. In a browser there is no library, and
-/// <see cref="WebGpuBrowser"/> is used instead.
-/// </summary>
+/// <summary>A WebGPU library, such as Dawn, and the graphics cards it can use.</summary>
+/// <remarks>
+/// A host ships the library with itself: <c>webgpu_dawn.dll</c> on Windows, <c>libwebgpu_dawn.so</c> on Linux. <c>tools/dawn</c> makes it. In a browser, use <see cref="WebGpuBrowser"/>.
+/// </remarks>
 public sealed class WebGpuLibrary : IDisposable
 {
     readonly Native native;
@@ -60,6 +57,7 @@ public sealed class WebGpuLibrary : IDisposable
     /// <summary>How an adapter is asked for. A device that was lost needs a new one.</summary>
     internal sealed record AdapterChoice(int PowerPreference, int Backend);
 
+    /// <summary>Loads the library, and finds the graphics cards.</summary>
     /// <param name="path">The full path of the library.</param>
     /// <param name="isChecked">
     /// Whether the library checks every command that Canopy gives it. That finds faults in Canopy, and takes up to a third of
@@ -144,6 +142,7 @@ public sealed class WebGpuLibrary : IDisposable
         if (status != Native.Success || info.Completed == 0) throw new DeviceLostException($"WebGPU could not wait for its device (status {status}).");
     }
 
+    /// <summary>Closes the cards and the library.</summary>
     public unsafe void Dispose()
     {
         foreach (var device in devices) device.Dispose();

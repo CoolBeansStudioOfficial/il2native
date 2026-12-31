@@ -17,6 +17,7 @@ namespace Canopy.Cpu;
 /// array that has a place for each value in its range, with how many tuples of them have it. The list that changes only looks up its values
 /// there, a step for each, as a loop by hand does that marks the neighbours of a vertex.
 /// </summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed class Meeting(int sides)
 {
     /// <summary>One list: what its rows have, where it begins, where the rows with the value at hand are, and where the list ends.</summary>

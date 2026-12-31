@@ -107,6 +107,7 @@ public sealed class TableBuilder<T> where T : struct
 
     internal TableBuilder(Store store, Rows<T> rows) => (this.store, this.rows) = (store, rows);
 
+    /// <summary>How many rows there are so far.</summary>
     public int Count => rows.Count;
 
     /// <summary>Goes up with every change.</summary>
@@ -124,6 +125,7 @@ public sealed class TableBuilder<T> where T : struct
         }
     }
 
+    /// <summary>Adds a row, and gives a reference to it for other rows.</summary>
     public Ref<T> Add(T row)
     {
         rows.List.Add(row);

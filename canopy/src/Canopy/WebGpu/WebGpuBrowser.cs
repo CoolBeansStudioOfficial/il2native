@@ -2,11 +2,7 @@ using System.Runtime.Versioning;
 
 namespace Canopy.WebGpu;
 
-/// <summary>
-/// The graphics cards of the browser that Canopy runs in, as WebAssembly. Nothing has to be installed or served beside the
-/// application: the browser has WebGPU, and Canopy carries the little JavaScript it needs. A browser cannot wait, so its cards
-/// are run with <c>RunAsync</c>.
-/// </summary>
+/// <summary>The graphics cards of the browser that Canopy runs in. They are run with <c>RunAsync</c>.</summary>
 [SupportedOSPlatform("browser")]
 public sealed class WebGpuBrowser : IDisposable
 {
@@ -16,6 +12,7 @@ public sealed class WebGpuBrowser : IDisposable
     {
     }
 
+    /// <summary>Finds the browser's graphics cards.</summary>
     public static async Task<WebGpuBrowser> OpenAsync()
     {
         await BrowserGpu.LoadAsync();
@@ -33,6 +30,7 @@ public sealed class WebGpuBrowser : IDisposable
     /// <summary>The graphics cards, the fastest first. There are none if the browser has no WebGPU for this machine.</summary>
     public IReadOnlyList<Device> Devices => devices;
 
+    /// <summary>Closes the cards.</summary>
     public void Dispose()
     {
         foreach (var device in devices) device.Dispose();

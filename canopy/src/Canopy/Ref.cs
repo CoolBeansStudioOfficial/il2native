@@ -2,10 +2,10 @@ using Canopy.Scalar;
 
 namespace Canopy;
 
-/// <summary>
-/// Refers to a row of another table. Only Canopy creates one, so it always refers to a real row. The columns of the
-/// row, and the facts identified by it, are properties. An optional reference is <c>Ref&lt;T&gt;?</c>.
-/// </summary>
+/// <summary>Refers to a row of another table. Its columns and facts are properties.</summary>
+/// <remarks>
+/// Only Canopy creates one, so it always refers to a real row. An optional reference is <c>Ref&lt;T&gt;?</c>.
+/// </remarks>
 /// <remarks>
 /// References are classes because .NET cannot load two structs that contain each other's type through a generic
 /// struct, and tables often refer to each other. Rules cannot tell the difference.
@@ -18,10 +18,13 @@ public sealed class Ref<T> : IEquatable<Ref<T>>, IComparable<Ref<T>> where T : s
 
     internal int Index { get; }
 
+    /// <summary>Whether both refer to the same row, or neither to any.</summary>
     public static bool operator ==(Ref<T>? left, Ref<T>? right) => left is null ? right is null : left.Equals(right);
 
+    /// <summary>Whether they refer to different rows, or only one to any.</summary>
     public static bool operator !=(Ref<T>? left, Ref<T>? right) => !(left == right);
 
+    /// <summary>Whether both refer to the same row.</summary>
     public bool Equals(Ref<T>? other) =>
         other is not null && Index == other.Index && ReferenceEquals(Store, other.Store);
 
@@ -53,8 +56,10 @@ public sealed class Range<T> : IEquatable<Range<T>>, IComparable<Range<T>> where
     /// <summary>References to the rows, in order.</summary>
     public Query<Ref<T>> Rows => new RangeRows<T>(this);
 
+    /// <summary>Whether both refer to the same rows, or neither to any. This does not compare what the rows contain.</summary>
     public static bool operator ==(Range<T>? left, Range<T>? right) => left is null ? right is null : left.Equals(right);
 
+    /// <summary>Whether they refer to different rows, or only one to any.</summary>
     public static bool operator !=(Range<T>? left, Range<T>? right) => !(left == right);
 
     /// <summary>For hosts: the row at a position that the range has. Rules use <see cref="At"/>.</summary>
@@ -122,6 +127,7 @@ public readonly struct Set<T> where T : notnull
         !IsUnknown ? members : everything?.Invoke() ?? throw new InvalidOperationException("The set is unknown.");
 }
 
+/// <summary>What a referenced byte has.</summary>
 public static class ByteRows
 {
     extension(Ref<byte> row)

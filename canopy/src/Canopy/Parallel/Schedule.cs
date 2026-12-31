@@ -101,18 +101,21 @@ public abstract record Command
 }
 
 /// <summary>In place of all commands: what the program needs that this back end does not have yet.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Unsupported(string What) : Command;
 
 /// <summary>Computes columns row by row.</summary>
 /// <param name="Scale">How many entries each row has in every column it writes.</param>
 /// <param name="Counts">The row counts it looks at, besides its own.</param>
 /// <param name="Scales">The same for each column it writes, if they differ.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Apply(int Kernel, int Rows, int Scale, int[] Reads, int[] Counts, int[] Writes, int[]? Scales = null) : Command
 {
     internal int ScaleOf(int write) => Scales is null ? Scale : Scales[write];
 }
 
 /// <summary>Finds the rows whose flag is one, in order.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Keep(int Flags, int Rows, int Kept, int Index) : Command;
 
 /// <summary>Gives each row as many rows as its count says, numbered from its start.</summary>
@@ -120,6 +123,7 @@ public sealed record Keep(int Flags, int Rows, int Kept, int Index) : Command;
 /// Where the rows of each begin among those made, with their number after the last. With it the owners and the rows are not stored, so that
 /// they are -1: the one kernel that reads them finds them in this.
 /// </param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Expand(int Start, int Count, int Rows, int Expanded, int Owner, int Row, int? Places = null) : Command;
 
 /// <summary>Puts rows in the order of their words, first to last, each unsigned. Equal rows stay in order.</summary>
@@ -128,6 +132,7 @@ public sealed record Expand(int Start, int Count, int Rows, int Expanded, int Ow
 /// there are none in any.
 /// </param>
 /// <param name="Halves">For each word whether it is a column of 32 bits (0), or the lower (1) or the upper half (2) of one of 64. Null if all are columns of 32 bits.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Sort(int[] Words, int Rows, int Order, int[]? Turns = null, int[]? Halves = null) : Command
 {
     internal int[] TurnOfEach => Turns ?? new int[Words.Length];
@@ -139,45 +144,55 @@ public sealed record Sort(int[] Words, int Rows, int Order, int[]? Turns = null,
 /// Finds where each group of sorted rows with equal words begins. The column of starts has one entry more than there
 /// are groups: the number of rows.
 /// </summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Divide(int[] Words, int Order, int Rows, int Groups, int Start) : Command;
 
 /// <summary>The row at the beginning, or the end, of each group.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Pick(int Order, int Start, int Groups, bool Last, int Row) : Command;
 
 /// <summary>
 /// The row of each group whose words come first, or last, in the order that <see cref="Sort"/> would give them. Of rows that are
 /// equal it is the one with the lowest number, or the highest.
 /// </summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record PickBest(int[] Words, int Order, int Rows, int Start, int Groups, bool Last, int Row) : Command;
 
 /// <summary>The 64-bit total of each group. It wraps.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record GroupTotal(int Value, int Order, int Rows, int Start, int Groups, int Total) : Command;
 
 /// <summary>The 64-bit total of the rows before each row. It wraps.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record RunningTotal(int Amount, int Rows, int Before) : Command;
 
 /// <summary>Copies the rows an index names.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Take(int Index, int Rows, int[] From, int[] To) : Command;
 
 /// <summary>Puts the rows of several tables one after another.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Concat(int[] Rows, int[][] From, int Total, int[] To) : Command;
 
 /// <summary>Writes each row's value where the row says. No two rows of one command name the same place.</summary>
 /// <param name="At">The place of each row, or <see cref="Schedule.RowNumber"/>.</param>
 /// <param name="Rest">What all other places get. Without it they keep what they have, unless the result is whole.</param>
 /// <param name="IsWhole">Whether the rows name every place, so that the result is new and nothing has to be put into it first.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Scatter(int At, int Value, int Rows, int Places, int Result, int? Rest, bool? IsWhole = null) : Command;
 
 /// <summary>
 /// Gives each row the first row of its group. Rows that lead to each other along links are in one group.
 /// </summary>
 /// <param name="IsEitherWay">Whether each link leads both ways.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Collapse(int From, int To, int Links, int Rows, int Group, bool IsEitherWay = false) : Command;
 
 /// <summary>Puts rows with equal keys together, on the CPU in their order. Rows whose key is not a place are left out.</summary>
 /// <param name="Value">What is kept of each row, or <see cref="Schedule.RowNumber"/>.</param>
 /// <param name="Start">Where the rows of each key begin, and after the last key where they end.</param>
 /// <param name="InOrder">Whether the rows of each key must be in their order, which the CPU always does.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Gather(int Key, int Value, int Rows, int Places, int Start, int Members, bool? InOrder = null) : Command;
 
 /// <summary>
@@ -192,6 +207,7 @@ public sealed record Gather(int Key, int Value, int Rows, int Places, int Start,
 /// <param name="Values">Gets that word for each row, in the order of the members, if there is such a column.</param>
 /// <param name="IsAsked">Whether it is only asked whether there are rows with a key, so that one of them is enough.</param>
 /// <param name="Beside">The column whose value the members have in place of the number of each row, because no kernel needs anything else of the rows that it finds, or -1.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Lookup(int Left, int[] Words, int Rows, int Start, int Members, int? Order = null, int? Values = null, bool? IsAsked = null, int Beside = -1) : Command;
 
 /// <summary>
@@ -204,6 +220,7 @@ public sealed record Lookup(int Left, int[] Words, int Rows, int Start, int Memb
 /// many links there are and where they begin and lead, whether the kept and the moving column are signed, how many facts are found, and their
 /// two columns.
 /// </param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Close(int BeforeRows, int[] Closure) : Command;
 
 /// <summary>
@@ -213,12 +230,14 @@ public sealed record Close(int BeforeRows, int[] Closure) : Command;
 /// <param name="GroupRows">How many rows a workgroup takes.</param>
 /// <param name="MapWords">How many words the map of a block has.</param>
 /// <param name="StartWords">How many words say what is carried to a block.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Fold(int Kernel, int Rows, int[] Reads, int[] Counts, int GroupRows, int MapWords, int StartWords, FoldResult[] Results) : Command;
 
 /// <summary>What one rule makes in <see cref="Fold"/>.</summary>
 /// <param name="Counted">Which word of what is carried counts its rows, or -1 if the row count is known already.</param>
 /// <param name="Flags">A column that says which rows have a result, or -1.</param>
 /// <param name="Scale">How many entries each row has.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record FoldResult(int Rows, int[] Columns, int Counted, int Flags, int Scale);
 
 /// <summary>
@@ -231,6 +250,7 @@ public sealed record FoldResult(int Rows, int[] Columns, int Counted, int Flags,
 /// <param name="FromAmount">What each row of one side adds to the total of each pair that it is in, times what the row of the other side says, or -1 if that is 1.</param>
 /// <param name="Each">What both are multiplied by.</param>
 /// <param name="IsFromSigned">Whether what one side says is in the order of numbers with a sign.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Compose(
     int[] FromWords, int From, int FromRows, int[] ToWords, int To, int ToRows, int Made, int[] Writes, int FromAmount = -1, int ToAmount = -1, int Each = 1,
     bool IsFromSigned = false, bool IsToSigned = false) : Command;
@@ -244,6 +264,7 @@ public sealed record Compose(
 /// while the kernel runs, and only one that is new or better is kept. The next merge gives these their rows, so nothing is written here.
 /// </param>
 /// <param name="Words">The kernel that makes the words of such rows, which the first merge of the fact ran, or -1.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Produce(int Kernel, int Rows, int[] Reads, int[] Counts, int Made, int[] Writes, int[] Changes, bool IsSet, int Into = -1, int Words = -1, int Folds = 0) : Command
 {
     /// <summary>What a core may keep of the rows that have the same words in all columns but the last: their total, the smallest, the largest, or one of them where all columns are the same. The last two are for numbers without a sign.</summary>
@@ -261,6 +282,7 @@ public sealed record Produce(int Kernel, int Rows, int[] Reads, int[] Counts, in
 /// <param name="Before">The column for the state before each row, which is filled from that table before the kernel runs.</param>
 /// <param name="Classify">The kernel that writes which class each row is of into <paramref name="Class"/>, or -1 if that is a column there is.</param>
 /// <param name="After">The column for the state after each row, which is filled at the same time, or -1 if nothing reads it.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Along(int Kernel, int Measure, int Rows, int[] Reads, int[] Counts, long[][] States, int Totals, AlongResult[] Results, int[] Changes, int Class = -1, int Before = -1, int Classify = -1, int After = -1) : Command;
 
 /// <summary>What one rule makes in <see cref="Along"/>.</summary>
@@ -268,6 +290,7 @@ public sealed record Along(int Kernel, int Measure, int Rows, int[] Reads, int[]
 /// <param name="Bytes">The column of the bytes it writes, or -1 if it makes rows.</param>
 /// <param name="Every">If there is one fact for each row of a table, that table's row count. Each fact is put where its row is. Otherwise -1.</param>
 /// <param name="IsNumbered">Whether the first of the columns only says of each row which it is, so that the kernel leaves it to whoever runs it.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record AlongResult(int Rows, int[] Columns, int Bytes, int Every, int Folds = 0, bool IsNumbered = false);
 
 /// <summary>
@@ -277,6 +300,7 @@ public sealed record AlongResult(int Rows, int[] Columns, int Bytes, int Every, 
 /// <param name="Link">The parent of each row, or -1.</param>
 /// <param name="Done">Whether each row is solved. A column of its own.</param>
 /// <param name="Loops">The row count that is not zero if links form a loop.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Climb(int Kernel, int Rows, int[] Reads, int[] Counts, int Link, int Done, int[] Writes, int Loops) : Command;
 
 /// <summary>
@@ -284,6 +308,7 @@ public sealed record Climb(int Kernel, int Rows, int[] Reads, int[] Counts, int 
 /// </summary>
 /// <param name="Start">Where the children of each row begin among <paramref name="Members"/>, which are in the order of rows.</param>
 /// <param name="Waits">How many children of each row are not solved yet. A column of its own.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Ascend(int Kernel, int Rows, int[] Reads, int[] Counts, int Link, int Start, int Members, int Waits, int[] Writes, int Loops) : Command;
 
 /// <summary>
@@ -291,16 +316,19 @@ public sealed record Ascend(int Kernel, int Rows, int[] Reads, int[] Counts, int
 /// </summary>
 /// <param name="Words">The state of the children of each row so far, and how many are not solved yet. A column of its own.</param>
 /// <param name="Start">The number of the state of no children.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Rise(int Kernel, int Rows, int[] Reads, int[] Counts, int Link, int Words, int Start, int[] Writes, int Loops) : Command;
 
 /// <summary>Marks every row on the chains of links that begin at some rows.</summary>
 /// <param name="From">Whether each row is one of those.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Walk(int From, int Link, int Rows, int Marks, int Loops) : Command;
 
 /// <summary>Runs a merged kernel that makes any number of rows from each, once it is known how many each makes.</summary>
 /// <param name="Sizes">How many rows each row makes.</param>
 /// <param name="Made">The row count of what it makes.</param>
 /// <param name="FindsSizes">Whether it has a kernel before that one, which finds where the rows of each begin.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Emplace(int Kernel, int Rows, int[] Reads, int[] Counts, int Sizes, int Made, int[] Writes, bool FindsSizes) : Command;
 
 /// <summary>
@@ -310,6 +338,7 @@ public sealed record Emplace(int Kernel, int Rows, int[] Reads, int[] Counts, in
 /// <param name="Kernel">Computes the words.</param>
 /// <param name="Heads">The first row of each list, or -1.</param>
 /// <param name="Next">The row after each row, or -1.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Chain(int Kernel, int Rows, int[] Reads, int[] Counts, int[] Words, int Heads, int Next) : Command;
 
 /// <summary>
@@ -317,11 +346,13 @@ public sealed record Chain(int Kernel, int Rows, int[] Reads, int[] Counts, int[
 /// which WebGPU does not promise.
 /// </summary>
 /// <param name="Made">The row count of what it makes.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Compact(int Kernel, int Rows, int[] Reads, int[] Counts, int Made, int[] Writes) : Command;
 
 // A fact that a repeat produces is a table that only gets longer.
 
 /// <summary>How a growing fact decides between values.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public enum GrownCombine { None, Smallest, Largest, Only, Union }
 
 /// <summary>
@@ -332,6 +363,7 @@ public enum GrownCombine { None, Smallest, Largest, Only, Union }
 /// <param name="Words">What orders values, or the values themselves if there must be only one.</param>
 /// <param name="KeyRows">The row count of the table that facts are about.</param>
 /// <param name="Index">For each of its rows the place of its fact, or -1. Itself -1 if nobody asks.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Settle(int Rows, int[] From, int[] Words, GrownCombine Combine, int KeyRows, int Made, int[] To, int Index, string Problem) : Command;
 
 /// <summary>Adds what is new among candidates to the table of a growing fact.</summary>
@@ -351,6 +383,7 @@ public sealed record Settle(int Rows, int[] From, int[] Words, GrownCombine Comb
 /// <param name="Slots">On a graphics card: finds facts by the hash of their words, or -1.</param>
 /// <param name="Held">On a graphics card: the words of each row, or -1 for words that are never compared.</param>
 /// <param name="Stamps">On a graphics card: a mark for each row that sets are about.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Merge(
     int Fact, int KeyWords, int ValueWords, GrownCombine Combine, int Limit, int Nesting, int KeyRows, int Rows, int[] Words, int[] From, int KnownRows, int[] Known,
     int Index, int First, int Count, int Next, int NewRows, int New, int ChangedRows, int Changed, string Problem, string TooDeep,
@@ -361,6 +394,7 @@ public sealed record Merge(
 }
 
 /// <summary>Lets a growing fact have places for rows that were added to the table its keys refer to.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Cover(int Fact, int KeyRows, int[] Columns) : Command;
 
 /// <summary>
@@ -369,20 +403,24 @@ public sealed record Cover(int Fact, int KeyRows, int[] Columns) : Command;
 /// <param name="Facts">The numbers of all growing tables of the repeat.</param>
 /// <param name="Lists">The columns that say which facts are new, and which rows they are about.</param>
 /// <param name="Improving">The row count that is not zero if some value can lead to a better one after all.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Prefer(int[] Facts, bool IsLargest, int Improving, int[] Lists) : Command;
 
 // Commands of the divisions for graphics cards.
 
 /// <summary>Changes columns in place. Rows may see what others change meanwhile.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Update(int Kernel, int Rows, int[] Reads, int[] Counts, int[] Changes) : Command;
 
 /// <summary>A row count if another one is not zero, and otherwise zero.</summary>
 /// <param name="IfNone">Whether it is the other way round: the row count if the other one is zero.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Either(int Rows, int Condition, int Result, bool? IfNone = null) : Command;
 
 // A fact that only says that something is so is one bit for each row.
 
 /// <summary>Divides a row count, rounding up.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Quotient(int Rows, int By, int Result) : Command;
 
 /// <summary>
@@ -407,6 +445,7 @@ public sealed record Quotient(int Rows, int By, int Result) : Command;
 /// </param>
 /// <param name="Found">A row count that gets how many rows the searches have found.</param>
 /// <param name="Parameters">The columns that get, for each of these rows, its parameter, its row and its value, in the order of parameter and row.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Push(
     int Kernel, int[] Facts, int[] Reads, int[] Counts, int[] Marks, int Changed, int News, int Rounds, int Times, SpreadFact[] Spreads, SpreadLink[] Links, int Improving,
     int Searches = -1, int Found = -1, int Parameters = -1, int Rows = -1, int Values = -1) : Command;
@@ -417,6 +456,7 @@ public sealed record Push(
 /// <param name="Known">A bit for each row that has it.</param>
 /// <param name="New">On a graphics card, a bit for each row that has it since the last round, or -1 if nothing waits for it.</param>
 /// <param name="Later">Another column of such bits, for those that are gone on with later.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record SpreadFact(int Words, bool IsSmallest, int Rows, int Known, int New, int Later = -1);
 
 /// <summary>Rows that have a fact as soon as others have one.</summary>
@@ -429,15 +469,18 @@ public sealed record SpreadFact(int Words, bool IsSmallest, int Rows, int Known,
 /// there are long chains. Without values it is -1.
 /// </param>
 /// <param name="Rows">How many links that kernel writes.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record SpreadLink(int From, int Start, int Members, int To, int Kernel = -1, int Rows = 0);
 
 /// <summary>Finds the rows whose bit is set, in order.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Unpack(int Bits, int Words, int Kept, int Index) : Command;
 
 /// <summary>Counts, for each of several parts, the rows that its kernel finds something to be true of.</summary>
 /// <param name="Rows">The rows of all parts together.</param>
 /// <param name="Numbers">A column of its own for the numbers, one for each part.</param>
 /// <param name="Results">The row counts that get them.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Count(int Kernel, int Rows, int[] Reads, int[] Counts, int Numbers, int[] Results) : Command;
 
 /// <summary>Marks what is so before anything spreads, for the <see cref="Push"/> that follows.</summary>
@@ -455,6 +498,7 @@ public sealed record Count(int Kernel, int Rows, int[] Reads, int[] Counts, int 
 /// The rows of the rules that wait, which come after all others and are not among <paramref name="Rows"/>, or -1 if they are. A processor leaves them out where it builds the lists: once lists
 /// are there, going over all rows before finds nothing that they would not.
 /// </param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Mark(
     int Kernel, int Rows, int[] Reads, int[] Counts, int[] Marks, int Changed, int Swept = -1, int SweptRows = -1, int Unspread = -1, int Left = -1, int Waiting = -1) : Command;
 
@@ -472,6 +516,7 @@ public sealed record Mark(
 /// columns of starts and places that were found before, how many links there are, where they begin and lead, and whether starts and places are numbers with a
 /// sign, 1 or 0. Then where all facts go if they are found as bits: how many, and their columns. They are in order, and there are none in the table then. Otherwise nothing.
 /// </param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Flow(int Kernel, int[] Reads, int[] Counts, int[] Given, int Control, int Tasks, int TaskWords, FlowTable[] Facts, int[] Made, int[] Closure) : Command;
 
 /// <summary>The table of a fact that a <see cref="Flow"/> or an <see cref="Advance"/> makes, and what finds its rows.</summary>
@@ -507,6 +552,7 @@ public sealed record FlowTable(int Rows, int Candidates, int[] Columns, int Read
 /// <param name="Parts">What rules do in each part.</param>
 /// <param name="Closure">As <see cref="Flow.Closure"/> says it.</param>
 /// <param name="RecordWords">How many words say all of a fact.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Advance(int Kernel, int[] Reads, int[] Counts, int[] Given, int[] Uses, AdvancePart[] Parts, int RecordWords, FlowTable[] Facts, int[] Made, int[] Closure) : Command;
 
 /// <summary>What some part of all rules does.</summary>
@@ -517,6 +563,7 @@ public sealed record Advance(int Kernel, int[] Reads, int[] Counts, int[] Given,
 public sealed record AdvancePart(bool HasFacts, bool GoesOn, bool HasLists);
 
 /// <summary>What the rounds of a <see cref="Loop"/> are for.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public enum Rounds
 {
     /// <summary>Each makes the facts that those of the round before allow.</summary>
@@ -537,6 +584,7 @@ public enum Rounds
 /// </summary>
 /// <param name="Limit">The most rounds, after which it ends all the same. Zero if only having nothing to do ends it.</param>
 /// <param name="Rounds">What each round does.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Loop(int Limit, Rounds Rounds, Command[] Body) : Command
 {
     /// <summary>The columns that are written anew in each round.</summary>
@@ -548,21 +596,26 @@ public sealed record Loop(int Limit, Rounds Rounds, Command[] Body) : Command
 }
 
 /// <summary>Ends a loop at once if all these row counts are zero.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Break(int[] Counts) : Command;
 
 /// <summary>Gives columns and row counts of this round to the next, in place of what was there.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Carry(int[] From, int[] To, int[] CountsFrom, int[] CountsTo) : Command;
 
 /// <summary>Adds a row count to a total.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record Tally(int Total, int Rows) : Command;
 
 /// <summary>Stops the run as a defect if two row counts differ.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record MustEqual(int Expected, int Actual, string Problem) : Command;
 
 /// <summary>
 /// Writes bytes. Each row has a number of pieces. A piece is a length and up to 12 bytes in three words or, if the
 /// last word is <see cref="IsRange"/>, a place among the input's bytes.
 /// </summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public sealed record WriteBytes(int Rows, int Pieces, int Length, int First, int Second, int Third, int Input, int Size, int Output) : Command
 {
     public const uint IsRange = uint.MaxValue;

@@ -12,11 +12,7 @@ public abstract class Device
     {
     }
 
-    /// <summary>
-    /// One processor core, running the rules as the C# they are written in. In a browser that C# is run by Mono, which converts
-    /// some numbers otherwise than .NET does. A rule with such a conversion is built a second time with the conversions made as .NET
-    /// makes them, and that copy runs there, so scalar gives the same bytes everywhere.
-    /// </summary>
+    /// <summary>One processor core, running the rules as the C# they are written in. It is slow, and can be stepped through.</summary>
     public static Device Scalar { get; } = new ScalarDevice();
 
     /// <summary>Every processor core, running generated C# over whole columns.</summary>
@@ -25,6 +21,7 @@ public abstract class Device
     /// <summary>One processor core, running the same generated C#.</summary>
     public static Device SingleCore { get; } = OnCores(1);
 
+    /// <summary>What the device is called, such as the name of a graphics card.</summary>
     public abstract string Name { get; }
 
     internal virtual bool IsScalar => false;
@@ -81,26 +78,22 @@ enum Backend { Cpu, WebGpu, Cuda }
 /// <summary>How a pipeline is run. Nothing here changes a result.</summary>
 public sealed record RunOptions
 {
-    /// <summary>
-    /// The most memory, in bytes, that the run's tables and outputs may take together. If it is not given, processors have
-    /// no limit, and a graphics card takes at most 128 MiB, which is what every browser provides.
-    /// </summary>
+    /// <summary>The most memory, in bytes, that the run's tables and outputs may take together.</summary>
+    /// <remarks>
+    /// Without it, processors have no limit, and a graphics card takes at most 128 MiB.
+    /// </remarks>
     public long? Memory { get; init; }
 
-    /// <summary>
-    /// What a run on a graphics card is known to need, in bytes: the <c>MemoryNeeded</c> of a run that was done with the same input. The run
-    /// begins with a quarter more than that, or up to 128 MiB if that much makes it faster, though with no more than <see cref="Memory"/> allows, instead of with a guess from the size of its
-    /// input, so that it need not begin again. It changes only how often a run begins again, never what comes out. A processor takes no
-    /// notice of it.
-    /// </summary>
+    /// <summary>How much memory a run on a graphics card is expected to need, in bytes: <c>MemoryNeeded</c> of one with the same input.</summary>
+    /// <remarks>
+    /// It makes it less likely that a run needs more room, and never changes a result. Processors take no notice of it.
+    /// </remarks>
     public long? StartingMemory { get; init; }
 
-    /// <summary>
-    /// The most rows that a table of the input has in this run and in others like it, if the caller fixes that. What depends on how large an
-    /// input is, such as how many rounds a graphics card is given for a loop, is then worked out from it before the run, and is the same for
-    /// every input up to that size, so that what was prepared for one serves them all. If it is not given, the longest table says it. An input
-    /// that is longer is refused.
-    /// </summary>
+    /// <summary>The most rows that a table of the input has, in this run and others like it. A longer input is refused.</summary>
+    /// <remarks>
+    /// What depends on the size, such as the rounds of a loop on a graphics card, is then worked out once for all inputs up to it. Without it, the longest table says it.
+    /// </remarks>
     public long? InputSize { get; init; }
 
     /// <summary>What a chain of runs has found out so far. Only a result's <see cref="RunResult{O}.Next"/> has any.</summary>
@@ -125,6 +118,7 @@ public sealed record RunOptions
 /// <summary>The ways a run can finish. Only <see cref="Done"/> gives outputs.</summary>
 public enum RunStatus
 {
+    /// <summary>It came to its end, and has its outputs.</summary>
     Done,
 
     /// <summary>Memory ran out.</summary>
@@ -140,10 +134,10 @@ public enum RunStatus
     Defect,
 }
 
-/// <summary>
-/// What one rule cost. Work that is for no rule by itself, such as combining a fact's rows, is listed by the name of its repeat or
-/// fact, which has a space in it.
-/// </summary>
+/// <summary>What one rule cost.</summary>
+/// <remarks>
+/// Work for no single rule, such as combining the rows of a fact, has the name of its repeat or fact, with a space in it.
+/// </remarks>
 /// <param name="Rule">The rule's name.</param>
 /// <param name="Rows">
 /// The rows it produced, over every round. A solved program does not count what it has solved away or does at once. Reading the report of such a
@@ -163,10 +157,10 @@ public sealed record RuleCost(string Rule, long Rows, int Rounds, TimeSpan Time)
     public string Operation { get; init; } = "";
 }
 
-/// <summary>
-/// A finished run. Whoever is done with its outputs may dispose of it: the next run on the same device then has their memory, which takes longer to get anew than many rules take. Without that the
-/// garbage collector finds it like any other.
-/// </summary>
+/// <summary>A finished run. Disposing of it gives the memory of its outputs to the next run.</summary>
+/// <remarks>
+/// That is never needed. It saves the time that getting new memory takes.
+/// </remarks>
 public sealed class RunResult<O> : IDisposable where O : class
 {
     readonly Store? store;
@@ -187,6 +181,7 @@ public sealed class RunResult<O> : IDisposable where O : class
     /// <summary>The store that knows why facts hold.</summary>
     internal Store? Reasons { get => field ?? store; init; }
 
+    /// <summary>How the run finished.</summary>
     public RunStatus Status { get; }
 
     /// <summary>The outputs, when the run is <see cref="RunStatus.Done"/>. Once the result is disposed of, their tables have no rows.</summary>
@@ -195,6 +190,7 @@ public sealed class RunResult<O> : IDisposable where O : class
     /// <summary>Gives the memory of the outputs back to the device, if it uses it again.</summary>
     internal Action? GiveBack { private get; set; }
 
+    /// <summary>Gives the memory of the outputs back to the device. Their tables have no rows after that.</summary>
     public void Dispose()
     {
         GiveBack?.Invoke();
@@ -207,18 +203,17 @@ public sealed class RunResult<O> : IDisposable where O : class
     /// <summary>The memory the run needs, as far as it is known.</summary>
     public long MemoryNeeded { get; }
 
-    /// <summary>
-    /// The options for the next run of the same rules, which carry what this one found out. Canopy itself remembers nothing from run to run.
-    /// After a run that is <see cref="RunStatus.Done"/>, another with inputs of about the same size begins with the memory that this one
-    /// needed. After one that needs more rounds or more room, these give it more. Null if a run with other options would end the same way:
-    /// if the device cannot hold it, or has failed, or if only more <see cref="RunOptions.Memory"/> from the caller helps.
-    /// </summary>
+    /// <summary>The options for the next run of the same rules, which carry what this one found out. Null if another run would end the same way.</summary>
+    /// <remarks>
+    /// After a run that is <see cref="RunStatus.Done"/>, the next one begins with the memory that this one needed. After one that needs more rounds or more room, it gets more.
+    /// It is null if the device cannot hold the run or has failed, or if only more <see cref="RunOptions.Memory"/> helps.
+    /// </remarks>
     public RunOptions? Next { get; internal init; }
 
-    /// <summary>
-    /// Set with <see cref="RunStatus.NeedsMoreRoom"/> when this device cannot hold the run, whatever the host allows. Running it again
-    /// there is of no use as long as the device's memory is as it is: a card that others have since given back may hold it.
-    /// </summary>
+    /// <summary>Whether this device cannot hold the run, whatever <see cref="RunOptions.Memory"/> allows.</summary>
+    /// <remarks>
+    /// It comes with <see cref="RunStatus.NeedsMoreRoom"/>. Trying again helps only if other programs have given memory back since.
+    /// </remarks>
     public bool IsBeyondDevice { get; internal init; }
 
     /// <summary>
@@ -241,10 +236,7 @@ public sealed class RunResult<O> : IDisposable where O : class
     /// <summary>Completes what the run counted, if anyone asks.</summary>
     internal Func<IReadOnlyList<RuleCost>, IReadOnlyList<RuleCost>>? FindCosts { get; set; }
 
-    /// <summary>
-    /// The operations the run was made of, and how close each is to the least work that could do it. Empty for scalar, which
-    /// runs the rules as they are written.
-    /// </summary>
+    /// <summary>The operations the run was made of, and how good the method of each is. Empty for scalar.</summary>
     public IReadOnlyList<Operation> Operations => field ??= FindOperations?.Invoke() ?? [];
 
     /// <summary>Finds the operations if anyone asks for them.</summary>
@@ -278,11 +270,13 @@ public sealed class Reason
 
     internal Reason(StoredRows rows, int index) => (this.rows, this.index) = (rows, index);
 
+    /// <summary>The row as text.</summary>
     public string Row => rows.Text(index);
 
     /// <summary>The rule, or null for a row of the input.</summary>
     public string? Rule => rows.Producer(index)?.Rule;
 
+    /// <summary>The rows that the rule used, each with its own reason.</summary>
     public IReadOnlyList<Reason> From =>
         rows.Producer(index)?.Evidence is { } evidence ? [.. evidence.Rows().Select(row => new Reason(row.Rows, row.Index))] : [];
 
@@ -313,8 +307,10 @@ public sealed class ResultTable<T> : IReadOnlyList<T> where T : struct, ITable<T
 
     internal ResultTable(FactRows<T> facts) => this.facts = facts;
 
+    /// <summary>How many rows there are.</summary>
     public int Count => facts.Count;
 
+    /// <summary>The row at a position.</summary>
     public T this[int index] => facts[index];
 
     /// <summary>
@@ -322,6 +318,7 @@ public sealed class ResultTable<T> : IReadOnlyList<T> where T : struct, ITable<T
     /// </summary>
     public IReadOnlyList<T> Unknown => facts.Unknown;
 
+    /// <summary>Goes through the rows in their order.</summary>
     public IEnumerator<T> GetEnumerator()
     {
         for (var i = 0; i < facts.Count; i++) yield return facts[i];

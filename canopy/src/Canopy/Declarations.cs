@@ -29,28 +29,43 @@ public enum Combine
     Only,
 }
 
-/// <summary>
-/// Marks a record struct as a fact: a row of a table that rules produce. Its last column is its value and the others
-/// are its key, except that a fact combined by <see cref="Combine.Any"/> has a value only if that column is a
-/// <c>bool</c>.
-/// </summary>
+/// <summary>Marks a record struct as a fact: a row that rules produce. Its last column is its value, and the others are its key.</summary>
+/// <remarks>
+/// A fact combined by <see cref="Combine.Any"/> has a value only if its last column is a <c>bool</c>. Without one, being there is its value.
+/// </remarks>
 [AttributeUsage(AttributeTargets.Struct)]
 public sealed class FactAttribute(Combine combine) : Attribute
 {
+    /// <summary>What happens when rules produce one key more than once.</summary>
     public Combine Combine { get; } = combine;
 
     /// <summary>For <see cref="Combine.Union"/>: the most members a set may have before it becomes "unknown".</summary>
     public int Limit { get; init; }
 
-    /// <summary>
-    /// Lets rows refer to this fact's rows while its repeat still makes them, as in a type whose arguments are such types.
-    /// This is how deep they may refer to each other. A row that refers to none has nesting 0. Rules read it as
-    /// <c>row.Nesting</c> and must not make a row that is nested deeper, which is a defect.
-    /// </summary>
+    /// <summary>How deep rows of this fact may refer to each other while their repeat still makes them. Rules read it as <c>row.Nesting</c>.</summary>
+    /// <remarks>
+    /// A type whose arguments are such types is an example. A row that refers to none has nesting 0. Making one that is nested deeper is a defect.
+    /// </remarks>
     public int Nesting { get; init; }
 }
 
 /// <summary>Marks a static method as a rule: a function from tables to facts, or to bytes.</summary>
+/// <example>
+/// What a live method calls is live too. <c>call.Caller</c> is a column of the row, and <c>Live</c> a fact of the row that it refers to:
+/// <code>
+/// [Table] public readonly partial record struct Method(int Name);
+/// [Table] public readonly partial record struct Call(Ref&lt;Method&gt; Caller, Ref&lt;Method&gt; Target);
+/// [Fact(Combine.Any)] public readonly partial record struct Live(Ref&lt;Method&gt; Method);
+///
+/// [Repeat(BoundedBy = "call depth")]
+/// static class Reaching
+/// {
+///     [Rule]
+///     static Facts&lt;Live&gt; Called(Table&lt;Call&gt; calls) =>
+///         from call in calls where call.Caller.Live select new Live(call.Target);
+/// }
+/// </code>
+/// </example>
 [AttributeUsage(AttributeTargets.Method)]
 public sealed class RuleAttribute : Attribute;
 

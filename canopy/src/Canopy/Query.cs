@@ -12,8 +12,10 @@ public abstract class Query<T>
     /// <summary>The rows, each with the evidence that led to it when evidence is being recorded.</summary>
     internal abstract IEnumerable<Item<T>> Items();
 
+    /// <summary>Keeps the rows for which a condition holds: <c>where</c>.</summary>
     public Query<T> Where(Func<T, bool> condition) => new Stream<T>(Store, Filtered(condition));
 
+    /// <summary>Makes one row of each: <c>select</c>.</summary>
     public Query<R> Select<R>(Func<T, R> selector) => new Stream<R>(Store, Selected(selector));
 
     /// <summary>Expands a range into its rows.</summary>
@@ -40,13 +42,20 @@ public abstract class Query<T>
     public Query<R> Join<O, K, R>(Query<O> other, Func<T, K> key, Func<O, K> otherKey, Func<T, O, R> selector) =>
         new Stream<R>(Store, Joined(other, key, otherKey, selector));
 
+    /// <summary>Puts rows with equal keys together: <c>group row by key</c>. The groups and what is in them have no order.</summary>
     public Query<Grouping<K, T>> GroupBy<K>(Func<T, K> key) => GroupBy(key, row => row);
 
+    /// <summary>Puts something of each row together with that of others with an equal key: <c>group element by key</c>.</summary>
     public Query<Grouping<K, E>> GroupBy<K, E>(Func<T, K> key, Func<T, E> element) =>
         new Stream<Grouping<K, E>>(Store, Grouped(key, element));
 
+    /// <summary>Orders rows by a key, the smallest first: <c>orderby</c>.</summary>
+    /// <remarks>
+    /// The keys of an order together must tell any two rows apart. A reference to the row can be the last one.
+    /// </remarks>
     public Ordered<T> OrderBy<K>(Func<T, K> key) => new(this, [Order<T>.By(key, false)]);
 
+    /// <summary>Orders rows by a key, the largest first: <c>orderby key descending</c>.</summary>
     public Ordered<T> OrderByDescending<K>(Func<T, K> key) => new(this, [Order<T>.By(key, true)]);
 
     internal IEnumerable<Item<T>> Filtered(Func<T, bool> condition)
@@ -135,10 +144,10 @@ public sealed class Table<T> : Query<T> where T : struct
 
     Range<T> All => new(Store!, 0, rows.Count);
 
-    /// <summary>
-    /// Carries a state from each row to the next, within its range: the one column in the program's tables that is a
-    /// range of these rows. If there is no such column, the whole table is one sequence.
-    /// </summary>
+    /// <summary>Carries a state from each row to the next, within its range.</summary>
+    /// <remarks>
+    /// The ranges are those of the one column in the program's tables that is a range of these rows. Without such a column, the whole table is one sequence.
+    /// </remarks>
     public Query<Step<T, S>> SolveSequence<S>(S start, Func<T, S, S> step) where S : struct =>
         Trees.Sequence(Store!.Sequences<T>() ?? [All], Store, start, (row, state) => step(row.Load(), state));
 
@@ -146,10 +155,10 @@ public sealed class Table<T> : Query<T> where T : struct
     public Query<Step<T, S>> SolveSequence<S>(S start, Func<Ref<T>, S, S> step) where S : struct =>
         Trees.Sequence(Store!.Sequences<T>() ?? [All], Store, start, step);
 
-    /// <summary>
-    /// Gives every row a state from its children's. The children's states are combined in row order, beginning with
-    /// <paramref name="start"/>, and <paramref name="step"/> turns the result into the row's own.
-    /// </summary>
+    /// <summary>Gives every row a state from its children's.</summary>
+    /// <remarks>
+    /// The children's states are combined in row order, beginning with <paramref name="start"/>. <paramref name="step"/> makes the row's own state of that.
+    /// </remarks>
     public Query<Step<T, S>> SolveUp<S>(
         Func<Ref<T>, Ref<T>?> parent, S start, Func<S, S, S> combine, Func<Ref<T>, S, S> step) where S : struct =>
         Trees.Up(All, parent, start, combine, step);
@@ -163,11 +172,10 @@ public sealed class Table<T> : Query<T> where T : struct
     /// <summary>Follows one reference per row until there is none, and gives the last row for each.</summary>
     public Query<Chain<T>> Follow(Func<Ref<T>, Ref<T>?> next) => Trees.Follow(All, next);
 
-    /// <summary>
-    /// Takes each row as a link, and puts rows that lead to each other in one group, such as methods that call each other.
-    /// Every row of the linked table is in one group, named by its first row. Links between groups form no loop. A link
-    /// with a missing end is left out.
-    /// </summary>
+    /// <summary>Takes each row as a link, and puts rows that lead to each other in one group, named by its first row.</summary>
+    /// <remarks>
+    /// Every row of the linked table is in one group. Links between groups form no loop. A link with a missing end is left out.
+    /// </remarks>
     public Query<Member<N>> Collapse<N>(Func<Ref<T>, Ref<N>?> from, Func<Ref<T>, Ref<N>?> to) where N : struct =>
         Trees.Collapse(All, Store, from, to);
 
@@ -188,8 +196,10 @@ public sealed class Ordered<T> : Query<T>
 
     internal Ordered(Query<T> rows, Order<T>[] order) : base(rows.Store) => (this.rows, this.order) = (rows, order);
 
+    /// <summary>Orders rows whose keys so far are equal by another key, the smallest first.</summary>
     public Ordered<T> ThenBy<K>(Func<T, K> key) => new(rows, [.. order, Order<T>.By(key, false)]);
 
+    /// <summary>Orders rows whose keys so far are equal by another key, the largest first.</summary>
     public Ordered<T> ThenByDescending<K>(Func<T, K> key) => new(rows, [.. order, Order<T>.By(key, true)]);
 
     /// <summary>Selecting from ordered rows keeps their order.</summary>
@@ -268,20 +278,28 @@ public sealed class Grouping<K, T>
 
     internal Grouping(K key, List<T> rows) => (Key, this.rows) = (key, rows);
 
+    /// <summary>What all rows of the group have in common.</summary>
     public K Key { get; }
 
+    /// <summary>How many rows the group has.</summary>
     public int Count() => rows.Count;
 
+    /// <summary>The total over the rows, wrapping as .NET's arithmetic does.</summary>
     public int Sum(Func<T, int> amount) => rows.Aggregate(0, (total, row) => unchecked(total + amount(row)));
 
+    /// <summary>The total over the rows, wrapping as .NET's arithmetic does.</summary>
     public long Sum(Func<T, long> amount) => rows.Aggregate(0L, (total, row) => unchecked(total + amount(row)));
 
+    /// <summary>The smallest value of a row.</summary>
     public V Min<V>(Func<T, V> value) where V : notnull => rows.Select(value).Min()!;
 
+    /// <summary>The largest value of a row.</summary>
     public V Max<V>(Func<T, V> value) where V : notnull => rows.Select(value).Max()!;
 
+    /// <summary>Whether a condition holds for any row.</summary>
     public bool Any(Func<T, bool> condition) => rows.Exists(row => condition(row));
 
+    /// <summary>Whether a condition holds for every row.</summary>
     public bool All(Func<T, bool> condition) => rows.TrueForAll(row => condition(row));
 }
 
@@ -292,6 +310,7 @@ public sealed class Facts<T> where T : struct, ITable<T>
 
     Facts(Query<T> rows) => this.rows = rows;
 
+    /// <summary>A query is what a rule returns.</summary>
     public static implicit operator Facts<T>(Query<T> rows) => new(rows);
 
     internal IEnumerable<Item<T>> Items() => rows.Items();

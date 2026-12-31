@@ -4,6 +4,8 @@ using Canopy;
 using Canopy.Cpu;
 using Canopy.Compiler;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace CanopyTests;
 
@@ -584,6 +586,100 @@ public class ProgramTests
         Assert.Equal(ulong.MaxValue, Arithmetic.AddSaturating(ulong.MaxValue, 1UL));
     }
 
+    static string Root()
+    {
+        var root = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(root, "Canopy.slnx"))) root = Path.GetDirectoryName(root)!;
+        return root;
+    }
+
+    /// <summary>What an editor offers whoever writes rules or runs them, and says nothing about, or more than can be read at a glance.</summary>
+    static IEnumerable<string> Undescribed(SyntaxNode file)
+    {
+        static bool IsPublic(MemberDeclarationSyntax member) =>
+            member.Modifiers.Any(m => m.IsKind(SyntaxKind.PublicKeyword)) || member is EnumMemberDeclarationSyntax || member.Parent is InterfaceDeclarationSyntax;
+        static int LengthOf(XmlElementSyntax? summary) => summary is null ? 0 : string.Concat(summary.DescendantTokens().Where(t => t.IsKind(SyntaxKind.XmlTextLiteralToken))).Length;
+        static bool IsHidden(MemberDeclarationSyntax member) => member.AttributeLists.ToString().Contains("EditorBrowsableState.Never");
+        return from member in file.DescendantNodes().OfType<MemberDeclarationSyntax>()
+               where member is not (BaseNamespaceDeclarationSyntax or ExtensionBlockDeclarationSyntax or ConstructorDeclarationSyntax or GlobalStatementSyntax)
+               where !member.Modifiers.Any(m => m.IsKind(SyntaxKind.OverrideKeyword))
+               where member.AncestorsAndSelf().OfType<MemberDeclarationSyntax>().Where(m => m is not (BaseNamespaceDeclarationSyntax or ExtensionBlockDeclarationSyntax)).All(m => IsPublic(m) && !IsHidden(m))
+               let said = member.GetLeadingTrivia().Select(t => t.GetStructure()).OfType<DocumentationCommentTriviaSyntax>().LastOrDefault()
+               let summary = said?.Content.OfType<XmlElementSyntax>().FirstOrDefault(e => e.StartTag.Name.ToString() == "summary")
+               where said is null || (summary is null && !said.ToString().Contains("<inheritdoc")) || LengthOf(summary) > 160
+               select $"{Path.GetFileName(file.SyntaxTree.FilePath)}:{member.GetLocation().GetLineSpan().StartLinePosition.Line + 1} {member.ToString().Split('\n')[0].Trim()}";
+    }
+
+    [Fact]
+    public void Everything_that_an_editor_offers_says_what_it_is()
+    {
+        var options = new CSharpParseOptions(LanguageVersion.CSharp14, DocumentationMode.Diagnose);
+        var files = Directory.EnumerateFiles(Path.Combine(Root(), "src", "Canopy"), "*.cs", SearchOption.AllDirectories)
+            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}"));
+        Assert.Empty(files.SelectMany(f => Undescribed(CSharpSyntaxTree.ParseText(File.ReadAllText(f), options, f).GetRoot())));
+    }
+
+    /// <summary>A column, a fact, an input and an output say what the author of a table said of it.</summary>
+    [Fact]
+    public void Generated_code_says_what_its_author_said()
+    {
+        var (compilation, errors) = Build.Compile("""
+            /// <summary>A method of the program.</summary>
+            /// <param name="Name">What it is called.</param>
+            [Table] public readonly partial record struct Method(Range<byte> Name, bool IsRoot);
+            /// <summary>One method that calls another.</summary>
+            /// <param name="Target">The method that is called.</param>
+            [Table] public readonly partial record struct Call(Ref<Method> Caller, Ref<Method> Target);
+            /// <summary>Methods that can be reached.</summary>
+            [Fact(Combine.Any)] public readonly partial record struct Live(Ref<Method> Method);
+            /// <summary>How many calls away a method is.</summary>
+            [Fact(Combine.Min)] public readonly partial record struct Away(Ref<Method> Method, int Calls);
+            [Fact(Combine.Max)] public readonly partial record struct Longest(Ref<Method> Method, int Size);
+            [Fact(Combine.Union, Limit = 4)] public readonly partial record struct Callers(Ref<Method> Method, Ref<Method> Caller);
+            [Fact(Combine.Sum)] public readonly partial record struct Total(Ref<Method> Method, int Calls);
+            [Fact(Combine.All)] public readonly partial record struct IsQuiet(Ref<Method> Method, bool Is);
+            [Fact(Combine.Only)] public readonly partial record struct Size(Ref<Method> Method, int Bytes);
+
+            [Repeat(BoundedBy = "call depth")]
+            static class Reaching
+            {
+                [Rule] static Facts<Live> Roots(Table<Method> methods) => from m in methods.Rows where m.IsRoot select new Live(m);
+                [Rule] static Facts<Live> Called(Table<Call> calls) => from c in calls where c.Caller.Live select new Live(c.Target);
+                [Rule] static Facts<Away> Near(Table<Method> methods) => from m in methods.Rows where m.IsRoot select new Away(m, 0);
+                [Rule] static Facts<Away> Far(Table<Call> calls) => from c in calls from away in c.Caller.Away select new Away(c.Target, Arithmetic.AddSaturating(away, 1));
+            }
+
+            [Stage(Reads = [typeof(Method), typeof(Call), typeof(byte)], Rules = [typeof(Reaching)])]
+            static class All
+            {
+                [Rule] static Facts<Longest> Sizes(Table<Method> methods) => from m in methods.Rows select new Longest(m, m.Name.Count);
+                [Rule] static Facts<Callers> By(Table<Call> calls) => from c in calls select new Callers(c.Target, c.Caller);
+                [Rule] static Facts<Total> Count(Table<Call> calls) => from c in calls select new Total(c.Target, 1);
+                [Rule] static Facts<IsQuiet> Quiet(Table<Call> calls) => from c in calls select new IsQuiet(c.Caller, false);
+                [Rule] static Facts<Size> Sized(Table<Method> methods) => from m in methods.Rows select new Size(m, m.Name.Count);
+                [Rule] static Bytes Names(Table<Method> methods) => (from m in methods.Rows orderby m select m).WriteBytes(m => Write.Bytes(m.Name));
+            }
+
+            /// <summary>What can be reached.</summary>
+            [Pipeline(Inputs = [typeof(Method), typeof(Call), typeof(byte)], Stages = [typeof(All)], Outputs = [typeof(Live), typeof(Away), typeof(Longest), typeof(Callers), typeof(Total), typeof(IsQuiet), typeof(Size)])]
+            public static partial class Reached;
+            """);
+        Assert.Empty(errors);
+
+        // Read again as a project does that gives out what is said, so that a name which leads nowhere is reported.
+        var options = new CSharpParseOptions(LanguageVersion.CSharp14, DocumentationMode.Diagnose);
+        var trees = compilation.SyntaxTrees.Select(t => CSharpSyntaxTree.ParseText(t.GetText(), options, t.FilePath)).ToArray();
+        var made = trees.Where(t => t.ToString().Contains("<auto-generated/>")).ToArray();
+        Assert.NotEmpty(made);
+        Assert.Empty(made.SelectMany(t => Undescribed(t.GetRoot())));
+        var said = compilation.RemoveAllSyntaxTrees().AddSyntaxTrees(trees).GetDiagnostics().Where(d => d.Location.SourceTree is { } tree && made.Contains(tree)).Select(d => d.ToString());
+        Assert.Empty(said);
+        var all = string.Concat(made.Select(t => t.ToString()));
+        Assert.Contains("<inheritdoc cref=\"global::Call\" path=\"/param[@name='Target']/node()\"/>", all);
+        Assert.Contains("The smallest that a rule gave the row, or null. <inheritdoc cref=\"global::Away\" path=\"/summary/node()\"/>", all);
+        Assert.Contains("What the pipeline found of this fact. <inheritdoc cref=\"global::Live\"", all);
+    }
+
     /// <summary>The laws of IL2Native's specification, section 17.1, that apply to Canopy.</summary>
     [Fact]
     public void Canopy_depends_on_nothing_and_keeps_no_state()
@@ -601,8 +697,7 @@ public class ProgramTests
             Assert.Empty(mutable);
         }
 
-        var root = AppContext.BaseDirectory;
-        while (!File.Exists(Path.Combine(root, "Canopy.slnx"))) root = Path.GetDirectoryName(root)!;
+        var root = Root();
         foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories))
             Assert.DoesNotContain("GetEnvironmentVariable", File.ReadAllText(file));
     }

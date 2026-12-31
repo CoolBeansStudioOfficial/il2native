@@ -43,9 +43,11 @@ public readonly struct Write
     /// <summary>No bytes.</summary>
     public static Write Nothing => default;
 
+    /// <summary>One description after another.</summary>
     public static Write operator +(Write first, Write second) =>
         new((byte[])[.. first.content.Span, .. second.content.Span]);
 
+    /// <summary>One byte.</summary>
     public static Write Byte(byte value) => new((byte[])[value]);
 
     /// <summary>Two bytes, the lowest first.</summary>

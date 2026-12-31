@@ -14,7 +14,7 @@ public sealed class CudaDriver : IDisposable
     {
     }
 
-    /// <summary>The cards that can run Canopy, or none if this computer has no such driver or only an old one.</summary>
+    /// <summary>Finds the cards that can run Canopy. There are none without a driver that is new enough.</summary>
     /// <param name="isChecked">
     /// Whether kernels look at each address before they use it, and a run fails with the place in the kernel where one is wrong. That is slow,
     /// and only for finding faults in Canopy.
@@ -42,8 +42,10 @@ public sealed class CudaDriver : IDisposable
         return result;
     }
 
+    /// <summary>The cards that can run Canopy.</summary>
     public IReadOnlyList<Device> Devices => devices;
 
+    /// <summary>Closes the cards.</summary>
     public void Dispose()
     {
         foreach (var device in devices) device.Dispose();
