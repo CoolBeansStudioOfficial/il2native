@@ -21,17 +21,27 @@ sealed class Solver
 
         public General? General { get; set; } = general;
 
-        /// <summary>What the rule said in the general form before anything was solved.</summary>
-        readonly Solved? began = general is null ? null : Plainly(general);
+        /// <summary>What the rule read before anything was solved.</summary>
+        readonly HashSet<(string, string)> read = general is null ? [] : ReadBy(general);
 
-        /// <summary>Whether it still says that, and carries nothing from row to row.</summary>
-        public bool IsUnchanged => General is { } now && Plan is RunRule && now.Output is Emit && now.Parts.All(p => p is Named) && Plainly(now).Equals(began);
+        /// <summary>Whether solving put nothing in the place of anything that the rule reads, and it carries nothing from row to row. The words may be others: what is equal is written in one way.</summary>
+        public bool IsUnchanged => General is { } now && Plan is RunRule && now.Output is Emit && now.Parts.All(p => p is Named) && ReadBy(now).SetEquals(read);
 
         /// <summary>Whether every row has a result, which is about the row itself.</summary>
         public bool IsOfEvery => General is { Output: Emit emit } now && now.Condition.Equals(General.True) && emit.Columns.Count > 0 && now.RowVariables.Any(v => v.Equals(emit.Columns[0]));
 
-        /// <summary>With variables that are numbered from the first one on, so that rules which say the same are equal.</summary>
-        static Solved Plainly(General rule) => rule.Renamed(new Numbers()).AsSolution();
+        /// <summary>The tables that a rule goes over, and the columns and facts that it reads.</summary>
+        static HashSet<(string, string)> ReadBy(General rule) =>
+        [
+            .. ((IEnumerable<object>)[rule.Rows, .. rule.Parts, rule.Condition, rule.Output]).SelectMany(Nodes.All).Select(node => node switch
+            {
+                Scan scan => (scan.Table, "rows"),
+                ColumnOf column => (column.Table, "column " + column.Name),
+                FactOf fact => (fact.Fact, "fact"),
+                NestingOf nesting => (nesting.Fact, "nesting"),
+                _ => ("", ""),
+            }),
+        ];
 
         /// <summary>Whether it is a repeat that finds no values, so that others may see what it has found so far.</summary>
         public bool MayShare { get; init; }
