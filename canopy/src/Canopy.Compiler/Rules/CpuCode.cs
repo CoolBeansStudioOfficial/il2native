@@ -139,8 +139,11 @@ static class CpuCode
 
     // Values.
 
+    static bool IsInList(Ref<Instruction> line) => line.Operands.At(0) is { } place && place.By == OperandForm.Member;
+
     static Write Value(Ref<Instruction> line) => line.Do switch
     {
+        Act.Load when line.B == 0 && IsInList(line) => BeforeLoaded(line.Kind, line.From) + Write.Text("global::Canopy.Cpu.CpuColumns.InList(") + Column(line.A) + Write.Text(", ") + Of(line, 0) + Write.Text(")") + AfterLoaded(line.Kind),
         Act.Load => BeforeLoaded(line.Kind, line.From) + (line.B == 0 ? Write.Nothing : Write.Text("global::Canopy.Cpu.CpuColumns.At(")) + (line.B == 2 ? Accessor(line.From) + Write.Text("(") + Number(line.A) + Write.Text(")") : Column(line.A))
             + (line.B == 0 ? Write.Text("[") + Of(line, 0) + Write.Text("]") : Write.Text(", ") + Of(line, 0) + Write.Text(")")) + AfterLoaded(line.Kind),
         Act.RowCount => Write.Text("c.Rows(") + Number(line.A) + Write.Text(")"),

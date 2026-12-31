@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Canopy.Cpu;
 
@@ -137,7 +138,8 @@ public sealed class CpuSpread
     public void Lower(int[] bits, int rows, int fact, int row, int[] words, uint word)
     {
         if ((uint)row >= (uint)rows) return;
-        var held = (uint)Volatile.Read(ref words[row]);
+        System.Diagnostics.Debug.Assert(row < words.Length);
+        var held = (uint)Volatile.Read(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(words), row));
         if (word < held && isPlain && fact >= 0) Better(fact, row, words, word, held, isSmallest: true);
         else if (word < held || held == uint.MaxValue) Smaller(bits, fact, row, words, word);
     }
@@ -147,7 +149,8 @@ public sealed class CpuSpread
     public void Raise(int[] bits, int rows, int fact, int row, int[] words, uint word)
     {
         if ((uint)row >= (uint)rows) return;
-        var held = (uint)Volatile.Read(ref words[row]);
+        System.Diagnostics.Debug.Assert(row < words.Length);
+        var held = (uint)Volatile.Read(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(words), row));
         if (word > held && isPlain && fact >= 0) Better(fact, row, words, word, held, isSmallest: false);
         else if (word > held || held == 0) Larger(bits, fact, row, words, word);
     }

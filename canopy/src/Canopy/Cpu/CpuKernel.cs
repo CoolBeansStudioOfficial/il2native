@@ -1139,6 +1139,17 @@ public sealed class CpuColumns
     public static void Keep(ref long place, double state) => place = BitConverter.DoubleToInt64Bits(state);
 
     /// <summary>
+    /// What a column has at a place of a list that a loop goes along. The list itself says where such places begin and end, and the columns in its order have one for each, so there is nothing to check: with a check for each link, searches
+    /// of a web graph took 8 % longer (2026-12-31).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static T InList<T>(T[] column, int at)
+    {
+        System.Diagnostics.Debug.Assert((uint)at < (uint)column.Length);
+        return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(column), at);
+    }
+
+    /// <summary>
     /// A value of a row that may not exist, because rules may compute what they later drop. Such a value is zero.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
