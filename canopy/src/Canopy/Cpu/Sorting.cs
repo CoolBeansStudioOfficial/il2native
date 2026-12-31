@@ -38,8 +38,15 @@ static unsafe class Sorting
     /// <summary>The same for the second cache of a core.</summary>
     public static readonly long SecondCache = FindCache(2, 512 << 10);
 
+    /// <summary>
+    /// How much of the caches a core has for itself while all of them work: its share of the second one or of the last one, whichever is more. Cores of one processor may differ, and a slow one may
+    /// share its second cache with others, so what one of them says of that is no more than its share.
+    /// </summary>
+    public static readonly long OwnCache = Math.Max(FindCache(2, 512 << 10, isShare: true), LastCache / Environment.ProcessorCount);
+
     /// <summary>The bytes of the largest cache at a level, or at any level for level zero.</summary>
-    static long FindCache(int level, long usual)
+    /// <param name="isShare">Whether it is divided by how many may share it.</param>
+    static long FindCache(int level, long usual, bool isShare = false)
     {
         const int Intel = 4, Amd = unchecked((int)0x8000001D);
         var most = 0L;
@@ -50,7 +57,7 @@ static unsafe class Sorting
                     var (kind, sizes, sets, _) = X86Base.CpuId(leaf, i);
                     if ((kind & 31) == 0) break;
                     if (level != 0 && (kind >> 5 & 7) != level) continue;
-                    most = Math.Max(most, ((sizes >> 22 & 1023) + 1L) * ((sizes >> 12 & 1023) + 1) * ((sizes & 4095) + 1) * ((uint)sets + 1L));
+                    most = Math.Max(most, ((sizes >> 22 & 1023) + 1L) * ((sizes >> 12 & 1023) + 1) * ((sizes & 4095) + 1) * ((uint)sets + 1L) / (isShare ? (kind >> 14 & 4095) + 1 : 1));
                 }
 
         return most > 0 ? most : usual;

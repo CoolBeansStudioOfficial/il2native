@@ -173,7 +173,7 @@ public sealed class CpuRows
     /// </summary>
     long MostToFold => Math.Min(MostInCache, All / 2);
 
-    long MostInCache => Math.Max(Sorting.SecondCache, Sorting.LastCache / Environment.ProcessorCount) / (4 * sizeof(int) + kinds.Sum(k => k == 'w' ? sizeof(long) : sizeof(int)));
+    long MostInCache => Sorting.OwnCache / (4 * sizeof(int) + kinds.Sum(k => k == 'w' ? sizeof(long) : sizeof(int)));
 
     /// <summary>For rows that were to be folded and are not: how many there may be.</summary>
     internal int Expected { private get; init; }
@@ -871,9 +871,9 @@ public sealed class CpuRows
         {
             // Rows of few keys stay in the room that there is, and where more than half of it stays full there is more. Whether to go on is
             // decided on the first stretch, and again each time the room is to grow, on the rows since the last time: of s rows of one of g
-            // keys alike about s * s / 2g meet a key that was there, so as many as s * s / All or fewer say that there are about half as many
-            // keys as the core has rows, or more. Then a table puts little together. As many as s * s / 2c say that there are more than the c for which a table stays in a cache. With
-            // tables that did not, 10 M rows of 100,000 keys took 50 ms and not 34 on a processor with small caches (2026-12-30). So rows whose keys stop repeating, as those in the
+            // keys alike about s * (k + s / 2) / g meet a key that was there, if k were there before them. So as many as s * (2k + s) / All or fewer say that there are about half as many
+            // keys as the core has rows, or more. Then a table puts little together. As many as s * (2k + s) / 2c say that there are more than the c for which a table stays in a cache. With
+            // tables that did not, 10 M rows of 100,000 keys took 49 ms and not 22 on a processor with small caches, and stopping only after some time took 36 (2026-12-30). So rows whose keys stop repeating, as those in the
             // order of time may, cost one more growth at most. Rows whose keys begin to repeat after that are put together at the end
             // by Together, which looks at the rows of all cores.
             var isFirst = fed == 0;
@@ -882,7 +882,7 @@ public sealed class CpuRows
             {
                 var since = fed - decidedAt;
                 // Where a row gives many, a core is given more than it was said to be: at least as many as it has had are still to come.
-                if ((since - (Count - decidedKept)) * Math.Min(2 * MostInCache, Math.Max(All, 2 * fed)) <= since * since)
+                if ((since - (Count - decidedKept)) * Math.Min(2 * MostInCache, Math.Max(All, 2 * fed)) <= since * (2 * decidedKept + since))
                 {
                     // Others may have met what this core has not. While too few have shown their rows it goes on, which is not for long.
                     var keys = Seen?.Show(this) ?? long.MaxValue;
