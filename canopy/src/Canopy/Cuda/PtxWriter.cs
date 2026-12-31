@@ -121,7 +121,7 @@ sealed class PtxWriter
         var functions = string.Concat(called.Apart.Select(f => new PtxWriter(kernel, called).Write(f)));
         List<string> entries = sizes.Length > 1 ? [Entry, FarEntry] : [Entry];
         if (sizes.Length > 1 && Said(kernel, MostRegistersFar) is not null) entries.Add(RoomyEntry);
-        return $"{Threads}{string.Join(' ', sizes)}\n{functions}{string.Concat(entries.Select(e => new PtxWriter(kernel, called).Write(e)))}";
+        return $"{Threads}{string.Join(' ', sizes)}\n{functions}{string.Concat(entries.Select(e => new PtxWriter(kernel, called).WriteEntry(e)))}";
     }
 
     /// <summary>
@@ -187,7 +187,7 @@ sealed class PtxWriter
 
     void At(string label) => code.Append(label).Append(":\n");
 
-    string Write(string entry)
+    string WriteEntry(string entry)
     {
         foreach (var item in kernel.Shared)
         {
