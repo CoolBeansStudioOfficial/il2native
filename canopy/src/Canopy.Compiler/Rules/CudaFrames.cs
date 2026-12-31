@@ -772,7 +772,7 @@ static class CudaFrames
     static string Finishing(StateForm form)
     {
         var maps = new MapText(form switch { StateForm.Word or >= StateForm.One => "uint", StateForm.Wide => "ulong", _ => "" });
-        return (form is StateForm.DelayedLittle or StateForm.DelayedOne ? $"const uint {PtxWriter.MostRegisters} = 40u;\nconst uint {PtxWriter.MostRegistersFar} = 48u;\n" : "") + Columns + Called + maps.Maps + maps.Advancing + Making + (form >= StateForm.One ? Counting(form switch { StateForm.DelayedOne => 16, StateForm.DelayedLittle or StateForm.DelayedMany => 8, StateForm.Delayed => 4, StateForm.DelayedFew => 2, _ => 0 }, form == StateForm.DelayedOne) : Arrive + $$"""
+        return (form is StateForm.DelayedLittle or StateForm.DelayedOne ? $"const uint {PtxWriter.MostRegisters} = 40u;\n" : "") + Columns + Called + maps.Maps + maps.Advancing + Making + (form >= StateForm.One ? Counting(form switch { StateForm.DelayedOne => 16, StateForm.DelayedLittle or StateForm.DelayedMany => 8, StateForm.Delayed => 4, StateForm.DelayedFew => 2, _ => 0 }, form == StateForm.DelayedOne) : Arrive + $$"""
             kernel(256) {
                 if (is_idle()) { return; }
                 var rows = (uint)§rows§;

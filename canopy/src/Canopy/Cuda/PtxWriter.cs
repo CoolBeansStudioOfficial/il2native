@@ -84,7 +84,7 @@ sealed class PtxWriter
     PtxWriter(CudaText kernel, CudaCalls called) => (this.kernel, this.called) = (kernel, called);
 
     /// <summary>What a kernel begins with, before its number of threads. A module gives each of its kernels another name, and so what those call.</summary>
-    const string Threads = "// threads: ", Entry = ".visible .entry kernel(", FarEntry = ".visible .entry far(", RoomyEntry = ".visible .entry roomy(", Function = "function_";
+    const string Threads = "// threads: ", Entry = ".visible .entry kernel(", FarEntry = ".visible .entry far(", Function = "function_";
 
     static readonly CudaText Library = new(CudaLibrary.Text);
 
@@ -96,12 +96,6 @@ sealed class PtxWriter
     public const string MostRegisters = "MOST_REGISTERS";
 
     /// <summary>
-    /// How many a thread may have where rows are many if the first number is not enough there, so that something would be kept in memory: its threads have more rows. The kernel has an entry for each, and
-    /// the driver says of the first what it keeps in memory. Which cards need more is nothing that Canopy knows.
-    /// </summary>
-    public const string MostRegistersFar = "MOST_REGISTERS_FAR";
-
-    /// <summary>
     /// The constant by which a kernel says that it goes another way where rows are many, and how many threads its blocks have then. It sees by <c>is_many</c> which way to go. Each way is an entry
     /// of its own, in which that is a constant: what only the other one does needs no registers there.
     /// </summary>
@@ -110,7 +104,7 @@ sealed class PtxWriter
     /// <summary>A number that a kernel says, or null.</summary>
     static string? Said(CudaText kernel, string constant) => kernel.Constants.TryGetValue(constant, out var said) && said is CudaExpr.Literal number ? number.Value.TrimEnd('u') : null;
 
-    string Limit(string entry) => Said(kernel, entry == RoomyEntry ? MostRegistersFar : MostRegisters) is { } most ? $".maxnreg {most}\n" : "";
+    string Limit => Said(kernel, MostRegisters) is { } most ? $".maxnreg {most}\n" : "";
 
     /// <summary>Writes a kernel, which may use everything in <see cref="CudaLibrary"/>.</summary>
     public static string Write(string text)
@@ -120,24 +114,23 @@ sealed class PtxWriter
         int[] sizes = Said(kernel, ThreadsForMany) is { } threads ? [kernel.Threads, int.Parse(threads, CultureInfo.InvariantCulture)] : [kernel.Threads];
         var functions = string.Concat(called.Apart.Select(f => new PtxWriter(kernel, called).Write(f)));
         List<string> entries = sizes.Length > 1 ? [Entry, FarEntry] : [Entry];
-        if (sizes.Length > 1 && Said(kernel, MostRegistersFar) is not null) entries.Add(RoomyEntry);
         return $"{Threads}{string.Join(' ', sizes)}\n{functions}{string.Concat(entries.Select(e => new PtxWriter(kernel, called).WriteEntry(e)))}";
     }
 
     /// <summary>
-    /// A module of some kernels, with a name for each, and how many threads its blocks have, usually and where rows are many. The last name is of the entry with more registers for many rows, if there is one.
+    /// A module of some kernels, with a name for each, and how many threads its blocks have, usually and where rows are many.
     /// </summary>
     /// <param name="functions">What the kernels call that is not in them.</param>
-    public static (string Module, IReadOnlyList<(string Name, string Far, BlockSize Threads, string? Roomy)> Kernels) Join(IReadOnlyList<string> kernels, string functions = "")
+    public static (string Module, IReadOnlyList<(string Name, string Far, BlockSize Threads)> Kernels) Join(IReadOnlyList<string> kernels, string functions = "")
     {
-        var (module, names) = (new StringBuilder(Header).Append(functions), new List<(string, string, BlockSize, string?)>());
+        var (module, names) = (new StringBuilder(Header).Append(functions), new List<(string, string, BlockSize)>());
         if (kernels.Any(k => k.Contains(SetEnabled, StringComparison.Ordinal))) module.Append(LeavingOut);
         for (var i = 0; i < kernels.Count; i++)
         {
             var name = $"kernel{i}";
             int[] threads = [.. kernels[i][Threads.Length..kernels[i].IndexOf('\n')].Split(' ').Select(n => int.Parse(n, CultureInfo.InvariantCulture))];
-            names.Add((name, threads.Length > 1 ? $"{name}_far" : name, new(threads[0], threads[^1]), kernels[i].Contains(RoomyEntry, StringComparison.Ordinal) ? $"{name}_roomy" : null));
-            module.Append(kernels[i].Replace(Entry, $".visible .entry {name}(").Replace(FarEntry, $".visible .entry {name}_far(").Replace(RoomyEntry, $".visible .entry {name}_roomy(").Replace(Function, $"{name}_"));
+            names.Add((name, threads.Length > 1 ? $"{name}_far" : name, new(threads[0], threads[^1])));
+            module.Append(kernels[i].Replace(Entry, $".visible .entry {name}(").Replace(FarEntry, $".visible .entry {name}_far(").Replace(Function, $"{name}_"));
         }
 
         return (module.ToString(), names);
@@ -237,7 +230,7 @@ sealed class PtxWriter
         Write(kernel.Main, global);
         At(end);
         Line("ret");
-        var text = new StringBuilder($"{entry}.param .u64 state, .param .u64 script, .param .u64 status, .param .u64 counter, .param .u64 handle, .param .u32 rule, .param .align 4 .b8 given[{4 * NumbersGiven}])\n{Limit(entry)}{{\n");
+        var text = new StringBuilder($"{entry}.param .u64 state, .param .u64 script, .param .u64 status, .param .u64 counter, .param .u64 handle, .param .u32 rule, .param .align 4 .b8 given[{4 * NumbersGiven}])\n{Limit}{{\n");
         return text.Append(Registers()).Append(memory).Append(code).Append("}\n").ToString();
 
         void Given(string parameter, CudaType type)
